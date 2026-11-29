@@ -206,43 +206,24 @@ fun AIDoctorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(HomeColors.SoftMint),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MedicalServices,
-                                contentDescription = null,
-                                tint = HomeColors.ForestPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "AI Doctor",
-                                fontFamily = HomeInterFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 23.sp,
-                                color = HomeColors.TextPrimary,
-                                letterSpacing = (-0.3).sp
-                            )
-                            Text(
-                                text = "Diagnosed leaves & plant care guides",
-                                fontFamily = HomeInterFont,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                color = HomeColors.TextSecondary,
-                                maxLines = 2
-                            )
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Plant Doctor",
+                            fontFamily = HomeInterFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 23.sp,
+                            color = HomeColors.TextPrimary,
+                            letterSpacing = (-0.3).sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Saved diagnoses & care guides",
+                            fontFamily = HomeInterFont,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            color = HomeColors.TextSecondary,
+                            maxLines = 2
+                        )
                     }
 
                     Spacer(modifier = Modifier.width(10.dp))

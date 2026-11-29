@@ -1,10 +1,10 @@
 /**
  * @file SmartPlantCare.ino
- * @brief Complete Production ESP32 Firmware for Smart Plant Care V3.1 (I2C 20x4 Edition)
+ * @brief Complete Production ESP32 Firmware for Smart Plant Care V3.1 (I2C 16x2 Edition)
  *
  * AUTHORITATIVE GPIO ASSIGNMENT TABLE (PHASE 2 — DO NOT MODIFY):
- * - 20x4 I2C LCD SDA          : GPIO21 (via 3.3V<->5V bidirectional I2C level shifter)
- * - 20x4 I2C LCD SCL          : GPIO22 (via 3.3V<->5V bidirectional I2C level shifter)
+ * - 16x2 I2C LCD SDA          : GPIO21 (via 3.3V<->5V bidirectional I2C level shifter)
+ * - 16x2 I2C LCD SCL          : GPIO22 (via 3.3V<->5V bidirectional I2C level shifter)
  * - Rain Sensor DO            : GPIO32 (3.3V logic input)
  * - Buzzer                    : GPIO18 (NPN/MOSFET driver recommended)
  * - LDR Light Sensor          : GPIO36 (ADC1_CH0 input-only, 12-bit 0..4095)
@@ -110,7 +110,7 @@ void setup() {
                 gProvisioning.bootId(),
                 gProvisioning.ownershipEpoch());
 
-  // 4. Initialize 20x4 I2C LCD on GPIO21 (SDA) / GPIO22 (SCL) with Bus Scanner
+  // 4. Initialize 16x2 I2C LCD on GPIO21 (SDA) / GPIO22 (SCL) with Bus Scanner
   gLcd.begin();
 
   // 5. Initialize All Sensor Managers
@@ -231,7 +231,7 @@ void loop() {
     gEnvSensors.sampleLdr(nowMs, gRuntimeConfig, gBuzzer, gEvents);
   }
 
-  // ─── 10. 20x4 I2C LCD Flicker-Free Row Refresh & Rotation (750 ms) ─────────
+  // ─── 10. 16x2 I2C LCD Flicker-Free Row Refresh & Rotation (750 ms) ─────────
   if (nowMs - gLastLcdMs >= Config::INTERVAL_LCD_REFRESH_MS) {
     gLastLcdMs = nowMs;
     gLcd.update(nowMs,
@@ -246,7 +246,10 @@ void loop() {
                 gRainWeather.rainStatus(),
                 gRainWeather.weather(),
                 gIrrigation,
-                gProvisioning.displayName());
+                gProvisioning.displayName(),
+                gProvisioning.isWifiTestInProgress(),
+                gProvisioning.pendingWifiSsid(),
+                gProvisioning.deviceId());
   }
 
   // ─── 10B-12C. Cooperative Single-Op-Per-Tick Cloud Sync Scheduler ──────────

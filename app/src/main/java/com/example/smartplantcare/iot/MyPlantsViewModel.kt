@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -80,10 +81,14 @@ data class MyPlantsUiState(
     val isSubmittingAction: Boolean = false,
     val uploadingPhotoCropSlug: String? = null,
     val isRefreshingWeather: Boolean = false,
+    val isUpdatingBoxLocation: Boolean = false,
     val isSyncingDevice: Boolean = false,
     val lastSyncCompletedAtMs: Long = 0L,
     val lastSyncLatencyMs: Long = 0L,
     val shouldPromptOwnerLocation: Boolean = false,
+    val shouldRequestChangeLocationPermission: Boolean = false,
+    val showEnableLocationDialog: Boolean = false,
+    val showLocationPermissionSettingsDialog: Boolean = false,
 
     // Page 4: Share My Plant
     val latestGeneratedInvite: ShareInvite? = null,
@@ -202,8 +207,13 @@ class MyPlantsViewModel(
     private var lastAutoWeatherSyncDeviceId: String? = null
     private var lastReconciledEpochKey: String? = null
     private var lastRealtimeDeliveryAtMs: Long = 0L
+    private var liveObserverStartedAtMs: Long = 0L
     private var lastSocketReconnectAtMs: Long = 0L
+    private var restWatchdogTickCount: Int = 0
     private var pendingFirebaseClaimResult: ProvisionResult? = null
+    private var pendingSetupGpsCoords: CapturedGpsCoordinates? = null
+    private var setupGpsPrefetchJob: Job? = null
+    private var awaitingLocationReturnMode: String? = null
 
     private fun currentTransportLabel(): String {
         val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -623,7 +633,7 @@ class MyPlantsViewModel(
                             nextPhase = PendingCommandPhase.ACKNOWLEDGED
                             if (lastReportedCmdId != reportToken) {
                                 lastReportedCmdId = reportToken
-                                nextSnackbar = "Acknowledged by ESP32: ${res.reason}"
+                                nextSnackbar = "Device accepted request: ${res.reason}"
                             }
                         }
                         "RUNNING" -> {
@@ -716,13 +726,14 @@ class MyPlantsViewModel(
         }
 
         // Weather & Box Location sync:
-        // - OWNER ONLY: use the Owner's mobile GPS to set accurate box coordinates in /meta/location.
-        // - Shared users (OPERATOR / VIEWER): NEVER request mobile GPS permission; always fetch
-        //   Open-Meteo using the Owner's already-saved box coordinates.
-        if (snapshot != null && lastAutoWeatherSyncDeviceId != deviceId) {
+        // - Once the box location is saved during initial setup (or Settings -> Change Location),
+        //   NEVER prompt or require phone GPS/Location to stay ON! Always refresh Open-Meteo using
+        //   the saved coordinates in /meta/location so weather works even with phone Location OFF.
+        // - Shared users (OPERATOR / VIEWER) NEVER access phone GPS.
+        if (snapshot != null && !snapshot.isFromLocalCache && lastAutoWeatherSyncDeviceId != deviceId) {
             val effectiveRole = _uiState.value.activeRole
             val isOwner = IotDomainLogic.canRequestDeviceLocationPermission(effectiveRole)
-            val hasOwnerGps = snapshot.meta.locationSource.equals("owner_gps", ignoreCase = true)
+            val hasSavedLocation = IotDomainLogic.hasSavedBoxLocation(snapshot.meta)
             val w = snapshot.weather
             val now = System.currentTimeMillis()
             val isWeatherMissingOrStale = !w.valid ||
@@ -732,12 +743,12 @@ class MyPlantsViewModel(
 
             lastAutoWeatherSyncDeviceId = deviceId
 
-            if (isOwner && !hasOwnerGps) {
-                if (weatherClient.hasLocationPermission(appCtx)) {
-                    refreshWeatherWithOwnerGps(silent = true)
-                } else if (ownerLocationPromptedDevices.add(deviceId)) {
-                    _uiState.update { it.copy(shouldPromptOwnerLocation = true) }
-                }
+            if (isOwner && !hasSavedLocation &&
+                weatherClient.hasLocationPermission(appCtx) &&
+                weatherClient.isLocationServiceEnabled(appCtx)
+            ) {
+                // Opportunistic one-time silent capture for legacy devices only when GPS is already ON
+                refreshWeatherWithOwnerGps(silent = true)
             } else if (isWeatherMissingOrStale) {
                 refreshWeatherForSavedBoxLocation(silent = true)
             }
@@ -896,21 +907,24 @@ class MyPlantsViewModel(
             candidate.telemetry.rainAccidentalWet != current.telemetry.rainAccidentalWet ||
             candidate.config != current.config ||
             candidate.weather.fetchedAt != current.weather.fetchedAt ||
+            candidate.cropPhotos != current.cropPhotos ||
             candidate.commandResults != current.commandResults
     }
 
     /**
      * Background safety-net watchdog (active across BOTH Home and My Plants tabs):
      * - Immediately promotes cached cold-start state to verified live data via authenticated REST.
-     * - NEVER tears down a healthy WebSocket (previously `>= 5_000L` collided with ESP32's 6,000ms cadence!).
-     * - Only reconnects the Firebase WebSocket when genuinely stalled (`>= 24s` without realtime delivery
-     *   while REST proves newer ESP32 server data exists, with a 30s cooldown between socket resets).
+     * - Uses ultra-lightweight 2-request heartbeat REST (`/status` + `/telemetry`) whenever WebSocket
+     *   is quiet >= 8s or a command is pending, keeping mobile sync fast (2-4s) even on jittery Wi-Fi.
+     * - Automatically recovers BOTH stalled WebSockets (>=20s silent) AND dead-on-arrival sockets
+     *   (never delivered within 12s after startup/Wi-Fi switch), with a 30s cooldown.
      */
     private fun startLiveSyncWatchdog(deviceId: String) {
         if (liveWatchdogJob?.isActive == true && _uiState.value.activeDeviceId == deviceId) {
             return
         }
         liveWatchdogJob?.cancel()
+        restWatchdogTickCount = 0
         liveWatchdogJob = viewModelScope.launch {
             delay(150L)
             while (true) {
@@ -930,37 +944,45 @@ class MyPlantsViewModel(
                     !st.isProvisioning &&
                     !st.isSyncingDevice
 
+                val wsQuietMs = if (lastRealtimeDeliveryAtMs > 0L) (now - lastRealtimeDeliveryAtMs) else Long.MAX_VALUE
+
                 if (phoneOnlineNow && eligibleScreen) {
                     val hasPendingCmd = st.pendingCommandId != null
-                    val wsQuietMs = if (lastRealtimeDeliveryAtMs > 0L) (now - lastRealtimeDeliveryAtMs) else Long.MAX_VALUE
                     val shouldProbeRest = isCachedOrEmpty ||
                         hasPendingCmd ||
                         currentStale ||
-                        wsQuietMs >= 15_000L
+                        wsQuietMs >= 8_000L
 
                     if (shouldProbeRest) {
+                        restWatchdogTickCount++
+                        val useFullSlimDelta = !isCachedOrEmpty && (restWatchdogTickCount % 6 == 0)
+                        val useHeartbeatOnly = !isCachedOrEmpty && !useFullSlimDelta
                         val restSnap = repository.fetchDeviceSnapshotViaRest(
                             deviceId = deviceId,
                             existingSnapshot = currentSnap,
-                            slimDelta = !isCachedOrEmpty,
-                            pendingCommandId = st.pendingCommandId
+                            slimDelta = useFullSlimDelta,
+                            pendingCommandId = st.pendingCommandId,
+                            heartbeatOnly = useHeartbeatOnly
                         ).getOrNull()
 
                         if (restSnap != null && isNewerSnapshot(restSnap, _uiState.value.liveSnapshot)) {
                             val transport = currentTransportLabel()
                             Log.d(
                                 "SpcSyncPerf",
-                                "Watchdog REST sync [$transport] device=$deviceId latency=${restSnap.lastSyncLatencyMs}ms wsQuietMs=$wsQuietMs"
+                                "Watchdog REST sync [$transport] mode=${if (useHeartbeatOnly) "hb" else "slim"} device=$deviceId latency=${restSnap.lastSyncLatencyMs}ms wsQuietMs=$wsQuietMs"
                             )
                             applyLiveSnapshot(deviceId, restSnap, fromRealtime = false)
 
-                            // Reconnect WebSocket ONLY when genuinely stalled (>=24s silent while server advanced)
-                            val socketGenuinelyStalled = lastRealtimeDeliveryAtMs > 0L &&
-                                wsQuietMs >= 24_000L &&
+                            // Reconnect WebSocket if stalled (>=20s silent) OR never delivered (>=12s after observer start)
+                            val socketDeadOnArrival = lastRealtimeDeliveryAtMs == 0L &&
+                                liveObserverStartedAtMs > 0L &&
+                                (now - liveObserverStartedAtMs) >= 12_000L
+                            val socketGenuinelyStalled = (socketDeadOnArrival ||
+                                (lastRealtimeDeliveryAtMs > 0L && wsQuietMs >= 20_000L)) &&
                                 (now - lastSocketReconnectAtMs) >= 30_000L
                             if (socketGenuinelyStalled) {
                                 lastSocketReconnectAtMs = now
-                                Log.w("SpcSyncPerf", "WebSocket stalled (${wsQuietMs}ms); reconnecting socket once.")
+                                Log.w("SpcSyncPerf", "WebSocket stalled (wsQuietMs=$wsQuietMs, doa=$socketDeadOnArrival); reconnecting socket once.")
                                 repository.reconnectRealtimeSocket()
                                 observeLiveDevice(deviceId, forceRestart = true)
                             }
@@ -970,9 +992,10 @@ class MyPlantsViewModel(
 
                 val nextDelayMs = when {
                     !phoneOnlineNow -> 2_500L
-                    _uiState.value.pendingCommandId != null -> 1_600L
-                    currentStale -> 4_500L
-                    else -> 6_500L
+                    _uiState.value.pendingCommandId != null -> 1_400L
+                    currentStale || isCachedOrEmpty -> 3_200L
+                    wsQuietMs >= 8_000L -> 4_000L
+                    else -> 6_000L
                 }
                 delay(nextDelayMs)
             }
@@ -984,6 +1007,7 @@ class MyPlantsViewModel(
             return
         }
         liveDeviceJob?.cancel()
+        liveObserverStartedAtMs = System.currentTimeMillis()
         liveDeviceJob = viewModelScope.launch {
             repository.observeDevice(deviceId).collect { snapshot ->
                 applyLiveSnapshot(deviceId, snapshot, fromRealtime = true)
@@ -997,9 +1021,9 @@ class MyPlantsViewModel(
         EspScanBlocker.WIFI_DISABLED ->
             "Phone Wi-Fi is turned OFF. Turn on Wi-Fi, then tap Start Scanning."
         EspScanBlocker.LOCATION_PERMISSION_MISSING ->
-            "Precise Location permission is required by Android to detect nearby ESP32 Wi-Fi hotspots. Open App Permissions and allow Location (Precise), or connect manually in Wi-Fi Settings."
+            "Precise Location permission is required to find nearby Smart Care Hubs. Allow Location in App Permissions, or connect manually in Wi-Fi Settings."
         EspScanBlocker.LOCATION_SERVICE_DISABLED ->
-            "Phone Location (GPS) is turned OFF. Android requires Location Services ON to scan nearby ESP32 Wi-Fi hotspots. Turn on Location, then tap Start Scanning."
+            "Phone Location (GPS) is turned OFF. Turn on Location Services to scan for nearby Smart Care Hubs, then tap Start Scanning."
         EspScanBlocker.NONE -> ""
     }
 
@@ -1026,6 +1050,10 @@ class MyPlantsViewModel(
             reportScanBlocker(initialBlocker)
             return
         }
+
+        // Phone Location (GPS) + internet are BOTH active right now during initial setup — capture
+        // the plant box's installation coordinates once so the user can turn OFF Location afterward!
+        prefetchSetupGpsCoordinates(allowNetworkGeocode = true)
 
         espScanJob = viewModelScope.launch {
             val maxScanDurationMs = 120_000L      // 2 minutes timeout
@@ -1106,7 +1134,7 @@ class MyPlantsViewModel(
                         scanTimedOutNoDevice = true,
                         nearbyEspDevices = emptyList(),
                         scanBlocker = EspScanBlocker.NONE,
-                        scanStatusMessage = "No active ESP32 nearby"
+                        scanStatusMessage = "No active Smart Care Hub nearby"
                     )
                 }
             } finally {
@@ -1162,7 +1190,7 @@ class MyPlantsViewModel(
             _uiState.update {
                 it.copy(
                     isConnectingToEsp = true,
-                    scanStatusMessage = "Checking connection to ESP32 at 192.168.4.1..."
+                    scanStatusMessage = "Checking connection to your Smart Care Hub..."
                 )
             }
             val result = provClient.verifyAlreadyConnectedToEsp()
@@ -1172,7 +1200,7 @@ class MyPlantsViewModel(
                 _uiState.update {
                     it.copy(
                         isConnectingToEsp = false,
-                        scanStatusMessage = "ESP32 not reachable yet. Connect your phone Wi-Fi to SPC-SETUP-spc-unit-0001 (PIN: spc-pop-0001), then tap Check Again."
+                        scanStatusMessage = "Smart Care Hub not reachable yet. Connect your phone Wi-Fi to the device setup network, then tap Check Again."
                     )
                 }
             }
@@ -1181,6 +1209,10 @@ class MyPlantsViewModel(
 
     private fun enterWifiSetupStep(info: EspDeviceInfo) {
         pendingFirebaseClaimResult = null
+        // Also attempt offline GPS coordinate capture if user connected manually via Wi-Fi Settings
+        if (pendingSetupGpsCoords == null) {
+            prefetchSetupGpsCoordinates(allowNetworkGeocode = false)
+        }
         _uiState.update {
             it.copy(
                 isConnectingToEsp = false,
@@ -1191,6 +1223,26 @@ class MyPlantsViewModel(
             )
         }
         refresh24GhzWifiList()
+    }
+
+    private fun prefetchSetupGpsCoordinates(allowNetworkGeocode: Boolean) {
+        if (setupGpsPrefetchJob?.isActive == true) return
+        if (!weatherClient.hasLocationPermission(appCtx)) return
+        val gpsOn = weatherClient.isLocationServiceEnabled(appCtx)
+        if (!gpsOn && pendingSetupGpsCoords != null) return
+        setupGpsPrefetchJob = viewModelScope.launch {
+            weatherClient.capturePhoneGpsCoordinates(
+                context = appCtx,
+                requireLocationServiceOn = gpsOn,
+                resolvePlaceName = allowNetworkGeocode && NetworkMonitor.isOnlineFlow.value
+            ).onSuccess { coords ->
+                pendingSetupGpsCoords = coords
+                Log.d(
+                    "SpcWeatherSetup",
+                    "Captured setup GPS: lat=${coords.lat}, lon=${coords.lon}, name=${coords.locationName}"
+                )
+            }
+        }
     }
 
     // ─── STEP 2: 2.4 GHz Wi-Fi Picker, Password, Custom Box Name & Claim ───────
@@ -1246,6 +1298,9 @@ class MyPlantsViewModel(
 
     fun cancelWifiSetupAndReturnToScan() {
         pendingFirebaseClaimResult = null
+        setupGpsPrefetchJob?.cancel()
+        setupGpsPrefetchJob = null
+        pendingSetupGpsCoords = null
         provClient.disconnectFromEspHotspot()
         _uiState.update {
             it.copy(
@@ -1282,7 +1337,7 @@ class MyPlantsViewModel(
         val state = _uiState.value
         val espInfo = state.connectedEspInfo
         if (espInfo == null) {
-            _uiState.update { it.copy(provisioningError = "Lost connection to ESP32. Reconnect and try again.") }
+            _uiState.update { it.copy(provisioningError = "Lost connection to your Smart Care Hub. Reconnect and try again.") }
             return
         }
         val ssid = IotDomainLogic.sanitizeWifiSsid(state.selectedWifiSsid)
@@ -1315,7 +1370,7 @@ class MyPlantsViewModel(
                     it.copy(
                         isProvisioning = true,
                         provisioningError = null,
-                        provisioningProgressMessage = "3/3 Retrying Firebase binding for \"$boxName\"..."
+                        provisioningProgressMessage = "3/3 Linking \"$boxName\" to your account..."
                     )
                 }
                 provClient.disconnectFromEspHotspot()
@@ -1326,7 +1381,7 @@ class MyPlantsViewModel(
                     it.copy(
                         isProvisioning = true,
                         provisioningError = null,
-                        provisioningProgressMessage = "1/3 Sending Wi-Fi & testing password on ESP32..."
+                        provisioningProgressMessage = "1/3 Sending Wi-Fi settings to your Smart Care Hub..."
                     )
                 }
 
@@ -1362,7 +1417,7 @@ class MyPlantsViewModel(
                     // Immediately release WifiNetworkSpecifier so Android restores internet, then poll
                     // Firebase via fast HTTP/2 REST for ESP32's non-owning wifiVerifiedEpoch stamp!
                     _uiState.update {
-                        it.copy(provisioningProgressMessage = "2/3 Reconnecting phone internet & checking ESP32 router link...")
+                        it.copy(provisioningProgressMessage = "2/3 Reconnecting phone internet & verifying device Wi-Fi...")
                     }
                     provClient.disconnectFromEspHotspot()
                     awaitValidatedInternet(maxWaitMs = 5_000L)
@@ -1372,7 +1427,7 @@ class MyPlantsViewModel(
                     val maxCloudProbes = 14
                     for (probe in 1..maxCloudProbes) {
                         _uiState.update {
-                            it.copy(provisioningProgressMessage = "2/3 Waiting for ESP32 to confirm router Wi-Fi... ($probe/$maxCloudProbes)")
+                            it.copy(provisioningProgressMessage = "2/3 Waiting for device to join Wi-Fi... ($probe/$maxCloudProbes)")
                         }
                         if (!NetworkMonitor.isOnlineFlow.value) {
                             awaitValidatedInternet(maxWaitMs = 1_500L)
@@ -1392,7 +1447,7 @@ class MyPlantsViewModel(
                         freshProv.copy(success = true, errorMessage = null)
                     } else {
                         freshProv.copy(
-                            errorMessage = "ESP32 could not connect to \"$ssid\". Please verify your 2.4 GHz Wi-Fi password, reconnect to ${espInfo.setupApSsid}, and try again."
+                            errorMessage = "Device could not connect to \"$ssid\". Check your 2.4 GHz Wi-Fi password, reconnect to ${espInfo.setupApSsid}, and try again."
                         )
                     }
                 } else {
@@ -1416,7 +1471,7 @@ class MyPlantsViewModel(
 
                 pendingFirebaseClaimResult = verifiedProv
                 _uiState.update {
-                    it.copy(provisioningProgressMessage = "2/3 Wi-Fi password verified! ESP32 connected — reconnecting phone to internet...")
+                    it.copy(provisioningProgressMessage = "2/3 Wi-Fi verified! Reconnecting phone to internet...")
                 }
                 provClient.disconnectFromEspHotspot()
                 awaitValidatedInternet(maxWaitMs = 5_000L)
@@ -1425,7 +1480,45 @@ class MyPlantsViewModel(
             }
 
             _uiState.update {
-                it.copy(provisioningProgressMessage = "3/3 Binding \"$boxName\" to your owner account in Firebase...")
+                it.copy(provisioningProgressMessage = "3/3 Linking \"$boxName\" & saving location...")
+            }
+
+            // Finalize installation GPS coordinates captured during setup so phone Location can stay
+            // OFF after pairing completes.
+            if (setupGpsPrefetchJob?.isActive == true) {
+                withTimeoutOrNull(1_500L) { setupGpsPrefetchJob?.join() }
+            }
+            var setupCoords = pendingSetupGpsCoords
+            if (setupCoords == null &&
+                weatherClient.hasLocationPermission(appCtx) &&
+                weatherClient.isLocationServiceEnabled(appCtx)
+            ) {
+                setupCoords = withTimeoutOrNull(3_500L) {
+                    weatherClient.capturePhoneGpsCoordinates(
+                        context = appCtx,
+                        requireLocationServiceOn = true,
+                        resolvePlaceName = true
+                    ).getOrNull()
+                }
+            }
+
+            var initialWeatherSnap: WifiWeatherSnapshot? = null
+            var claimLat = 14.5995
+            var claimLon = 120.9842
+            var claimLocationName = ""
+            var claimLocationSource = ""
+            if (setupCoords != null) {
+                claimLat = setupCoords.lat
+                claimLon = setupCoords.lon
+                claimLocationSource = "owner_gps"
+                initialWeatherSnap = withTimeoutOrNull(4_500L) {
+                    weatherClient.resolveWeatherForCapturedCoordinates(appCtx, setupCoords).getOrNull()
+                }
+                claimLocationName = initialWeatherSnap?.locationName
+                    ?: setupCoords.locationName?.takeIf { it.isNotBlank() }
+                    ?: withTimeoutOrNull(2_500L) {
+                        weatherClient.resolvePlaceNameForCoordinates(appCtx, setupCoords.lat, setupCoords.lon)
+                    }.orEmpty()
             }
 
             var claimSuccess = false
@@ -1438,7 +1531,11 @@ class MyPlantsViewModel(
                     ownerEmail = boundEmail,
                     ownerName = boundName,
                     displayName = boxName,
-                    ownershipEpoch = provResult.ownershipEpoch
+                    ownershipEpoch = provResult.ownershipEpoch,
+                    lat = claimLat,
+                    lon = claimLon,
+                    locationName = claimLocationName,
+                    locationSource = claimLocationSource
                 )
                 if (claimRes.isSuccess) {
                     claimSuccess = true
@@ -1455,14 +1552,21 @@ class MyPlantsViewModel(
                     it.copy(
                         isProvisioning = false,
                         provisioningProgressMessage = null,
-                        provisioningError = "ESP32 received Wi-Fi, but Firebase sync failed (${lastError ?: "No internet"}). Make sure phone internet is back, then tap Retry."
+                        provisioningError = "Device received Wi-Fi settings, but account linking failed (${lastError ?: "No internet"}). Make sure phone internet is back, then tap Retry."
                     )
                 }
                 return@launch
             }
 
             pendingFirebaseClaimResult = null
+            pendingSetupGpsCoords = null
             val finalDeviceId = provResult.deviceId.ifBlank { espInfo.deviceId }
+            if (initialWeatherSnap != null) {
+                lastAutoWeatherSyncDeviceId = finalDeviceId
+                launch {
+                    repository.updateWeatherForecastOnly(finalDeviceId, initialWeatherSnap)
+                }
+            }
             val updatedLinks = listOf(
                 UserDeviceLink(
                     deviceId = finalDeviceId,
@@ -1472,6 +1576,12 @@ class MyPlantsViewModel(
                 )
             ) + _uiState.value.userDevices.filterNot { it.deviceId == finalDeviceId }
             saveDeviceLinksCache(uid, updatedLinks, finalDeviceId)
+
+            val pairedMessage = if (claimLocationName.isNotBlank()) {
+                "Device Paired! \"$boxName\" linked & weather location saved ($claimLocationName)."
+            } else {
+                "Device Paired! \"$boxName\" is now linked to your account."
+            }
 
             _uiState.update {
                 it.copy(
@@ -1485,7 +1595,7 @@ class MyPlantsViewModel(
                     activeRole = DeviceRole.OWNER,
                     step = MyPlantsStep.LIVE_DASHBOARD,
                     subPage = MyPlantsSubPage.NONE,
-                    snackbarMessage = "Device Paired! \"$boxName\" is now linked to your account."
+                    snackbarMessage = pairedMessage
                 )
             }
             observeLiveDevice(finalDeviceId, forceRestart = true)
@@ -1839,7 +1949,7 @@ class MyPlantsViewModel(
                 if (wasBoxOnline) {
                     showSnackbar("No internet connection. Please check your internet connection.")
                 } else {
-                    showSnackbar("No internet connection. ESP32 readings are offline.")
+                    showSnackbar("No internet connection. Live device readings are unavailable.")
                 }
             }
             return
@@ -1895,17 +2005,13 @@ class MyPlantsViewModel(
                             maxOf(fresh.status.lastSeenAt, fresh.telemetry.updatedAt)
                         } else 0L
                         val msg = when {
-                            isFresh -> {
-                                val ipSuffix = fresh?.status?.ipAddress?.takeIf { it.isNotBlank() }
-                                    ?.let { " ($it)" } ?: ""
-                                "Synced live data from ESP32!$ipSuffix"
-                            }
+                            isFresh -> "Live device readings refreshed."
                             fresh != null && latestHeartbeat >= 1_700_000_000_000L -> {
                                 val ageMin = ((now - latestHeartbeat) / 60_000L).coerceAtLeast(1L)
                                 val ageText = if (ageMin < 60L) "${ageMin}m ago" else "${ageMin / 60L}h ago"
-                                "Cloud OK, but ESP32 last sent data $ageText — check box power or Wi-Fi."
+                                "Device offline — last seen $ageText. Check device power or Wi-Fi."
                             }
-                            else -> "Cloud connected — waiting for ESP32 Wi-Fi heartbeat..."
+                            else -> "Waiting for your Smart Care Hub to come online..."
                         }
                         showSnackbar(msg)
                     }
@@ -1930,10 +2036,209 @@ class MyPlantsViewModel(
             return
         }
         if (granted) {
-            refreshWeatherWithOwnerGps(silent = false)
+            if (!weatherClient.isLocationServiceEnabled(appCtx)) {
+                _uiState.update { it.copy(showEnableLocationDialog = true) }
+            } else {
+                refreshWeatherWithOwnerGps(silent = false)
+            }
         } else {
-            showSnackbar("Location permission skipped. Tap Rain Guard refresh anytime to set exact GPS.")
+            showSnackbar("Location permission skipped. You can set or change location anytime in Device Settings.")
             refreshWeatherForSavedBoxLocation(silent = true)
+        }
+    }
+
+    /**
+     * Dashboard weather refresh button handler:
+     * - Once the box location has been saved (during initial setup or Settings -> Change Location),
+     *   ALWAYS refreshes Open-Meteo using the saved coordinates so Phone Location (GPS) can stay OFF!
+     * - Shared users (OPERATOR / VIEWER) ALWAYS use the Owner's saved box coordinates.
+     * - Only if the Owner's box has NO saved location yet does it guide them to capture GPS once.
+     */
+    fun refreshDashboardWeather() {
+        val st = _uiState.value
+        val snapshot = st.liveSnapshot ?: return
+        if (IotDomainLogic.shouldUseSavedLocationForDashboardRefresh(st.activeRole, snapshot.meta)) {
+            refreshWeatherForSavedBoxLocation(silent = false)
+        } else {
+            startChangeBoxLocationFlow()
+        }
+    }
+
+    /**
+     * OWNER-ONLY (Device Settings -> Change Location):
+     * Checks internet, Location permission, and system Location (GPS) switch.
+     * Prompts the user to turn on phone Location if OFF, then detects the new GPS location,
+     * updates `/devices/{deviceId}/meta/location` and `/weather`, and lets the user turn GPS
+     * back off once saved.
+     */
+    fun startChangeBoxLocationFlow() {
+        val st = _uiState.value
+        if (!IotDomainLogic.canRequestDeviceLocationPermission(st.activeRole)) {
+            showSnackbar("Only the plant box Owner can change the weather location.")
+            return
+        }
+        if (st.isUpdatingBoxLocation || st.isRefreshingWeather) return
+        if (!NetworkMonitor.refreshOnlineState()) {
+            showSnackbar("No internet connection. Connect to internet to update weather location.")
+            return
+        }
+        if (!weatherClient.hasLocationPermission(appCtx)) {
+            _uiState.update { it.copy(shouldRequestChangeLocationPermission = true) }
+            return
+        }
+        if (!weatherClient.isLocationServiceEnabled(appCtx)) {
+            _uiState.update { it.copy(showEnableLocationDialog = true) }
+            return
+        }
+        updateBoxLocationWithOwnerGps()
+    }
+
+    fun consumeChangeLocationPermissionPrompt() {
+        _uiState.update { it.copy(shouldRequestChangeLocationPermission = false) }
+    }
+
+    fun onChangeLocationPermissionResult(granted: Boolean, permanentlyDenied: Boolean = false) {
+        _uiState.update { it.copy(shouldRequestChangeLocationPermission = false) }
+        val st = _uiState.value
+        if (!IotDomainLogic.canRequestDeviceLocationPermission(st.activeRole)) return
+        if (!granted) {
+            if (permanentlyDenied) {
+                _uiState.update { it.copy(showLocationPermissionSettingsDialog = true) }
+            } else {
+                showSnackbar("Location permission is needed to detect a new weather location.")
+            }
+            return
+        }
+        if (!weatherClient.isLocationServiceEnabled(appCtx)) {
+            _uiState.update { it.copy(showEnableLocationDialog = true) }
+        } else {
+            updateBoxLocationWithOwnerGps()
+        }
+    }
+
+    fun dismissEnableLocationDialog() {
+        awaitingLocationReturnMode = null
+        _uiState.update { it.copy(showEnableLocationDialog = false) }
+    }
+
+    fun dismissLocationPermissionSettingsDialog() {
+        awaitingLocationReturnMode = null
+        _uiState.update { it.copy(showLocationPermissionSettingsDialog = false) }
+    }
+
+    fun markOpeningLocationSettings(forAppPermissions: Boolean = false) {
+        awaitingLocationReturnMode = if (forAppPermissions) "permissions" else "gps"
+        _uiState.update {
+            it.copy(
+                showEnableLocationDialog = false,
+                showLocationPermissionSettingsDialog = false
+            )
+        }
+    }
+
+    fun onReturnedFromLocationSettings() {
+        val mode = awaitingLocationReturnMode ?: return
+        awaitingLocationReturnMode = null
+        val st = _uiState.value
+        if (!IotDomainLogic.canRequestDeviceLocationPermission(st.activeRole)) return
+        if (!weatherClient.hasLocationPermission(appCtx)) {
+            showSnackbar("Location permission is still not enabled in App Settings.")
+            return
+        }
+        if (weatherClient.isLocationServiceEnabled(appCtx)) {
+            updateBoxLocationWithOwnerGps()
+        } else if (mode == "permissions") {
+            // User just granted permission in App Settings; next prompt them to switch GPS ON
+            _uiState.update { it.copy(showEnableLocationDialog = true) }
+        } else {
+            showSnackbar("Phone Location (GPS) is still OFF. Turn it on briefly to detect your new location.")
+        }
+    }
+
+    private fun applyOptimisticLocationAndWeather(
+        deviceId: String,
+        weatherSnap: WifiWeatherSnapshot,
+        updateMetaLocation: Boolean
+    ) {
+        val now = System.currentTimeMillis()
+        var updatedSnapshot: LiveDeviceSnapshot? = null
+        _uiState.update { cur ->
+            val live = cur.liveSnapshot?.takeIf { it.deviceId == deviceId } ?: return@update cur
+            val nextMeta = if (updateMetaLocation) {
+                live.meta.copy(
+                    lat = weatherSnap.lat,
+                    lon = weatherSnap.lon,
+                    locationName = weatherSnap.locationName,
+                    locationSource = weatherSnap.locationSource
+                )
+            } else {
+                live.meta
+            }
+            val nextLive = live.copy(
+                meta = nextMeta,
+                weather = live.weather.copy(
+                    provider = weatherSnap.provider,
+                    valid = true,
+                    rainProbabilityPct = weatherSnap.rainProbabilityPct,
+                    locationName = weatherSnap.locationName,
+                    lat = weatherSnap.lat,
+                    lon = weatherSnap.lon,
+                    fetchedAt = now,
+                    validUntil = now + 3_600_000L
+                )
+            )
+            updatedSnapshot = nextLive
+            cur.copy(liveSnapshot = nextLive)
+        }
+        val uid = boundUid
+        val snap = updatedSnapshot
+        if (!uid.isNullOrBlank() && snap != null && !snap.isFromLocalCache) {
+            saveSnapshotCache(uid, snap)
+        }
+    }
+
+    /**
+     * Explicit OWNER-ONLY "Change Location" execution from My Plants Settings.
+     * Detects new GPS coordinates + place name + live Open-Meteo 3-hour forecast and saves them
+     * permanently to `/devices/{deviceId}/meta/location` and `/weather`.
+     */
+    fun updateBoxLocationWithOwnerGps() {
+        val st = _uiState.value
+        val deviceId = st.activeDeviceId ?: return
+        if (!IotDomainLogic.canRequestDeviceLocationPermission(st.activeRole)) return
+        if (st.isUpdatingBoxLocation) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUpdatingBoxLocation = true, isRefreshingWeather = true) }
+            weatherClient.fetchOwnerMobileGpsAndRainForecast(appCtx)
+                .onSuccess { weatherSnap ->
+                    repository.updateOwnerLocationAndWeather(deviceId, weatherSnap)
+                        .onSuccess {
+                            applyOptimisticLocationAndWeather(deviceId, weatherSnap, updateMetaLocation = true)
+                            _uiState.update { it.copy(isUpdatingBoxLocation = false, isRefreshingWeather = false) }
+                            showSnackbar(
+                                "Location saved (${weatherSnap.locationName}): ${weatherSnap.rainProbabilityPct}% rain chance. You can turn off phone Location now."
+                            )
+                        }
+                        .onFailure { err ->
+                            _uiState.update { it.copy(isUpdatingBoxLocation = false, isRefreshingWeather = false) }
+                            showSnackbar("Could not save new location: ${err.localizedMessage ?: "Check internet"}")
+                        }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isUpdatingBoxLocation = false, isRefreshingWeather = false) }
+                    when (err) {
+                        is LocationServiceDisabledException -> {
+                            _uiState.update { it.copy(showEnableLocationDialog = true) }
+                        }
+                        is LocationPermissionMissingException -> {
+                            _uiState.update { it.copy(shouldRequestChangeLocationPermission = true) }
+                        }
+                        else -> {
+                            showSnackbar("Could not detect GPS location: ${err.localizedMessage ?: "Try again near an open area"}")
+                        }
+                    }
+                }
         }
     }
 
@@ -1956,13 +2261,26 @@ class MyPlantsViewModel(
             weatherClient.fetchOwnerMobileGpsAndRainForecast(appCtx)
                 .onSuccess { weatherSnap ->
                     repository.updateOwnerLocationAndWeather(deviceId, weatherSnap)
-                    _uiState.update { it.copy(isRefreshingWeather = false) }
-                    if (!silent) {
-                        showSnackbar("Box GPS saved (${weatherSnap.locationName}): ${weatherSnap.rainProbabilityPct}% rain chance")
-                    }
+                        .onSuccess {
+                            applyOptimisticLocationAndWeather(deviceId, weatherSnap, updateMetaLocation = true)
+                            _uiState.update { it.copy(isRefreshingWeather = false) }
+                            if (!silent) {
+                                showSnackbar("Box GPS saved (${weatherSnap.locationName}): ${weatherSnap.rainProbabilityPct}% rain chance")
+                            }
+                        }
+                        .onFailure { err ->
+                            _uiState.update { it.copy(isRefreshingWeather = false) }
+                            if (!silent) {
+                                showSnackbar("Could not save GPS location: ${err.localizedMessage ?: "Check internet"}")
+                            }
+                        }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(isRefreshingWeather = false) }
+                    if (!silent && err is LocationServiceDisabledException) {
+                        _uiState.update { it.copy(showEnableLocationDialog = true) }
+                        return@onFailure
+                    }
                     if (!silent) {
                         showSnackbar("GPS weather update failed: ${err.localizedMessage ?: "Turn on phone Location"}")
                     }
@@ -1993,27 +2311,8 @@ class MyPlantsViewModel(
                 .onSuccess { weatherSnap ->
                     if (st.activeRole.canControl) {
                         repository.updateWeatherForecastOnly(deviceId, weatherSnap)
-                    } else {
-                        // Viewer fallback: update local display without writing to RTDB
-                        _uiState.update { cur ->
-                            val live = cur.liveSnapshot ?: return@update cur
-                            val now = System.currentTimeMillis()
-                            cur.copy(
-                                liveSnapshot = live.copy(
-                                    weather = live.weather.copy(
-                                        provider = weatherSnap.provider,
-                                        valid = true,
-                                        rainProbabilityPct = weatherSnap.rainProbabilityPct,
-                                        locationName = weatherSnap.locationName,
-                                        lat = weatherSnap.lat,
-                                        lon = weatherSnap.lon,
-                                        fetchedAt = now,
-                                        validUntil = now + 3_600_000L
-                                    )
-                                )
-                            )
-                        }
                     }
+                    applyOptimisticLocationAndWeather(deviceId, weatherSnap, updateMetaLocation = false)
                     _uiState.update { it.copy(isRefreshingWeather = false) }
                     if (!silent) {
                         showSnackbar("Weather synced (${weatherSnap.locationName}): ${weatherSnap.rainProbabilityPct}% rain chance")
@@ -2040,13 +2339,19 @@ class MyPlantsViewModel(
             return
         }
         if (snapshot.isFromLocalCache) {
-            showSnackbar("Waiting for live ESP32 verification before sending watering command...")
+            showSnackbar("Waiting for live device sync before starting watering...")
             resyncLiveDevice(silent = true)
             return
         }
         val lockReason = IotDomainLogic.manualWaterLockReason(st.activeRole, snapshot, cropSlug)
         if (lockReason != null) {
-            showSnackbar("Blocked: $lockReason")
+            val prettyCrop = cropSlug.replaceFirstChar { it.uppercase() }
+            val message = if (lockReason.startsWith("Soaking", ignoreCase = true)) {
+                "$prettyCrop is soaking while soil absorbs water. Please wait before watering again."
+            } else {
+                "Unavailable: $lockReason"
+            }
+            showSnackbar(message)
             return
         }
         val seconds = st.selectedPulseSecByCrop[cropSlug] ?: 4
@@ -2080,10 +2385,10 @@ class MyPlantsViewModel(
                         pendingCommandId = cmdId,
                         pendingWaterCrop = cropSlug,
                         pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK,
-                        snackbarMessage = "Submitted ${seconds}s watering for $prettyCrop — waiting for ESP32 acknowledgment..."
+                        snackbarMessage = "Sent ${seconds}s watering request for $prettyCrop..."
                     )
                 }
-                // Clear unacknowledged pending state after 18s if ESP32 never picked it up
+                // Clear unacknowledged pending state after 18s if the device never picked it up
                 launch {
                     delay(18_000L)
                     _uiState.update { cur ->
@@ -2094,7 +2399,7 @@ class MyPlantsViewModel(
                                 pendingCommandId = null,
                                 pendingWaterCrop = null,
                                 pendingCommandPhase = PendingCommandPhase.IDLE,
-                                snackbarMessage = "ESP32 did not acknowledge the watering request in time. Check box Wi-Fi and tap Sync."
+                                snackbarMessage = "Device did not respond in time. Check Wi-Fi and tap Refresh."
                             )
                         } else {
                             cur
@@ -2138,7 +2443,7 @@ class MyPlantsViewModel(
                         pendingCommandId = cmdId,
                         pendingWaterCrop = null,
                         pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK,
-                        snackbarMessage = "Emergency Stop submitted — waiting for ESP32 acknowledgment..."
+                        snackbarMessage = "Emergency Stop sent to device..."
                     )
                 }
             }.onFailure {
@@ -2319,7 +2624,7 @@ class MyPlantsViewModel(
                     _uiState.update {
                         it.copy(
                             isSubmittingAction = false,
-                            snackbarMessage = "Settings synced to ESP32 & Firebase."
+                            snackbarMessage = "Settings saved to your device."
                         )
                     }
                 }
@@ -2347,7 +2652,7 @@ class MyPlantsViewModel(
             return
         }
         if (!CloudinaryCropPhotoClient.isConfigured()) {
-            showSnackbar("Cloudinary is not configured yet.")
+            showSnackbar("Photo uploads are temporarily unavailable.")
             return
         }
         if (st.uploadingPhotoCropSlug != null) return
@@ -2440,7 +2745,7 @@ class MyPlantsViewModel(
 
             if (cloudDelRes.isFailure) {
                 _uiState.update { it.copy(uploadingPhotoCropSlug = null) }
-                showSnackbar("Could not delete photo from Cloudinary: ${cloudDelRes.exceptionOrNull()?.localizedMessage ?: "Try again."}")
+                showSnackbar("Could not delete photo. Please try again.")
                 return@launch
             }
 
@@ -2498,7 +2803,7 @@ class MyPlantsViewModel(
                         pendingCommandId = null,
                         pendingWaterCrop = null,
                         pendingCommandPhase = PendingCommandPhase.IDLE,
-                        snackbarMessage = "Device reset triggered (RESET_PENDING). ESP32 will stop loads, wipe Wi-Fi, and re-open Setup Mode."
+                        snackbarMessage = "Device reset started. Your Smart Care Hub will stop watering, clear Wi-Fi, and return to Setup Mode."
                     )
                 }
             }.onFailure { err ->

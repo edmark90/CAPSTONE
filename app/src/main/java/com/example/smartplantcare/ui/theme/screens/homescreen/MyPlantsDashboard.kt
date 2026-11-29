@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WifiOff
@@ -317,7 +318,7 @@ internal fun MyPlantsDashboardScreen(
                 )
             }
 
-            // 4. Priority Live Status Banners (Offline / No Internet — never "Cached")
+            // 4. Priority Live Status Banners (Offline / No Internet)
             if (!isPhoneOnline) {
                 item(key = "banner_no_internet") {
                     InlineStatusBanner(
@@ -325,7 +326,7 @@ internal fun MyPlantsDashboardScreen(
                         accent = HomeColors.AlertRed,
                         icon = Icons.Filled.WifiOff,
                         title = "No Internet Connection",
-                        subtitle = "Check your internet connection and tap Sync to load live ESP32 readings."
+                        subtitle = "Check your internet connection and tap Refresh to load live readings."
                     )
                 }
             } else if (!isDeviceOnline) {
@@ -334,8 +335,8 @@ internal fun MyPlantsDashboardScreen(
                         bg = HomeColors.AlertBg,
                         accent = HomeColors.AlertRed,
                         icon = Icons.Filled.CloudOff,
-                        title = "ESP32 Offline",
-                        subtitle = "Sensors and weather readings are paused (--). Check box power or Wi-Fi and tap Sync."
+                        title = "Device Offline",
+                        subtitle = "Sensor and weather readings are paused. Check device power or Wi-Fi and tap Refresh."
                     )
                 }
             }
@@ -430,7 +431,7 @@ internal fun MyPlantsDashboardScreen(
                             accent = HomeColors.WarningAmber,
                             icon = Icons.Filled.CloudOff,
                             title = "Weather Sync Delayed",
-                            subtitle = "Waiting for fresh Open-Meteo data before outdoor auto-watering."
+                            subtitle = "Waiting for fresh weather forecast before outdoor automatic watering."
                         )
                     }
                 }
@@ -469,7 +470,7 @@ internal fun MyPlantsDashboardScreen(
                             val baseLockReason = IotDomainLogic.manualWaterLockReason(role, snapshot, zone.slug)
                             val effectiveLockReason = when {
                                 !isPhoneOnline -> "No internet connection"
-                                !isDeviceOnline -> "ESP32 offline"
+                                !isDeviceOnline -> "Device offline"
                                 else -> baseLockReason
                             }
                             val isZoneWatering = isDeviceOnline && status.isActivelyIrrigating && status.activeValve == zone.slug
@@ -751,11 +752,11 @@ private fun BotanicalHeroCard(
 
     val summaryStatus = when {
         !isPhoneOnline -> "No Internet"
-        !isOnlineFresh -> "ESP32 Offline"
+        !isOnlineFresh -> "Device Offline"
         status.emergencyStop || status.faultLockout -> "System Locked"
         status.isActivelyIrrigating -> {
             val crop = status.activeValve.takeIf { it.isNotBlank() && !it.equals("none", true) }
-                ?.replaceFirstChar { it.uppercase() } ?: "Crop"
+                ?.replaceFirstChar { it.uppercase() } ?: "Plant"
             "Watering $crop"
         }
         status.isInSoakSettle -> "Soaking Soil"
@@ -773,7 +774,7 @@ private fun BotanicalHeroCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(HomeDimens.RadiusHero))
             .background(
                 Brush.linearGradient(
                     colors = listOf(
@@ -784,27 +785,8 @@ private fun BotanicalHeroCard(
                 )
             )
     ) {
-        // Subtle Ambient Organic Decorative Circles & Corner Leaf Accents (matching reference image)
-        Canvas(modifier = Modifier.matchParentSize()) {
-            drawCircle(
-                color = HomeColors.MintGlow.copy(alpha = 0.08f),
-                radius = size.width * 0.40f,
-                center = Offset(size.width * 0.88f, size.height * 0.14f)
-            )
-            drawCircle(
-                color = Color(0xFF4ADE80).copy(alpha = 0.16f),
-                radius = size.width * 0.22f,
-                center = Offset(size.width * 0.96f, size.height * 0.96f)
-            )
-            drawCircle(
-                color = Color(0xFF86EFAC).copy(alpha = 0.12f),
-                radius = size.width * 0.14f,
-                center = Offset(size.width * 0.84f, size.height * 1.02f)
-            )
-        }
-
         Column(modifier = Modifier.padding(18.dp)) {
-            // Top Status Row: [● Online] [OWNER]  ..........  [👆 Manual Ready]
+            // Top Status Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -816,27 +798,27 @@ private fun BotanicalHeroCard(
                 ) {
                     Surface(
                         color = if (isOnlineFresh && isPhoneOnline) {
-                            Color(0xFF10B981).copy(alpha = 0.24f)
+                            Color(0xFF10B981).copy(alpha = 0.22f)
                         } else {
                             HomeColors.AlertRed.copy(alpha = 0.28f)
                         },
-                        shape = RoundedCornerShape(50),
+                        shape = RoundedCornerShape(HomeDimens.RadiusTag),
                         border = BorderStroke(
                             1.dp,
                             if (isOnlineFresh && isPhoneOnline) {
-                                HomeColors.MintGlow.copy(alpha = 0.30f)
+                                HomeColors.MintGlow.copy(alpha = 0.28f)
                             } else {
                                 Color(0xFFFCA5A5).copy(alpha = 0.35f)
                             }
                         )
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (isOnlineFresh && isPhoneOnline) {
@@ -854,8 +836,8 @@ private fun BotanicalHeroCard(
                                     else -> "Offline"
                                 },
                                 fontFamily = HomeInterFont,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 color = if (isOnlineFresh && isPhoneOnline) {
                                     HomeColors.MintGlow
                                 } else {
@@ -869,14 +851,13 @@ private fun BotanicalHeroCard(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                // Right Frosted Status Pill ([👆 Manual Ready] / [✨ Auto Ready])
                 Surface(
                     color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
+                    shape = RoundedCornerShape(HomeDimens.RadiusTag),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -889,7 +870,7 @@ private fun BotanicalHeroCard(
                         Text(
                             text = summaryStatus,
                             fontFamily = HomeInterFont,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White.copy(alpha = 0.94f),
                             maxLines = 1
@@ -900,7 +881,7 @@ private fun BotanicalHeroCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Box Title + Subtitle on Left, [↻ Sync] Capsule on Right
+            // Device Title + Subtitle on Left, Refresh Button on Right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -912,7 +893,7 @@ private fun BotanicalHeroCard(
                         .padding(end = 10.dp)
                 ) {
                     Text(
-                        text = snapshot.meta.displayName.ifBlank { "Chili • Tomato • Eggplant" },
+                        text = snapshot.meta.displayName.ifBlank { "My Garden Hub" },
                         fontFamily = HomeInterFont,
                         fontSize = 20.sp,
                         lineHeight = 24.sp,
@@ -924,7 +905,7 @@ private fun BotanicalHeroCard(
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = buildString {
-                            append(role.label.uppercase(Locale.US))
+                            append(role.label)
                             append(" • ")
                             append(if (isOutdoor) "Outdoor" else "Indoor")
                             append(" • ")
@@ -946,15 +927,15 @@ private fun BotanicalHeroCard(
                 }
 
                 Surface(
-                    color = Color(0xFF10B981).copy(alpha = 0.18f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, HomeColors.MintGlow.copy(alpha = 0.38f)),
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = !isSyncing, onClick = onResyncClick)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -967,15 +948,15 @@ private fun BotanicalHeroCard(
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Sync ESP32",
+                                contentDescription = "Refresh device",
                                 tint = HomeColors.MintGlow,
                                 modifier = Modifier.size(14.dp)
                             )
                         }
                         Text(
-                            text = if (isSyncing) "Syncing" else "Sync",
+                            text = if (isSyncing) "Syncing" else "Refresh",
                             fontFamily = HomeInterFont,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
@@ -983,14 +964,14 @@ private fun BotanicalHeroCard(
                 }
             }
 
-            // Location | Rain Forecast Capsule (with center vertical divider matching image)
+            // Location | Rain Forecast Strip
             val isOwnerRole = IotDomainLogic.canRequestDeviceLocationPermission(role)
             val heroLocation = if (!isOnlineFresh) {
                 "--"
             } else {
                 snapshot.meta.locationName
                     .ifBlank { snapshot.weather.locationName }
-                    .ifBlank { if (isOwnerRole) "Tap to set Box GPS" else "Waiting for Owner GPS" }
+                    .ifBlank { if (isOwnerRole) "Tap to set location" else "Location not set" }
             }
             val heroRainText = if (isOnlineFresh && snapshot.weather.valid && snapshot.weather.rainProbabilityPct >= 0) {
                 "Rain ${snapshot.weather.rainProbabilityPct}%"
@@ -1001,12 +982,12 @@ private fun BotanicalHeroCard(
             Spacer(modifier = Modifier.height(12.dp))
 
             Surface(
-                color = Color.White.copy(alpha = 0.11f),
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                color = Color.White.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onLocationRefreshClick)
             ) {
                 Row(
@@ -1471,17 +1452,17 @@ private fun ProCropZoneCard(
     )
 
     val phaseBadgeLabel = when (pendingCommandPhase) {
-        PendingCommandPhase.SUBMITTING -> "Submitting"
-        PendingCommandPhase.SENT_WAITING_ACK -> "Sent • Waiting ACK"
-        PendingCommandPhase.ACKNOWLEDGED -> "Acknowledged"
+        PendingCommandPhase.SUBMITTING -> "Sending"
+        PendingCommandPhase.SENT_WAITING_ACK -> "Connecting"
+        PendingCommandPhase.ACKNOWLEDGED -> "Starting"
         PendingCommandPhase.EXECUTING -> "Starting"
         PendingCommandPhase.IDLE -> "Starting"
     }
     val phaseButtonLabel = when (pendingCommandPhase) {
-        PendingCommandPhase.SUBMITTING -> "Submitting..."
-        PendingCommandPhase.SENT_WAITING_ACK -> "Waiting ACK..."
-        PendingCommandPhase.ACKNOWLEDGED -> "Acknowledged..."
-        PendingCommandPhase.EXECUTING -> "Opening Valve..."
+        PendingCommandPhase.SUBMITTING -> "Sending..."
+        PendingCommandPhase.SENT_WAITING_ACK -> "Connecting..."
+        PendingCommandPhase.ACKNOWLEDGED -> "Starting..."
+        PendingCommandPhase.EXECUTING -> "Starting water..."
         PendingCommandPhase.IDLE -> "Starting..."
     }
 
@@ -1491,7 +1472,7 @@ private fun ProCropZoneCard(
         isStartingThisZone -> Quad(phaseBadgeLabel, HomeColors.WaterBg, HomeColors.WaterBlue, HomeColors.WaterBlue)
         isSoakingThisZone -> Quad("Soaking", HomeColors.SoftMint, HomeColors.ForestPrimary, HomeColors.EmeraldAccent)
         !cropConfig.enabled -> Quad("Disabled", HomeColors.PlaceholderBg, HomeColors.TextMuted, HomeColors.TextMuted)
-        !zone.valid -> Quad("Fault", Color(0xFFFEE2E2), HomeColors.AlertRed, HomeColors.AlertRed)
+        !zone.valid -> Quad("Sensor issue", Color(0xFFFEE2E2), HomeColors.AlertRed, HomeColors.AlertRed)
         zone.needsWater -> Quad("Needs Water", HomeColors.WarningBg, HomeColors.WarningAmber, HomeColors.WarningAmber)
         else -> Quad("Optimal", HomeColors.SuccessBg, HomeColors.SuccessGreen, HomeColors.EmeraldAccent)
     }
@@ -1502,7 +1483,7 @@ private fun ProCropZoneCard(
         label = "crop_bg_${zone.slug}"
     )
 
-    val canTapWater = lockReason == null && !isBusy && !isStartingThisZone && !isWateringThisZone
+    val canTapWater = lockReason == null && !isBusy && !isStartingThisZone && !isWateringThisZone && !isSoakingThisZone
     val context = LocalContext.current
 
     Surface(
@@ -1755,8 +1736,8 @@ private fun ProCropZoneCard(
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = btnBg,
                                         contentColor = Color.White,
-                                        disabledContainerColor = HomeColors.ForestPrimary.copy(alpha = 0.55f),
-                                        disabledContentColor = Color.White.copy(alpha = 0.9f)
+                                        disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
+                                        disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                                     ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
@@ -1768,9 +1749,9 @@ private fun ProCropZoneCard(
                                         )
                                     } else {
                                         Icon(
-                                            imageVector = Icons.Filled.WaterDrop,
+                                            imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -1779,12 +1760,13 @@ private fun ProCropZoneCard(
                                         text = when {
                                             isWateringThisZone -> "Stop Watering"
                                             isStartingThisZone -> phaseButtonLabel
+                                            isSoakingThisZone -> "Soaking • Soil Absorbing"
                                             else -> "Water ${zone.displayName}"
                                         },
                                         fontFamily = HomeInterFont,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                        color = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                                     )
                                 }
                             }
@@ -1811,7 +1793,7 @@ private fun ProCropZoneCard(
                                             modifier = Modifier
                                                 .fillMaxHeight()
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .clickable { onSelectPulseSec(sec) }
+                                                .clickable(enabled = !isSoakingThisZone) { onSelectPulseSec(sec) }
                                         ) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
@@ -1839,8 +1821,8 @@ private fun ProCropZoneCard(
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = btnBg,
                                         contentColor = Color.White,
-                                        disabledContainerColor = HomeColors.ForestPrimary.copy(alpha = 0.55f),
-                                        disabledContentColor = Color.White.copy(alpha = 0.9f)
+                                        disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
+                                        disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                                     ),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                                 ) {
@@ -1852,9 +1834,9 @@ private fun ProCropZoneCard(
                                         )
                                     } else {
                                         Icon(
-                                            imageVector = Icons.Filled.WaterDrop,
+                                            imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
@@ -1863,17 +1845,28 @@ private fun ProCropZoneCard(
                                         text = when {
                                             isWateringThisZone -> "Stop Watering"
                                             isStartingThisZone -> phaseButtonLabel
+                                            isSoakingThisZone -> "Soaking"
                                             else -> "Water ${zone.displayName}"
                                         },
                                         fontFamily = HomeInterFont,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White,
+                                        color = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
                                         maxLines = 1
                                     )
                                 }
                             }
                         }
+                    }
+                    if (isSoakingThisZone) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Soil is absorbing water — manual watering pauses briefly for ${zone.displayName}.",
+                            fontFamily = HomeInterFont,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = HomeColors.ForestMedium
+                        )
                     }
                 } else {
                     // Auto Mode: Clean status summary on left + Quick Water button on right
@@ -1883,16 +1876,20 @@ private fun ProCropZoneCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (isWateringThisZone) {
-                                "Actively watering ${zone.displayName}..."
-                            } else {
-                                "Automatic moisture care active"
+                            text = when {
+                                isWateringThisZone -> "Actively watering ${zone.displayName}..."
+                                isSoakingThisZone -> "Soaking • Soil absorbing water"
+                                else -> "Automatic moisture care active"
                             },
                             fontFamily = HomeInterFont,
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (isWateringThisZone) HomeColors.WaterBlue else HomeColors.TextSecondary,
+                            color = when {
+                                isWateringThisZone -> HomeColors.WaterBlue
+                                isSoakingThisZone -> HomeColors.ForestPrimary
+                                else -> HomeColors.TextSecondary
+                            },
                             maxLines = 2,
                             modifier = Modifier
                                 .weight(1f)
@@ -1907,24 +1904,28 @@ private fun ProCropZoneCard(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isWateringThisZone) HomeColors.AlertRed else HomeColors.ForestPrimary,
                                 contentColor = Color.White,
-                                disabledContainerColor = HomeColors.ForestPrimary.copy(alpha = 0.55f),
-                                disabledContentColor = Color.White.copy(alpha = 0.9f)
+                                disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
+                                disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.WaterDrop,
+                                imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (isWateringThisZone) "Stop" else "Water ${zone.displayName}",
+                                text = when {
+                                    isWateringThisZone -> "Stop"
+                                    isSoakingThisZone -> "Soaking"
+                                    else -> "Water ${zone.displayName}"
+                                },
                                 fontFamily = HomeInterFont,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                             )
                         }
                     }
@@ -2279,22 +2280,23 @@ private fun ReservoirBentoCard(
                         )
                         Text(
                             text = when {
-                                !isDeviceOnline -> "-- in gap"
-                                valid && telemetry.reservoirAirGapInches != null ->
-                                    String.format(Locale.US, "%.2f in gap", telemetry.reservoirAirGapInches)
-                                else -> "Pump locked"
+                                !isDeviceOnline -> "Status paused"
+                                valid && (telemetry.reservoirPct ?: 0f) <= 20f -> "Refill needed"
+                                valid && (telemetry.reservoirPct ?: 0f) <= 45f -> "Running low"
+                                valid -> "Water level good"
+                                else -> "Pump paused"
                             },
                             fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.5.sp,
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = HomeColors.TextPrimary,
                             maxLines = 2
                         )
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = if (!isDeviceOnline) "ESP32 offline"
-                            else String.format(Locale.US, "%.0f-in tank", emptyGapIn),
+                            text = if (!isDeviceOnline) "Device offline"
+                            else "Water reservoir",
                             fontFamily = HomeInterFont,
                             fontSize = 11.sp,
                             lineHeight = 14.sp,
@@ -2328,7 +2330,7 @@ private fun WeatherRainBentoCard(
     } else {
         fallbackLocationName
             .ifBlank { weather.locationName }
-            .ifBlank { if (isOwner) "Tap ↻ to set GPS" else "Waiting for Owner" }
+            .ifBlank { if (isOwner) "Tap ↻ to set location" else "Waiting for Owner" }
     }
 
     val isSensorWet = telemetry.rainRawWet || telemetry.rainWetConfirmed
@@ -2421,7 +2423,7 @@ private fun WeatherRainBentoCard(
                     } else {
                         Icon(
                             imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Refresh Weather & GPS Location",
+                            contentDescription = "Refresh Rain Forecast",
                             tint = HomeColors.ForestPrimary,
                             modifier = Modifier.size(15.dp)
                         )
@@ -2512,12 +2514,12 @@ private fun WeatherRainBentoCard(
             val isSensorWetNow = telemetry.rainRawWet || telemetry.rainWetConfirmed
             Text(
                 text = when {
-                    !isDeviceOnline -> "ESP32 offline"
+                    !isDeviceOnline -> "Device offline"
                     !isOutdoor -> "Paused in Indoor mode"
                     status.rainSuspensionActive -> "Raining — Auto-water paused"
                     isSensorWetNow && (telemetry.rainAccidentalWet || !forecastHigh) ->
-                        "Weather <$rainThresholdPct% • Accidental wet"
-                    forecastHigh -> "Weather ≥$rainThresholdPct% • Waiting sensor"
+                        "Low rain chance • Splash detected"
+                    forecastHigh -> "Rain forecast ≥$rainThresholdPct% • Monitoring"
                     else -> "Active in Outdoor mode"
                 },
                 fontFamily = HomeInterFont,

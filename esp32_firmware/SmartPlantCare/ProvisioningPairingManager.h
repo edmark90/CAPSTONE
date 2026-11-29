@@ -90,7 +90,10 @@ class ProvisioningPairingManager {
                                      EventNotificationManager& events);
 
   // Finalize local unclaim after backend reset acknowledgment (or local factory reset)
-  void finalizeLocalUnclaimAndEnterSetup(RuntimeConfig& ioConfig, bool wipeWifiCredentials = true);
+  void finalizeLocalUnclaimAndEnterSetup(RuntimeConfig& ioConfig,
+                                         bool wipeWifiCredentials = true,
+                                         IrrigationController* irrigation = nullptr,
+                                         LcdManager* lcd = nullptr);
 
   // Called from WiFi event handlers during live Wi-Fi password verification
   void onStaConnected();
@@ -108,6 +111,7 @@ class ProvisioningPairingManager {
   const char*    deviceAuthSecret() const { return deviceAuthSecret_; }
   const char*    wifiSsid() const { return wifiSsid_; }
   const char*    wifiPassword() const { return wifiPassword_; }
+  const char*    pendingWifiSsid() const { return pendingSsid_; }
   const char*    setupApSsid() const { return setupApSsid_; }
   bool           isSetupApActive() const { return setupApActive_; }
   bool           isWifiTestInProgress() const { return wifiTestState_ == WifiTestState::TESTING; }

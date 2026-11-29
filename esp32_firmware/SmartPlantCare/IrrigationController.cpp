@@ -123,6 +123,13 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
                                                OwnershipState ownershipState) {
   if (!relays_ || !soil_ || !reservoir_ || !rainWeather_) return;
 
+  // Expire completed per-zone soaking timers independently
+  for (uint8_t i = 0; i < 3; ++i) {
+    if (zoneSoaking_[i] && uint32_t(nowMs - zoneSoakStartMs_[i]) >= cfg.zones[i].soakSettleMs) {
+      zoneSoaking_[i] = false;
+    }
+  }
+
   if (emergencyStopLatched_ || faultLockoutLatched_) {
     relays_->emergencyAllOff();
     state_ = IrrigationState::FAULT_LOCKOUT;
@@ -337,6 +344,12 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
                               cropZoneSlug(activeZone_));
       }
 
+      const uint8_t zIdx = static_cast<uint8_t>(activeZone_);
+      if (zIdx < 3) {
+        zoneSoaking_[zIdx]     = true;
+        zoneSoakStartMs_[zIdx] = nowMs;
+      }
+
       state_            = IrrigationState::SOAK_SETTLE;
       stateEnteredAtMs_ = nowMs;
       break;
@@ -347,6 +360,9 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
       const uint32_t soakMs = (zIdx < 3) ? cfg.zones[zIdx].soakSettleMs
                                          : Config::DEFAULT_SOAK_SETTLE_MS;
       if (uint32_t(nowMs - stateEnteredAtMs_) >= soakMs) {
+        if (zIdx < 3) {
+          zoneSoaking_[zIdx] = false;
+        }
         activeZone_         = CropZoneId::NONE;
         activeRunIsManual_  = false;
         activeCommandId_[0] = '\0';
@@ -452,6 +468,21 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
     return;
   }
 
+  // Plant-specific soaking safety: block manual watering while THIS plant's soil is absorbing water.
+  // Other zones remain eligible when pump and valves are idle during SOAK_SETTLE.
+  if ((state_ == IrrigationState::SOAK_SETTLE && activeZone_ == cmd.crop) ||
+      isZoneSoaking(cmd.crop, nowMs, cfg)) {
+    queueCommandReport(cmd.commandId, "REJECTED", "Soaking in progress: soil absorbing water");
+    if (events_) {
+      events_->enqueueEvent("MANUAL_COMMAND_REJECTED",
+                            EventSeverity::INFO,
+                            "Soaking in Progress",
+                            "Manual watering blocked while soil is absorbing previous watering.",
+                            cropZoneSlug(cmd.crop));
+    }
+    return;
+  }
+
   char rejectReason[64] = {0};
   if (!isGlobalSafetyOk(cfg, ownershipState, true, rejectReason, sizeof(rejectReason))) {
     queueCommandReport(cmd.commandId, "REJECTED", rejectReason);
@@ -512,6 +543,15 @@ void IrrigationController::clearEmergencyStop() {
 uint32_t IrrigationController::activePumpElapsedSec(uint32_t nowMs) const {
   if (state_ != IrrigationState::PUMP_WATERING) return 0;
   return uint32_t(nowMs - pumpStartedAtMs_) / 1000;
+}
+
+bool IrrigationController::isZoneSoaking(CropZoneId zone,
+                                         uint32_t nowMs,
+                                         const RuntimeConfig& cfg) const {
+  const uint8_t zIdx = static_cast<uint8_t>(zone);
+  if (zIdx >= 3) return false;
+  if (!zoneSoaking_[zIdx]) return false;
+  return uint32_t(nowMs - zoneSoakStartMs_[zIdx]) < cfg.zones[zIdx].soakSettleMs;
 }
 
 bool IrrigationController::peekPendingCommandReport(CommandExecutionReport& outReport) const {

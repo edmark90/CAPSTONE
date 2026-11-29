@@ -40,11 +40,11 @@ constexpr bool BUZZER_IS_PASSIVE       = false;
 constexpr int  BUZZER_ACTIVE_HIGH      = 1;
 constexpr uint32_t BUZZER_PASSIVE_FREQ = 2400;  // Hz when BUZZER_IS_PASSIVE == true
 
-// ─── I2C LCD2004 Configuration ───────────────────────────────────────────────
+// ─── I2C LCD1602 Configuration ───────────────────────────────────────────────
 // Address 0x00 tells hd44780_I2Cexp to auto-detect backpack address (0x27, 0x3F, etc.)
 constexpr uint8_t  LCD_I2C_ADDR_AUTO   = 0x00;
-constexpr uint8_t  LCD_COLS            = 20;
-constexpr uint8_t  LCD_ROWS            = 4;
+constexpr uint8_t  LCD_COLS            = 16;
+constexpr uint8_t  LCD_ROWS            = 2;
 constexpr uint32_t I2C_CLOCK_HZ        = 100000;  // Standard 100 kHz for stable long-run I2C
 
 // ─── Cooperative Scheduler Cadences (milliseconds) ───────────────────────────
@@ -58,10 +58,10 @@ constexpr uint32_t INTERVAL_RESERVOIR_MS    = 2500;   // 2.5 s ultrasonic air-ga
 constexpr uint32_t INTERVAL_LDR_MS          = 5000;   // 5.0 s LDR ADC1 brightness sampling
 constexpr uint32_t INTERVAL_LCD_REFRESH_MS  = 750;    // 750 ms LCD row refresh
 constexpr uint32_t INTERVAL_LCD_PAGE_MS     = 3000;   // 3.0 s normal LCD page rotation
-constexpr uint32_t INTERVAL_TELEMETRY_MS            = 6000;   // 6.0 s Firebase telemetry snapshot (Keep-Alive)
-constexpr uint32_t INTERVAL_COMMAND_POLL_MS         = 1800;   // 1.8 s fast manual/emergency command poll
-constexpr uint32_t INTERVAL_CONFIG_POLL_MS          = 6000;   // 6.0 s staggered Firebase /config sync
-constexpr uint32_t INTERVAL_META_POLL_MS            = 30000;  // 30.0 s Firebase /meta (ownership & GPS) sync
+constexpr uint32_t INTERVAL_TELEMETRY_MS            = 4000;   // 4.0 s fast Firebase telemetry snapshot (Keep-Alive + print=silent)
+constexpr uint32_t INTERVAL_COMMAND_POLL_MS         = 2200;   // 2.2 s responsive manual/emergency command poll
+constexpr uint32_t INTERVAL_CONFIG_POLL_MS          = 15000;  // 15.0 s staggered Firebase /config sync (avoids flooding socket)
+constexpr uint32_t INTERVAL_META_POLL_MS            = 12000;  // 12.0 s Firebase /meta sync (fast owner-removal detection)
 constexpr uint32_t INTERVAL_WEATHER_POLL_MS         = 60000;  // 60.0 s Firebase /weather sync (5s until valid)
 constexpr uint32_t INTERVAL_DIAGNOSTICS_MS          = 60000;  // 60.0 s heap/uptime diagnostics log
 constexpr uint32_t WIFI_PROVISION_VERIFY_TIMEOUT_MS = 35000;  // Re-open AP if Wi-Fi join fails
@@ -151,7 +151,7 @@ constexpr size_t   PROCESSED_CMD_RING_SIZE           = 12;
 constexpr size_t   CMD_REPORT_QUEUE_CAPACITY         = 6;
 constexpr uint32_t WIFI_RECONNECT_MIN_MS             = 5000;
 constexpr uint32_t WIFI_RECONNECT_MAX_MS             = 60000;
-constexpr uint32_t HTTP_TIMEOUT_MS                   = 3500;   // Bounded 3.5s normal HTTP timeout
+constexpr uint32_t HTTP_TIMEOUT_MS                   = 2800;   // Bounded 2.8s normal HTTP timeout for snappy recovery
 constexpr uint32_t HTTP_ACTIVE_WATERING_TIMEOUT_MS   = 1400;   // Tight 1.4s bound while valves/pump active
 constexpr uint32_t TLS_HANDSHAKE_TIMEOUT_SEC         = 3;      // Prevent 30-120s mbedTLS stalls on lossy Wi-Fi
 

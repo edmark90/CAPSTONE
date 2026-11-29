@@ -4,7 +4,7 @@
  * @brief Authoritative V3.1 GPIO pin assignments for Smart Plant Care ESP32 Firmware.
  *
  * HARDWARE REVISION V3.1 (CONFIRMED):
- * - 20x4 I2C LCD2004 via I2C backpack: SDA = GPIO21, SCL = GPIO22
+ * - 16x2 I2C LCD1602 via I2C backpack: SDA = GPIO21, SCL = GPIO22
  * - Rain Sensor Digital Output (DO): GPIO32 (exclusively rain DO; parallel LCD removed)
  * - Buzzer Output: GPIO18
  * - LDR Light Sensor Divider (ADC1): GPIO36 (VP)
@@ -24,7 +24,7 @@
 
 namespace Pins {
 
-// ─── 1. 20x4 I2C LCD2004 (PCF8574 backpack via 3.3V-safe I2C bus) ───────────
+// ─── 1. 16x2 I2C LCD1602 (PCF8574 backpack via 3.3V-safe I2C bus) ───────────
 constexpr int LCD_SDA            = 21;
 constexpr int LCD_SCL            = 22;
 

@@ -1422,27 +1422,27 @@ private fun InspectionDetailColumn(
         PointInspectionStatus.FUTURE_TIME -> Triple(
             "Upcoming",
             HomeColors.TextSecondary,
-            "Future PHT time — no readings collected yet."
+            "Upcoming time — no readings collected yet."
         )
         PointInspectionStatus.SENSOR_FAULT -> Triple(
-            "Sensor Fault",
+            "Sensor Issue",
             HomeColors.WarningAmber,
-            "ESP32 was online, but this sensor reported an invalid reading."
+            "Device was online, but this sensor reading was unavailable."
         )
         PointInspectionStatus.PHONE_OFFLINE -> Triple(
             "No Internet",
             HomeColors.WarningAmber,
-            "Phone has no internet connection — reconnect to sync latest cloud records."
+            "Phone has no internet connection — reconnect to sync latest records."
         )
         PointInspectionStatus.LEGACY_HOURLY_ONLY -> Triple(
             "Hourly Only",
             HomeColors.TextSecondary,
-            "Hourly record exists, but per-minute data was not uploaded for this hour."
+            "Hourly summary is available for this period."
         )
         PointInspectionStatus.DEVICE_OFFLINE -> Triple(
-            "ESP32 Offline",
+            "Device Offline",
             HomeColors.AlertRed,
-            "No readings transmitted — ESP32 offline or Wi-Fi disconnected."
+            "No readings recorded — device was offline or disconnected."
         )
     }
 
@@ -1588,7 +1588,7 @@ private fun EnvironmentalHistoryCard(
                     EnvMetricTab.LIGHT -> "LDR Light Intensity (%)"
                     EnvMetricTab.RESERVOIR -> "Ultrasonic Reservoir Water Level (%) & Air Gap"
                     EnvMetricTab.RAIN_SENSOR -> "Physical Rain Plate Detection (0% Dry – 100% Wet)"
-                    EnvMetricTab.RAIN -> "Open-Meteo 3-Hour Rain Forecast (%)"
+                    EnvMetricTab.RAIN -> "3-Hour Rain Forecast (%)"
                 },
                 fontFamily = HomeInterFont,
                 fontSize = 11.5.sp,
@@ -2555,7 +2555,7 @@ private fun IrrigationRecordRow(item: IrrigationHistoryItem) {
                 else -> ""
             }
             Text(
-                text = "Duration: ${item.durationSec}s (${item.durationMs}ms)$moistureDetail",
+                text = "Duration: ${item.durationSec}s$moistureDetail",
                 fontFamily = HomeInterFont,
                 fontSize = 11.5.sp,
                 color = HomeColors.TextSecondary
@@ -2565,7 +2565,7 @@ private fun IrrigationRecordRow(item: IrrigationHistoryItem) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = buildString {
-                        if (item.recordedOffline) append("Recorded while ESP32 offline • Synced on reconnect")
+                        if (item.recordedOffline) append("Recorded offline • Synced on reconnect")
                         if (item.isAborted && item.reason.isNotBlank()) {
                             if (isNotEmpty()) append(" • ")
                             append(item.reason)

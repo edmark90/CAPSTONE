@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -622,8 +625,10 @@ internal fun MyPlantsSettingsScreen(
     snapshot: LiveDeviceSnapshot,
     role: DeviceRole,
     isBusy: Boolean,
+    isUpdatingLocation: Boolean = false,
     onBack: () -> Unit,
     onRenameBox: (String) -> Unit,
+    onChangeLocation: () -> Unit = {},
     onSaveConfig: (DeviceConfig) -> Unit,
     onUnclaimDevice: () -> Unit
 ) {
@@ -684,7 +689,7 @@ internal fun MyPlantsSettingsScreen(
                 ) {
                     Icon(
                         imageVector = if (isNoInternetWhileBoxOnline) Icons.Filled.WifiOff else Icons.Filled.CloudOff,
-                        contentDescription = if (isNoInternetWhileBoxOnline) "No Internet Connection" else "ESP32 Offline",
+                        contentDescription = if (isNoInternetWhileBoxOnline) "No Internet Connection" else "Device Offline",
                         tint = HomeColors.AlertRed,
                         modifier = Modifier.size(24.dp)
                     )
@@ -763,7 +768,159 @@ internal fun MyPlantsSettingsScreen(
             }
         }
 
-        // 2. Watering & Sound Controls
+        // 2. Weather Location (Owner GPS saved once during setup; change anytime if box moves)
+        val isOwnerRole = IotDomainLogic.canRequestDeviceLocationPermission(role)
+        val hasSavedLocation = IotDomainLogic.hasSavedBoxLocation(snapshot.meta)
+        val savedLocationDisplay = snapshot.meta.locationName
+            .ifBlank { snapshot.weather.locationName }
+            .ifBlank { if (hasSavedLocation) String.format(Locale.US, "%.4f°, %.4f°", snapshot.meta.lat, snapshot.meta.lon) else "Not set yet" }
+
+        Surface(
+            color = HomeColors.SurfaceWhite,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, HomeColors.CardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.LocationOn,
+                            contentDescription = null,
+                            tint = HomeColors.ForestPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Weather Location",
+                            fontFamily = HomeInterFont,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = HomeColors.TextPrimary
+                        )
+                    }
+                    Surface(
+                        color = if (hasSavedLocation) HomeColors.SoftMint else HomeColors.WarningBg,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = if (hasSavedLocation) "Saved" else "Not Set",
+                            fontFamily = HomeInterFont,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasSavedLocation) HomeColors.ForestPrimary else HomeColors.WarningAmber,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HomeColors.PageBg)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = savedLocationDisplay,
+                        fontFamily = HomeInterFont,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = HomeColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (hasSavedLocation) {
+                            String.format(
+                                Locale.US,
+                                "%.4f°, %.4f°  •  Used for Open-Meteo 3h rain forecast",
+                                snapshot.meta.lat,
+                                snapshot.meta.lon
+                            )
+                        } else {
+                            "Detect your plant box location once for accurate local rain forecasts."
+                        },
+                        fontFamily = HomeInterFont,
+                        fontSize = 11.sp,
+                        color = HomeColors.TextSecondary,
+                        lineHeight = 15.sp
+                    )
+                }
+
+                Text(
+                    text = if (isOwnerRole) {
+                        "Location is saved during setup so your phone's GPS can stay OFF. Tap Change Location only if you move your plant box to a new area."
+                    } else {
+                        "Managed by the plant box Owner. Your app automatically uses this saved location without needing phone GPS."
+                    },
+                    fontFamily = HomeInterFont,
+                    fontSize = 11.5.sp,
+                    color = HomeColors.TextSecondary,
+                    lineHeight = 16.sp
+                )
+
+                if (isOwnerRole) {
+                    Button(
+                        onClick = onChangeLocation,
+                        enabled = isPhoneOnline && !isBusy && !isUpdatingLocation,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 46.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isPhoneOnline) HomeColors.ForestPrimary else HomeColors.CardBorder,
+                            contentColor = if (isPhoneOnline) Color.White else HomeColors.TextMuted,
+                            disabledContainerColor = HomeColors.CardBorder.copy(alpha = 0.55f),
+                            disabledContentColor = HomeColors.TextMuted
+                        )
+                    ) {
+                        if (isUpdatingLocation) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Detecting New Location...",
+                                fontFamily = HomeInterFont,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPhoneOnline) Icons.Filled.MyLocation else Icons.Filled.WifiOff,
+                                contentDescription = null,
+                                tint = if (isPhoneOnline) Color.White else HomeColors.TextMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    !isPhoneOnline -> "No Internet Connection"
+                                    hasSavedLocation -> "Change Location"
+                                    else -> "Set Weather Location"
+                                },
+                                fontFamily = HomeInterFont,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isPhoneOnline) Color.White else HomeColors.TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Watering & Sound Controls
         Surface(
             color = HomeColors.SurfaceWhite,
             shape = RoundedCornerShape(18.dp),
@@ -832,20 +989,14 @@ internal fun MyPlantsSettingsScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "7-Inch Reservoir & Rain Thresholds",
+                    text = "Water Tank & Rain Protection",
                     fontFamily = HomeInterFont,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = HomeColors.TextPrimary
                 )
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "Full Gap: %.1f in  •  Empty Gap: %.1f in  •  Rain Gate: >=%d%%",
-                        draft.reservoirFullGapIn,
-                        draft.reservoirEmptyGapIn,
-                        draft.rainThresholdPct
-                    ),
+                    text = "Rain pause at ≥${draft.rainThresholdPct}% forecast  •  Tank depth ${String.format(Locale.US, "%.1f", draft.reservoirEmptyGapIn)} in",
                     fontFamily = HomeInterFont,
                     fontSize = 12.sp,
                     color = HomeColors.TextSecondary
@@ -859,7 +1010,7 @@ internal fun MyPlantsSettingsScreen(
                     colors = SliderDefaults.colors(thumbColor = HomeColors.ForestPrimary, activeTrackColor = HomeColors.ForestPrimary)
                 )
                 Text(
-                    text = String.format(Locale.US, "Empty Tank Air Gap: %.1f in", draft.reservoirEmptyGapIn),
+                    text = String.format(Locale.US, "Tank Depth Calibration: %.1f in", draft.reservoirEmptyGapIn),
                     fontFamily = HomeInterFont,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
@@ -905,8 +1056,8 @@ internal fun MyPlantsSettingsScreen(
                     text = when {
                         isBusy -> "Saving..."
                         isNoInternetWhileBoxOnline -> "No Internet Connection"
-                        !isDeviceOnline -> "ESP32 Offline • Adjustments Disabled"
-                        else -> "Save Settings to ESP32"
+                        !isDeviceOnline -> "Device Offline • Adjustments Disabled"
+                        else -> "Save Settings to Device"
                     },
                     fontFamily = HomeInterFont,
                     fontSize = 14.sp,
@@ -938,7 +1089,7 @@ internal fun MyPlantsSettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Controller ID",
+                        text = "Device ID",
                         fontFamily = HomeInterFont,
                         fontSize = 12.sp,
                         color = HomeColors.TextSecondary
@@ -960,39 +1111,17 @@ internal fun MyPlantsSettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Firmware Version",
+                        text = "Device Software",
                         fontFamily = HomeInterFont,
                         fontSize = 12.sp,
                         color = HomeColors.TextSecondary
                     )
                     Text(
-                        text = "v3.1",
+                        text = "Version 3.1",
                         fontFamily = HomeInterFont,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = HomeColors.ForestPrimary,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                HorizontalDivider(color = HomeColors.DividerLine, thickness = 1.dp)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Local Network IP",
-                        fontFamily = HomeInterFont,
-                        fontSize = 12.sp,
-                        color = HomeColors.TextSecondary
-                    )
-                    Text(
-                        text = snapshot.status.ipAddress.ifBlank { "--" },
-                        fontFamily = HomeInterFont,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = HomeColors.TextPrimary,
                         textAlign = androidx.compose.ui.text.style.TextAlign.End,
                         modifier = Modifier.weight(1f)
                     )

@@ -1,10 +1,10 @@
 /**
  * @file 01_i2c_lcd_scanner_and_test.ino
  * @brief Safe Bench Test 1: Scans I2C bus on SDA=GPIO21 / SCL=GPIO22 (with all 4 relays locked OFF)
- *        and tests the 20x4 I2C LCD using hd44780_I2Cexp.
+ *        and tests the 16x2 I2C LCD using hd44780_I2Cexp.
  *
  * ELECTRICAL REMINDER:
- * - Power the 20x4 LCD + PCF8574 backpack from 5V.
+ * - Power the 16x2 LCD + PCF8574 backpack from 5V.
  * - Route SDA (GPIO21) and SCL (GPIO22) through a 3.3V<->5V bidirectional I2C logic level shifter
  *   if the PCF8574 backpack has onboard pull-ups to 5V.
  */
@@ -37,7 +37,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
 
-  Serial.println(F("\n=== BENCH TEST 01: 20x4 I2C LCD SCANNER & DISPLAY TEST ==="));
+  Serial.println(F("\n=== BENCH TEST 01: 16x2 I2C LCD SCANNER & DISPLAY TEST ==="));
   Wire.begin(PIN_LCD_SDA, PIN_LCD_SCL, 100000);
 
   uint8_t foundAddr = 0;
@@ -54,24 +54,20 @@ void setup() {
     return;
   }
 
-  int status = lcd.begin(20, 4);
+  int status = lcd.begin(16, 2);
   if (status != 0) {
-    Serial.printf("[ERROR] hd44780_I2Cexp begin(20,4) failed with status=%d\n", status);
+    Serial.printf("[ERROR] hd44780_I2Cexp begin(16,2) failed with status=%d\n", status);
     return;
   }
 
   lcd.backlight();
   lcd.setCursor(0, 0);
-  lcd.print("SMART PLANT CARE    ");
+  lcd.print("SMART PLANT CARE");
   lcd.setCursor(0, 1);
-  lcd.print("20x4 I2C LCD OK     ");
-  lcd.setCursor(0, 2);
-  char line2[21];
-  snprintf(line2, sizeof(line2), "ADDR: 0x%02X SDA21/22 ", foundAddr);
-  lcd.print(line2);
-  lcd.setCursor(0, 3);
-  lcd.print("RELAYS LOCKED OFF   ");
-  Serial.println(F("[OK] 20x4 LCD initialized and test text rendered."));
+  char line1[17];
+  snprintf(line1, sizeof(line1), "16x2 OK  0x%02X   ", foundAddr);
+  lcd.print(line1);
+  Serial.println(F("[OK] 16x2 LCD initialized and test text rendered."));
 }
 
 void loop() {

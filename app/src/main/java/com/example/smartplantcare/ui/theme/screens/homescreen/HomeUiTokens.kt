@@ -65,6 +65,12 @@ object HomeDimens {
     val CardSpacing = 12.dp
     /** Extra bottom clearance so scrollable tabs never hide content behind FloatingBottomBar. */
     val BottomBarClearance = 116.dp
+
+    /** Standardized corner radii across cards, controls, and inline tags. */
+    val RadiusCard = 18.dp
+    val RadiusHero = 22.dp
+    val RadiusControl = 12.dp
+    val RadiusTag = 8.dp
 }
 
 val HomeInterFont = FontFamily(

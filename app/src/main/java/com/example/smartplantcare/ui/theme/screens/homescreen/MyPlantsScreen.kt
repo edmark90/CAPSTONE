@@ -1,17 +1,27 @@
 package com.example.smartplantcare.ui.theme.screens.homescreen
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -20,8 +30,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -147,6 +160,41 @@ fun MyPlantsScreen(
         vm.onOwnerLocationPermissionResult(granted)
     }
 
+    val changeLocationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        val activity = context as? Activity
+        val canAskAgain = activity != null && (
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) || ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        )
+        vm.onChangeLocationPermissionResult(
+            granted = granted,
+            permanentlyDenied = !granted && !canAskAgain
+        )
+    }
+
+    val locationSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        vm.onReturnedFromLocationSettings()
+    }
+
     // Strict OWNER-ONLY mobile GPS prompt: shared OPERATOR / VIEWER users are NEVER asked for location.
     LaunchedEffect(uiState.step, uiState.shouldPromptOwnerLocation, uiState.activeRole) {
         if (uiState.step == MyPlantsStep.LIVE_DASHBOARD &&
@@ -170,25 +218,20 @@ fun MyPlantsScreen(
         }
     }
 
-    fun requestWeatherOrOwnerGpsRefresh() {
-        if (IotDomainLogic.canRequestDeviceLocationPermission(uiState.activeRole)) {
-            val alreadyGranted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED
-            if (alreadyGranted) {
-                vm.refreshWeatherWithOwnerGps(silent = false)
-            } else {
-                ownerLocationPermissionLauncher.launch(ownerGpsPermissions)
-            }
-        } else {
-            // Shared Operator / Viewer: refresh forecast using Owner's saved coordinates (no GPS prompt!)
-            vm.refreshWeatherForSavedBoxLocation(silent = false)
+    // Explicit Settings -> "Change Location" permission prompt (OWNER-ONLY)
+    LaunchedEffect(uiState.shouldRequestChangeLocationPermission, uiState.activeRole) {
+        if (uiState.shouldRequestChangeLocationPermission &&
+            IotDomainLogic.canRequestDeviceLocationPermission(uiState.activeRole)
+        ) {
+            vm.consumeChangeLocationPermissionPrompt()
+            changeLocationPermissionLauncher.launch(ownerGpsPermissions)
         }
+    }
+
+    fun requestWeatherOrOwnerGpsRefresh() {
+        // Once the box location is saved (during initial setup or Settings -> Change Location),
+        // dashboard weather refresh uses the saved Firebase coordinates — NO phone GPS needed!
+        vm.refreshDashboardWeather()
     }
 
     fun requestScanWithPermissions() {
@@ -288,8 +331,10 @@ fun MyPlantsScreen(
                             snapshot = snapshot,
                             role = uiState.activeRole,
                             isBusy = uiState.isSubmittingAction,
+                            isUpdatingLocation = uiState.isUpdatingBoxLocation,
                             onBack = { vm.closeSubPage() },
                             onRenameBox = { vm.renameBox(it) },
+                            onChangeLocation = { vm.startChangeBoxLocationFlow() },
                             onSaveConfig = { vm.saveDeviceConfig(it) },
                             onUnclaimDevice = { vm.unclaimAndResetCurrentDevice() }
                         )
@@ -333,6 +378,121 @@ fun MyPlantsScreen(
                     onNavigateToLogin = onNavigateToLogin
                 )
             }
+        }
+
+        if (uiState.showEnableLocationDialog) {
+            AlertDialog(
+                onDismissRequest = { vm.dismissEnableLocationDialog() },
+                containerColor = HomeColors.SurfaceWhite,
+                title = {
+                    Text(
+                        text = "Turn On Phone Location",
+                        fontFamily = HomeInterFont,
+                        fontWeight = FontWeight.Bold,
+                        color = HomeColors.TextPrimary
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Phone Location (GPS) is currently OFF. Turn it on briefly to detect your plant box's new weather location. Once saved, you can turn Location back off anytime.",
+                        fontFamily = HomeInterFont,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = HomeColors.TextSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.markOpeningLocationSettings()
+                            runCatching {
+                                locationSettingsLauncher.launch(
+                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = HomeColors.ForestPrimary,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text(
+                            text = "Open Location Settings",
+                            fontFamily = HomeInterFont,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.dismissEnableLocationDialog() }) {
+                        Text(
+                            text = "Cancel",
+                            fontFamily = HomeInterFont,
+                            color = HomeColors.TextSecondary
+                        )
+                    }
+                }
+            )
+        }
+
+        if (uiState.showLocationPermissionSettingsDialog) {
+            AlertDialog(
+                onDismissRequest = { vm.dismissLocationPermissionSettingsDialog() },
+                containerColor = HomeColors.SurfaceWhite,
+                title = {
+                    Text(
+                        text = "Allow Location Permission",
+                        fontFamily = HomeInterFont,
+                        fontWeight = FontWeight.Bold,
+                        color = HomeColors.TextPrimary
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Location permission is disabled for SmartPlantCare. Enable Location in App Permissions to detect your plant box's new weather location.",
+                        fontFamily = HomeInterFont,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = HomeColors.TextSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.markOpeningLocationSettings(forAppPermissions = true)
+                            runCatching {
+                                locationSettingsLauncher.launch(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null)
+                                    )
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = HomeColors.ForestPrimary,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text(
+                            text = "Open App Permissions",
+                            fontFamily = HomeInterFont,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.dismissLocationPermissionSettingsDialog() }) {
+                        Text(
+                            text = "Cancel",
+                            fontFamily = HomeInterFont,
+                            color = HomeColors.TextSecondary
+                        )
+                    }
+                }
+            )
         }
 
         SnackbarHost(

@@ -63,9 +63,25 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
     wifiBackoffMs_         = 12000UL;
     ioDiag.wifiRssiDbm     = static_cast<int8_t>(WiFi.RSSI());
 
+    // Self-heal zombie Wi-Fi sessions (router dropped ARP/NAT while ESP32 still thinks WL_CONNECTED)
+    if (consecutiveTransportFailures_ >= 6 &&
+        firstTransportFailureAtMs_ != 0 &&
+        uint32_t(nowMs - firstTransportFailureAtMs_) >= 25000UL) {
+      Serial.printf("[NET] Zombie Wi-Fi detected (%u consecutive HTTPS failures over %lu ms) — recycling STA link...\n",
+                    static_cast<unsigned int>(consecutiveTransportFailures_),
+                    static_cast<unsigned long>(uint32_t(nowMs - firstTransportFailureAtMs_)));
+      consecutiveTransportFailures_ = 0;
+      firstTransportFailureAtMs_    = 0;
+      wifiConnectedAtMs_            = 0;
+      lastWifiAttemptAtMs_          = 0;  // Reconnect immediately on next tick
+      resetRtdbConnection();
+      esp_wifi_disconnect();
+      return;
+    }
+
     if (wifiConnectedAtMs_ == 0) {
       wifiConnectedAtMs_ = (nowMs == 0) ? 1UL : nowMs;
-      WiFi.setTxPower(WIFI_POWER_19_5dBm);
+      WiFi.setTxPower(WIFI_POWER_17dBm);
       WiFi.setAutoReconnect(true);
       Serial.printf("[NET] Wi-Fi connected (IP=%s, ch=%ld, RSSI=%d dBm). Settling network stack...\n",
                     WiFi.localIP().toString().c_str(),
@@ -155,8 +171,8 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
 
     if (profileIdx == 0) {
       // Profile 0 (Immediate on boot): Direct native 2-arg WiFi.begin(ssid, pass)
-      // — identical to the post-provisioning station connect that works on First Connect!
-      WiFi.setTxPower(WIFI_POWER_19_5dBm);
+      // Use 17 dBm (stable RF without 19.5 dBm USB brownout spikes)
+      WiFi.setTxPower(WIFI_POWER_17dBm);
       if (hasPass) {
         WiFi.begin(ssidStr, passStr);
       } else {
@@ -553,14 +569,18 @@ bool FirebaseClientManager::publishStatusAndTelemetry(
   String body;
   serializeJson(root, body);
 
-  String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) + ".json");
+  // Use ?print=silent once UTC wall-clock is synced so Firebase returns instant HTTP 204
+  // instead of echoing ~1.2 KB of JSON back over TLS every 4 seconds!
+  const bool needClockBootstrap = (time(nullptr) <= 1700000000L);
+  String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
+                            (needClockBootstrap ? ".json" : ".json?print=silent"));
   String resp;
   if (httpRequestJson("PATCH", url, body, resp)) {
     lastSuccessfulSyncMs_ = nowMs;
     ioDiag.firebaseSyncSuccessCnt++;
 
     // Bootstrap wall-clock UTC time from Firebase's resolved server timestamp if SNTP hasn't synced yet
-    if (time(nullptr) <= 1700000000L && resp.length() > 16) {
+    if (needClockBootstrap && resp.length() > 16) {
       JsonDocument respDoc;
       if (deserializeJson(respDoc, resp) == DeserializationError::Ok) {
         uint64_t serverTs = respDoc["status"]["lastSeenAt"] | 0ULL;
@@ -614,7 +634,7 @@ void FirebaseClientManager::flushPendingEventsAndReports(
     String body;
     serializeJson(doc, body);
     String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                              "/commandResults/" + String(report.commandId) + ".json");
+                              "/commandResults/" + String(report.commandId) + ".json?print=silent");
     String resp;
     if (httpRequestJson("PUT", url, body, resp)) {
       irrigation.popOldestCommandReport();
@@ -624,7 +644,7 @@ void FirebaseClientManager::flushPendingEventsAndReports(
       // Delete processed commandRequest ONLY AFTER terminal result (DONE/REJECTED/ABORTED) is safely stored!
       if (report.isTerminal()) {
         String delUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                                     "/commandRequests/" + String(report.commandId) + ".json");
+                                     "/commandRequests/" + String(report.commandId) + ".json?print=silent");
         String delResp;
         httpRequestJson("DELETE", delUrl, "", delResp);
       }
@@ -659,7 +679,7 @@ void FirebaseClientManager::flushPendingEventsAndReports(
     serializeJson(evDoc, evBody);
 
     String evUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                                "/events/" + String(ev.eventId) + ".json");
+                                "/events/" + String(ev.eventId) + ".json?print=silent");
     String evResp;
     if (httpRequestJson("PUT", evUrl, evBody, evResp)) {
       events.popOldestPending();
@@ -718,7 +738,7 @@ void FirebaseClientManager::pollMetaOnly(
   if (provisioning_->isResetAckPendingToCloud()) {
     if (sendResetAckToBackend(nowMs)) {
       resetRtdbConnection();
-      provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true);
+      provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
     }
   }
 }
@@ -797,7 +817,7 @@ void FirebaseClientManager::syncMetaNode(
       provisioning_->initiateResetPendingLifecycle(
           provisioning_->ownershipEpoch(), relays, irrigation, buzzer, events);
       resetRtdbConnection();
-      provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true);
+      provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
     }
     return;
   }
@@ -874,7 +894,7 @@ void FirebaseClientManager::syncMetaNode(
       sendResetAckToBackend(nowMs);
     }
     resetRtdbConnection();
-    provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true);
+    provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
     lastSuccessfulSyncMs_ = nowMs;
     return;
   }
@@ -1030,6 +1050,9 @@ void FirebaseClientManager::syncConfigNode(RuntimeConfig& ioConfig,
     return;
   }
 
+  const float prevResFull  = ioConfig.reservoirFullGapIn;
+  const float prevResEmpty = ioConfig.reservoirEmptyGapIn;
+
   const char* modeStr = doc["mode"] | "OUTDOOR";
   ioConfig.mode = (strcmp(modeStr, "INDOOR") == 0) ? DeviceMode::INDOOR : DeviceMode::OUTDOOR;
   ioConfig.autoIrrigationEnabled = doc["autoIrrigationEnabled"] | ioConfig.autoIrrigationEnabled;
@@ -1047,6 +1070,10 @@ void FirebaseClientManager::syncConfigNode(RuntimeConfig& ioConfig,
   ioConfig.buzzerMuted          = doc["buzzerMuted"] | ioConfig.buzzerMuted;
   buzzer.setMuted(ioConfig.buzzerMuted);
 
+  bool calibrationChanged =
+      (fabsf(ioConfig.reservoirFullGapIn - prevResFull) > 0.001f) ||
+      (fabsf(ioConfig.reservoirEmptyGapIn - prevResEmpty) > 0.001f);
+
   // Always keep physical 4-channel relay outputs ENABLED so an older cloud /config
   // with "physicalLoadsEnabled": false never silently turns off valves & pump.
   ioConfig.physicalLoadsEnabled = true;
@@ -1062,6 +1089,8 @@ void FirebaseClientManager::syncConfigNode(RuntimeConfig& ioConfig,
     for (int i = 0; i < 3; ++i) {
       JsonObject c = crops[slugs[i]];
       if (!c.isNull()) {
+        const int prevDry = ioConfig.zones[i].dryRaw;
+        const int prevWet = ioConfig.zones[i].wetRaw;
         ioConfig.zones[i].enabled           = c["enabled"] | ioConfig.zones[i].enabled;
         ioConfig.zones[i].dryRaw            = c["dryRaw"] | ioConfig.zones[i].dryRaw;
         ioConfig.zones[i].wetRaw            = c["wetRaw"] | ioConfig.zones[i].wetRaw;
@@ -1070,8 +1099,15 @@ void FirebaseClientManager::syncConfigNode(RuntimeConfig& ioConfig,
         ioConfig.zones[i].pulseDurationMs   = c["pulseMs"] | ioConfig.zones[i].pulseDurationMs;
         ioConfig.zones[i].maxPumpOnMs       = c["maxRuntimeMs"] | ioConfig.zones[i].maxPumpOnMs;
         ioConfig.zones[i].cooldownMs        = c["cooldownMs"] | ioConfig.zones[i].cooldownMs;
+        if (ioConfig.zones[i].dryRaw != prevDry || ioConfig.zones[i].wetRaw != prevWet) {
+          calibrationChanged = true;
+        }
       }
     }
+  }
+  // CRITICAL: Only commit to SPI NVS Flash when calibration actually changed!
+  // Unconditional flash writes mask Wi-Fi interrupts and cause random packet drops & disconnects.
+  if (calibrationChanged) {
     provisioning_->saveHardwareCalibration(ioConfig);
   }
 }
@@ -1284,6 +1320,13 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
   // Fast Path: Persistent HTTPS Keep-Alive socket dedicated to Firebase RTDB
   // Preserves open mbedTLS session across requests (~150-300ms vs 2.0s TLS handshakes!)
   if (isRtdbHttps) {
+    // Proactively recycle keep-alive socket if idle >= 40s (before residential NAT drops it silently)
+    const uint32_t nowReqMs = millis();
+    if (rtdbHttpActive_ && lastRtdbActivityAtMs_ != 0 &&
+        uint32_t(nowReqMs - lastRtdbActivityAtMs_) >= 40000UL) {
+      resetRtdbConnection();
+    }
+
     for (int attempt = 0; attempt < maxRtdbAttempts; ++attempt) {
       if (!rtdbHttpActive_ || !rtdbClient_.connected()) {
         resetRtdbConnection();
@@ -1316,7 +1359,14 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
       }
 
       if (statusCode >= 200 && statusCode < 300) {
-        outResponse = rtdbHttp_.getString();
+        if (statusCode == 204) {
+          outResponse = "";
+        } else {
+          outResponse = rtdbHttp_.getString();
+        }
+        lastRtdbActivityAtMs_         = millis();
+        consecutiveTransportFailures_ = 0;
+        firstTransportFailureAtMs_    = 0;
         // Do NOT call rtdbHttp_.end() here: Arduino-ESP32 end() calls disconnect(false),
         // closing rtdbClient_! getString() already drains the body while keeping TLS open.
         if (!rtdbClient_.connected()) {
@@ -1331,10 +1381,24 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
         if (attempt + 1 < maxRtdbAttempts) {
           continue;
         }
-        Serial.printf("[HTTP] %s transport error (code=%d) for %s\n",
-                      method, statusCode, url.c_str());
+        if (consecutiveTransportFailures_ < 250) {
+          consecutiveTransportFailures_++;
+        }
+        if (firstTransportFailureAtMs_ == 0) {
+          const uint32_t failNow = millis();
+          firstTransportFailureAtMs_ = (failNow == 0) ? 1UL : failNow;
+        }
+        Serial.printf("[HTTP] %s transport error (code=%d, streak=%u) for %s\n",
+                      method, statusCode,
+                      static_cast<unsigned int>(consecutiveTransportFailures_),
+                      url.c_str());
         return false;
       }
+
+      // Any real HTTP response proves Wi-Fi/internet transport is alive
+      lastRtdbActivityAtMs_         = millis();
+      consecutiveTransportFailures_ = 0;
+      firstTransportFailureAtMs_    = 0;
 
       if (statusCode == 401 || statusCode == 403) {
         // Trigger immediate /meta check (e.g. device was unclaimed or still CLAIM_PENDING).
@@ -1362,6 +1426,12 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
       return false;
     }
     return false;
+  }
+
+  // Non-RTDB hosts (Open-Meteo, Firebase Auth): free persistent RTDB TLS buffer (~40 KB)
+  // FIRST so two simultaneous mbedTLS sessions never exhaust ESP32 SRAM!
+  if (isHttps) {
+    resetRtdbConnection();
   }
 
   // Non-RTDB hosts (Open-Meteo, Custom Token Cloud Functions): isolated temporary client
@@ -1838,7 +1908,7 @@ bool FirebaseClientManager::flushSingleMinuteToRtdb(const char* dateKey,
   serializeJson(doc, body);
 
   String url = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) +
-                            "/minuteDays/" + String(dateKey) + "/" + String(minKey) + ".json");
+                            "/minuteDays/" + String(dateKey) + "/" + String(minKey) + ".json?print=silent");
   return httpRequestJson("PUT", url, body, resp);
 }
 
@@ -1946,7 +2016,7 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
 
   String body, resp;
   serializeJson(patchDoc, body);
-  String url = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) + ".json");
+  String url = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) + ".json?print=silent");
   return httpRequestJson("PATCH", url, body, resp);
 }
 
@@ -2119,13 +2189,21 @@ void FirebaseClientManager::serviceHistorySyncAndRetention(uint32_t nowMs,
     return;
   }
 
-  // 1. Upload any completed/aborted irrigation cycles immediately
-  flushPendingIrrigationHistory(nowMs, irrigation, ioDiag);
+  // STRICT SINGLE-STAGE BUDGET: Execute AT MOST ONE history cloud operation per tick
+  // so live telemetry heartbeats & manual watering polls are NEVER starved!
+
+  // 1. Upload at most one completed/aborted irrigation cycle immediately
+  IrrigationHistoryRecord pendingIrr;
+  if (irrigation.peekPendingIrrigationHistory(pendingIrr)) {
+    flushPendingIrrigationHistory(nowMs, irrigation, ioDiag);
+    return;
+  }
 
   // 2. Inspect existing cloud hour once per boot lazily before first history flush
   if (activeHistValid_ && !cloudHourInspectedForBoot_) {
     inspectExistingCloudHourOnReconnect(
         activeHistDateKey_, activeHistHour_, segAcc_.firstSeenAtEpochMs);
+    return;
   }
 
   // 3. Flush finalized previous minute (and bundle running hour summary in the same atomic PATCH)
@@ -2153,8 +2231,8 @@ void FirebaseClientManager::serviceHistorySyncAndRetention(uint32_t nowMs,
       ioDiag.firebaseSyncSuccessCnt++;
     } else {
       ioDiag.firebaseSyncFailCnt++;
-      return;
     }
+    return;
   }
 
   // 4. Flush active hour + active minute on first sample of a new hour/segment, or every 60 seconds
@@ -2184,8 +2262,9 @@ void FirebaseClientManager::serviceHistorySyncAndRetention(uint32_t nowMs,
       lastHistoryFlushAtMs_         = (nowMs == 0) ? 1UL : nowMs;
       ioDiag.firebaseSyncSuccessCnt++;
     }
+    return;
   }
 
-  // 5. Enforce strict 7-day Philippine calendar retention once per day
+  // 5. Enforce strict 7-day Philippine calendar retention once per day (runs on its own idle tick)
   pruneExpiredHistoryDaysIfDue(nowMs, currentEpochMs());
 }

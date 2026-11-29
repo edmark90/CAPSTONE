@@ -371,16 +371,10 @@ private fun HomeTopHeader(
             modifier = Modifier.weight(1f)
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = HomeColors.SurfaceWhite,
                 border = BorderStroke(1.dp, HomeColors.CardBorder),
-                modifier = Modifier
-                    .size(50.dp)
-                    .shadow(
-                        elevation = 3.dp,
-                        shape = RoundedCornerShape(16.dp),
-                        spotColor = HomeColors.ForestDark.copy(alpha = 0.08f)
-                    )
+                modifier = Modifier.size(46.dp)
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
                     Image(
@@ -388,7 +382,7 @@ private fun HomeTopHeader(
                         contentDescription = "SmartPlantCare",
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(9.dp)),
                         contentScale = ContentScale.Fit
                     )
                 }
@@ -396,64 +390,26 @@ private fun HomeTopHeader(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            // Time-of-day accent for the greeting chip (stays within the app palette)
-            val greetingIcon: ImageVector
-            val greetingTint: Color
-            val greetingBg: Color
-            when {
-                greetingLabel.contains("morning", ignoreCase = true) -> {
-                    greetingIcon = Icons.Filled.WbSunny
-                    greetingTint = HomeColors.WarningAmber
-                    greetingBg = HomeColors.WarningBg
-                }
-                greetingLabel.contains("afternoon", ignoreCase = true) -> {
-                    greetingIcon = Icons.Filled.WbTwilight
-                    greetingTint = Color(0xFFEA580C)
-                    greetingBg = Color(0xFFFFF7ED)
-                }
-                else -> {
-                    greetingIcon = Icons.Filled.NightsStay
-                    greetingTint = HomeColors.ForestMedium
-                    greetingBg = HomeColors.SoftMint
-                }
-            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.Center
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(greetingBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = greetingIcon,
-                            contentDescription = null,
-                            tint = greetingTint,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = greetingLabel,
-                        fontFamily = HomeInterFont,
-                        fontSize = 13.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = HomeColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = greetingLabel,
+                    fontFamily = HomeInterFont,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = HomeColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = userName,
                     fontFamily = HomeInterFont,
-                    fontSize = 22.sp,
-                    lineHeight = 26.sp,
+                    fontSize = 21.sp,
+                    lineHeight = 25.sp,
                     fontWeight = FontWeight.Bold,
                     color = HomeColors.ForestDark,
                     letterSpacing = (-0.4).sp,
@@ -465,18 +421,12 @@ private fun HomeTopHeader(
 
         Spacer(modifier = Modifier.width(10.dp))
 
-        Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = HomeColors.SurfaceWhite,
                 border = BorderStroke(1.dp, HomeColors.CardBorder),
-                modifier = Modifier
-                    .size(50.dp)
-                    .shadow(
-                        elevation = 3.dp,
-                        shape = RoundedCornerShape(16.dp),
-                        spotColor = HomeColors.ForestDark.copy(alpha = 0.08f)
-                    )
+                modifier = Modifier.size(46.dp)
             ) {
                 IconButton(onClick = onNotificationClick) {
                     Icon(
@@ -534,22 +484,22 @@ private fun SmartPlantCareHeroCard(
     val latestHeartbeatMs = snapshot?.let { maxOf(it.status.lastSeenAt, it.telemetry.updatedAt) } ?: 0L
 
     val boxTitle = if (snapshot != null) {
-        snapshot.meta.displayName.ifBlank { "Chili • Tomato • Eggplant" }
+        snapshot.meta.displayName.ifBlank { "My Garden Hub" }
     } else {
-        "SmartPlantCare Box"
+        "Smart Care Hub"
     }
 
     val syncStatusSubtitle = when {
-        !isConnected -> "Pair your ESP32 box for automated 3-zone watering"
-        snapshot == null && isSyncing -> "Syncing your linked SmartPlantCare box..."
+        !isConnected -> "Connect your Smart Care Hub for automated watering"
+        snapshot == null && isSyncing -> "Syncing your Smart Care Hub..."
         !isPhoneOnline -> "No internet connection • Check Wi-Fi or mobile data"
         !isVerifiedLive -> {
             if (latestHeartbeatMs >= 1_700_000_000_000L) {
                 val ageMin = ((nowMs - latestHeartbeatMs) / 60_000L).coerceAtLeast(1L)
                 val ageText = if (ageMin < 60L) "${ageMin}m ago" else "${ageMin / 60L}h ago"
-                "ESP32 offline • Last seen $ageText"
+                "Device offline • Last seen $ageText"
             } else {
-                "ESP32 offline • Check box power or Wi-Fi"
+                "Device offline • Check device power or Wi-Fi"
             }
         }
         else -> {
@@ -560,10 +510,10 @@ private fun SmartPlantCareHeroCard(
             } else 0L
             val syncAge = when {
                 diffSec < 8L -> "Live now"
-                diffSec < 60L -> "Synced ${diffSec}s ago"
-                else -> "Synced ${diffSec / 60L}m ago"
+                diffSec < 60L -> "Updated ${diffSec}s ago"
+                else -> "Updated ${diffSec / 60L}m ago"
             }
-            if (loc != null) "$loc • $syncAge" else "Live garden telemetry • $syncAge"
+            if (loc != null) "$loc • $syncAge" else "Live garden status • $syncAge"
         }
     }
 
@@ -578,16 +528,11 @@ private fun SmartPlantCareHeroCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(HomeDimens.RadiusHero),
         color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 5.dp,
-                shape = RoundedCornerShape(24.dp),
-                spotColor = HomeColors.ForestDark.copy(alpha = 0.18f)
-            )
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(HomeDimens.RadiusHero))
             .background(heroGradient)
             .clickable(onClick = onOpenMyPlants)
     ) {
@@ -597,7 +542,7 @@ private fun SmartPlantCareHeroCard(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Top Row: [Status Pill]  .....  [↻ Sync Button]
+            // Top Row: [Status Indicator]  .....  [Refresh Action]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -613,13 +558,13 @@ private fun SmartPlantCareHeroCard(
                             bg = Color.White.copy(alpha = 0.14f),
                             dot = HomeColors.MintGlow,
                             fg = Color.White,
-                            text = "Ready to Pair"
+                            text = "Ready to Connect"
                         )
                         isVerifiedLive -> HeroBadgeSpec(
-                            bg = Color(0xFF10B981).copy(alpha = 0.26f),
+                            bg = Color(0xFF10B981).copy(alpha = 0.22f),
                             dot = Color(0xFF34D399),
                             fg = Color(0xFFA7F3D0),
-                            text = "Online • Live"
+                            text = "Online"
                         )
                         !isPhoneOnline -> HeroBadgeSpec(
                             bg = HomeColors.AlertRed.copy(alpha = 0.28f),
@@ -637,17 +582,17 @@ private fun SmartPlantCareHeroCard(
 
                     Surface(
                         color = statusBg,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, statusDot.copy(alpha = 0.35f))
+                        shape = RoundedCornerShape(HomeDimens.RadiusTag),
+                        border = BorderStroke(1.dp, statusDot.copy(alpha = 0.30f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(statusDot)
                             )
@@ -655,7 +600,7 @@ private fun SmartPlantCareHeroCard(
                                 text = statusText,
                                 fontFamily = HomeInterFont,
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = statusFg,
                                 maxLines = 1
                             )
@@ -666,16 +611,16 @@ private fun SmartPlantCareHeroCard(
                 if (isConnected) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Surface(
-                        color = Color.White.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, HomeColors.MintGlow.copy(alpha = 0.42f)),
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 38.dp)
-                            .clip(RoundedCornerShape(50))
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(enabled = !isSyncing, onClick = onSyncClick)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -688,16 +633,16 @@ private fun SmartPlantCareHeroCard(
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
-                                    contentDescription = "Sync ESP32",
+                                    contentDescription = "Refresh device",
                                     tint = HomeColors.MintGlow,
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
                             Text(
-                                text = if (isSyncing) "Syncing" else "Sync",
+                                text = if (isSyncing) "Syncing" else "Refresh",
                                 fontFamily = HomeInterFont,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
                                 maxLines = 1
                             )
@@ -839,7 +784,7 @@ private fun SmartPlantCareHeroCard(
                         .defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text(
-                        text = "Connect SmartPlantCare Box",
+                        text = "Connect Smart Care Hub",
                         fontFamily = HomeInterFont,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold
@@ -970,53 +915,35 @@ private fun HomeCropZonesSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Text(
+                text = "Crop Zones",
+                fontFamily = HomeInterFont,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = HomeColors.TextPrimary
+            )
+
             Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onManageZonesClick)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                Text(
+                    text = "Manage",
+                    fontFamily = HomeInterFont,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = HomeColors.ForestPrimary
+                )
                 Icon(
-                    imageVector = Icons.Outlined.Layers,
+                    imageVector = Icons.Filled.ChevronRight,
                     contentDescription = null,
                     tint = HomeColors.ForestPrimary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(16.dp)
                 )
-                Text(
-                    text = "Crop Zones",
-                    fontFamily = HomeInterFont,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = HomeColors.TextPrimary
-                )
-            }
-
-            Surface(
-                color = HomeColors.SurfaceWhite,
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, HomeColors.CardBorder),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onManageZonesClick)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = "Manage Zones",
-                        fontFamily = HomeInterFont,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = HomeColors.ForestPrimary
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.ChevronRight,
-                        contentDescription = null,
-                        tint = HomeColors.ForestPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
             }
         }
 
@@ -1032,6 +959,9 @@ private fun HomeCropZonesSection(
                 val isWatering = isDeviceOnline &&
                     snapshot.status.isActivelyIrrigating &&
                     snapshot.status.activeValve.equals(zone.slug, ignoreCase = true)
+                val isSoaking = isDeviceOnline &&
+                    snapshot.status.isInSoakSettle &&
+                    snapshot.status.activeValve.equals(zone.slug, ignoreCase = true)
 
                 CropZoneHorizontalCard(
                     zone = zone,
@@ -1040,6 +970,7 @@ private fun HomeCropZonesSection(
                     isConnected = isConnected,
                     isOnline = isDeviceOnline,
                     isWatering = isWatering,
+                    isSoaking = isSoaking,
                     onClick = onManageZonesClick,
                     modifier = Modifier
                         .weight(1f)
@@ -1075,6 +1006,7 @@ private fun CropZoneHorizontalCard(
     isConnected: Boolean,
     isOnline: Boolean,
     isWatering: Boolean,
+    isSoaking: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1082,12 +1014,13 @@ private fun CropZoneHorizontalCard(
     val displayPctInt = if (canShowPct) zone.pct!!.roundToInt().coerceIn(0, 100) else null
     val isBelowStart = displayPctInt != null && displayPctInt < cropConfig.startPct
 
-    val (badgeLabel, badgeBg, badgeFg, dotColor, barColor) = when {
+    val (badgeLabel, _, badgeFg, dotColor, barColor) = when {
         !isConnected -> ZoneCardStyle("Setup", HomeColors.PlaceholderBg, HomeColors.TextSecondary, HomeColors.TextMuted, HomeColors.CardBorder)
         !isOnline -> ZoneCardStyle("Offline", HomeColors.PlaceholderBg, HomeColors.TextSecondary, HomeColors.TextMuted, HomeColors.CardBorder)
-        isWatering -> ZoneCardStyle("Water", HomeColors.WaterBg, HomeColors.WaterBlue, HomeColors.WaterBlue, HomeColors.WaterBlue)
+        isWatering -> ZoneCardStyle("Watering", HomeColors.WaterBg, HomeColors.WaterBlue, HomeColors.WaterBlue, HomeColors.WaterBlue)
+        isSoaking -> ZoneCardStyle("Soaking", HomeColors.SoftMint, HomeColors.ForestPrimary, HomeColors.EmeraldAccent, HomeColors.EmeraldAccent)
         !cropConfig.enabled -> ZoneCardStyle("Off", HomeColors.PlaceholderBg, HomeColors.TextMuted, HomeColors.TextMuted, HomeColors.CardBorder)
-        !zone.valid -> ZoneCardStyle("Fault", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed, HomeColors.AlertRed)
+        !zone.valid -> ZoneCardStyle("Sensor issue", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed, HomeColors.AlertRed)
         zone.needsWater || isBelowStart -> ZoneCardStyle("Dry", HomeColors.WarningBg, HomeColors.WarningAmber, HomeColors.WarningAmber, HomeColors.WarningAmber)
         else -> ZoneCardStyle("Optimal", HomeColors.SuccessBg, HomeColors.SuccessGreen, HomeColors.EmeraldAccent, HomeColors.EmeraldAccent)
     }
@@ -1103,15 +1036,10 @@ private fun CropZoneHorizontalCard(
 
     Surface(
         color = HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(HomeDimens.RadiusCard),
         border = BorderStroke(1.dp, HomeColors.CardBorder),
         modifier = modifier
-            .shadow(
-                elevation = 2.dp,
-                shape = RoundedCornerShape(18.dp),
-                spotColor = HomeColors.ForestDark.copy(alpha = 0.05f)
-            )
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(HomeDimens.RadiusCard))
             .clickable(onClick = onClick)
     ) {
         Column(
@@ -1172,8 +1100,8 @@ private fun CropZoneHorizontalCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Full-width crop name + compact status pill below (zero "..." truncation)
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // Full-width crop name + quiet inline status below (zero "..." truncation, no pill clutter)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = zone.displayName,
                     fontFamily = HomeInterFont,
@@ -1185,32 +1113,26 @@ private fun CropZoneHorizontalCard(
                     softWrap = false
                 )
 
-                Surface(
-                    color = badgeBg,
-                    shape = RoundedCornerShape(50)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                        Text(
-                            text = badgeLabel,
-                            fontFamily = HomeInterFont,
-                            fontSize = 10.5.sp,
-                            lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = badgeFg,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Text(
+                        text = badgeLabel,
+                        fontFamily = HomeInterFont,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeFg,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
@@ -1762,15 +1684,15 @@ private fun LiveSensorTrendsCard(
                     }
                 },
                 emptyMessage = when {
-                    !isConnected -> "Pair your ESP32 box to view historical sensor trends."
+                    !isConnected -> "Connect your Smart Care Hub to view sensor history."
                     granularity == HistoryGranularity.BY_MINUTES &&
                         (selectedDay?.minutes?.isEmpty() != false) &&
                         hoursRecorded > 0 ->
-                        "Hourly records exist for this day, but per-minute records were not uploaded yet."
+                        "Hourly records are available for this day, while minute readings have not synced yet."
                     granularity == HistoryGranularity.BY_MINUTES && selectedMinuteHour != null ->
-                        "No ${activeTab.label.lowercase(Locale.US)} minute records for ${IotDomainLogic.formatHourRangeLabel(selectedMinuteHour)}."
+                        "No ${activeTab.label.lowercase(Locale.US)} readings for ${IotDomainLogic.formatHourRangeLabel(selectedMinuteHour)}."
                     isToday && !isDeviceOnline ->
-                        "ESP32 offline — no ${activeTab.label.lowercase(Locale.US)} readings recorded yet today."
+                        "Device offline — no ${activeTab.label.lowercase(Locale.US)} readings recorded yet today."
                     else -> "No ${activeTab.label.lowercase(Locale.US)} readings recorded on this date."
                 }
             )
@@ -1784,23 +1706,23 @@ private fun LiveSensorTrendsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val statusSummary = when {
-                    !isConnected -> "Connect box for 7-day PHT history"
+                    !isConnected -> "Connect device for 7-day history"
                     granularity == HistoryGranularity.BY_HOURS && hoursRecorded > 0 && gapCount > 0 ->
                         "$hoursRecorded/24 hrs · $gapCount ${if (gapCount == 1) "gap" else "gaps"}"
                     granularity == HistoryGranularity.BY_HOURS && hoursRecorded > 0 ->
-                        "$hoursRecorded/24 hrs recorded · PHT"
+                        "$hoursRecorded/24 hrs recorded"
                     granularity == HistoryGranularity.BY_MINUTES && minutesRecorded > 0 && gapCount > 0 ->
                         "$minutesRecorded min · $gapCount ${if (gapCount == 1) "gap" else "gaps"}"
                     granularity == HistoryGranularity.BY_MINUTES && minutesRecorded > 0 ->
-                        "$minutesRecorded min recorded · PHT"
-                    displaySeries.totalPoints > 0 -> "Live reading · PHT"
-                    else -> "7-day PHT retention"
+                        "$minutesRecorded min recorded"
+                    displaySeries.totalPoints > 0 -> "Live reading"
+                    else -> "7-day history"
                 }
                 Text(
                     text = statusSummary,
                     fontFamily = HomeInterFont,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (gapCount > 0) HomeColors.AlertRed.copy(alpha = 0.88f) else HomeColors.TextSecondary,
                     maxLines = 2,
@@ -1810,32 +1732,26 @@ private fun LiveSensorTrendsCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                Surface(
-                    color = HomeColors.SoftMint,
-                    shape = RoundedCornerShape(50),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 34.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenFullHistory)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "7-Day Records",
-                            fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = HomeColors.ForestPrimary
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = null,
-                            tint = HomeColors.ForestPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
+                    Text(
+                        text = "7-Day History",
+                        fontFamily = HomeInterFont,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = HomeColors.ForestPrimary
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = HomeColors.ForestPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
@@ -1860,70 +1776,47 @@ private fun HomeCareGuidesSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Spa,
-                    contentDescription = null,
-                    tint = HomeColors.ForestPrimary,
-                    modifier = Modifier.size(19.dp)
-                )
-                Text(
-                    text = "Care Guides",
-                    fontFamily = HomeInterFont,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = HomeColors.TextPrimary
-                )
-            }
+            Text(
+                text = "Care Guides",
+                fontFamily = HomeInterFont,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = HomeColors.TextPrimary
+            )
 
             if (savedPlants.isNotEmpty()) {
-                Surface(
-                    color = HomeColors.SurfaceWhite,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, HomeColors.CardBorder),
+                Row(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 34.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onDoctorClick)
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "View All (${savedPlants.size})",
-                            fontFamily = HomeInterFont,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = HomeColors.ForestPrimary
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = null,
-                            tint = HomeColors.ForestPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                    Text(
+                        text = "View all (${savedPlants.size})",
+                        fontFamily = HomeInterFont,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = HomeColors.ForestPrimary
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = HomeColors.ForestPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
 
         Surface(
             color = HomeColors.SurfaceWhite,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(HomeDimens.RadiusCard),
             border = BorderStroke(1.dp, HomeColors.CardBorder),
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(
-                    elevation = 3.dp,
-                    shape = RoundedCornerShape(22.dp),
-                    spotColor = HomeColors.ForestDark.copy(alpha = 0.05f)
-                )
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(HomeDimens.RadiusCard))
                 .clickable {
                     if (topPlan != null) onPlanClick(topPlan.id) else onScanClick()
                 }
@@ -2174,24 +2067,13 @@ private fun HomePlantAiToolsSection(
     onIdentifyClick: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.AutoAwesome,
-                contentDescription = null,
-                tint = HomeColors.ForestPrimary,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = "Quick AI Tools",
-                fontFamily = HomeInterFont,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = HomeColors.TextPrimary
-            )
-        }
+        Text(
+            text = "Plant Tools",
+            fontFamily = HomeInterFont,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = HomeColors.TextPrimary
+        )
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val fontScale = LocalDensity.current.fontScale
@@ -2204,7 +2086,7 @@ private fun HomePlantAiToolsSection(
                         iconBg = HomeColors.ForestPrimary,
                         iconTint = Color.White,
                         title = "Scan Leaf Health",
-                        subtitle = "AI leaf diagnosis & care tips",
+                        subtitle = "Check leaf symptoms & care tips",
                         horizontalLayout = true,
                         onClick = onScanClick,
                         modifier = Modifier.fillMaxWidth()
@@ -2214,7 +2096,7 @@ private fun HomePlantAiToolsSection(
                         iconBg = HomeColors.SoftMint,
                         iconTint = HomeColors.ForestPrimary,
                         title = "Identify Species",
-                        subtitle = "Instant camera plant lookup",
+                        subtitle = "Camera plant lookup",
                         horizontalLayout = true,
                         onClick = onIdentifyClick,
                         modifier = Modifier.fillMaxWidth()
@@ -2232,7 +2114,7 @@ private fun HomePlantAiToolsSection(
                         iconBg = HomeColors.ForestPrimary,
                         iconTint = Color.White,
                         title = "Scan Leaf Health",
-                        subtitle = "Diagnose & care tips",
+                        subtitle = "Symptoms & care tips",
                         horizontalLayout = false,
                         onClick = onScanClick,
                         modifier = Modifier
@@ -2270,16 +2152,11 @@ private fun AiToolActionCard(
 ) {
     Surface(
         color = HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(HomeDimens.RadiusCard),
         border = BorderStroke(1.dp, HomeColors.CardBorder),
         modifier = modifier
             .defaultMinSize(minHeight = 68.dp)
-            .shadow(
-                elevation = 2.dp,
-                shape = RoundedCornerShape(18.dp),
-                spotColor = HomeColors.ForestDark.copy(alpha = 0.05f)
-            )
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(HomeDimens.RadiusCard))
             .clickable(onClick = onClick)
     ) {
         if (horizontalLayout) {

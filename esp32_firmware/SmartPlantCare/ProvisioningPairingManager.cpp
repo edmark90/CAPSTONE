@@ -557,8 +557,8 @@ void ProvisioningPairingManager::finalizeWifiTestSuccess(
   wifiTestPhase_ = WifiTestPhase::NONE;
   lastPairedAtMs_ = (nowMs == 0) ? 1UL : nowMs;
 
-  // Restore full TX power once link is verified
-  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+  // Restore stable high TX power once link is verified (17 dBm avoids USB brownout drops)
+  WiFi.setTxPower(WIFI_POWER_17dBm);
   WiFi.setAutoReconnect(true);
 
   if (serialWifiTestOnly_) {
@@ -586,10 +586,8 @@ void ProvisioningPairingManager::finalizeWifiTestSuccess(
     buzzer.triggerEventTransition(BuzzerEventId::WIFI_CONNECTED_SUCCESS);
 
     lcd.triggerTemporaryOverlay(
-        displayName_,
         "WIFI VERIFIED!",
         gotValidIp ? WiFi.localIP().toString().c_str() : "ROUTER LINK OK",
-        "FINISHING CLAIM...",
         5000);
   }
 
@@ -652,10 +650,8 @@ void ProvisioningPairingManager::finalizeWifiTestFailure(
   const bool likelyPassErr = (authFailCount_ > 0 || authExpireCount_ > 0 ||
                               isDefiniteWrongPasswordReason(lastStaDisconnectReason_));
   lcd.triggerTemporaryOverlay(
-      likelyPassErr ? "INVALID PASSWORD!" : "WIFI FAILED!",
-      "CHECK PASSWORD",
+      likelyPassErr ? "WRONG PASSWORD!" : "WIFI FAILED!",
       "RETRY IN APP",
-      setupApSsid_,
       4000);
 }
 
@@ -806,7 +802,7 @@ void ProvisioningPairingManager::registerHttpRoutes(
 
   // 4. Android App JSON Provisioning Start (POST /api/provision)
   // IMPORTANT: Queues live Wi-Fi verification to start 300ms AFTER HTTP 202 flushes!
-  setupServer_.on("/api/provision", HTTP_POST, [this]() {
+  setupServer_.on("/api/provision", HTTP_POST, [this, &lcd]() {
     JsonDocument doc;
     if (deserializeJson(doc, setupServer_.arg("plain")) != DeserializationError::Ok) {
       setupServer_.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
@@ -829,6 +825,7 @@ void ProvisioningPairingManager::registerHttpRoutes(
     }
 
     queueLiveWifiCredentialTest(ssid, pass, boxName, nextEpoch);
+    lcd.triggerTemporaryOverlay("CONNECTING WIFI", ssid, 1200);
 
     JsonDocument resp;
     resp["status"]   = "TESTING";
@@ -884,7 +881,7 @@ void ProvisioningPairingManager::registerHttpRoutes(
   });
 
   // 6. Browser Form Submission Handler (POST /provisionForm)
-  setupServer_.on("/provisionForm", HTTP_POST, [this]() {
+  setupServer_.on("/provisionForm", HTTP_POST, [this, &lcd]() {
     String ssid    = setupServer_.arg("ssid");
     String pass    = setupServer_.arg("password");
     String claim   = setupServer_.arg("claimCode");
@@ -901,6 +898,7 @@ void ProvisioningPairingManager::registerHttpRoutes(
     }
 
     queueLiveWifiCredentialTest(ssid.c_str(), pass.c_str(), boxName.c_str(), ownershipEpoch_ + 1);
+    lcd.triggerTemporaryOverlay("CONNECTING WIFI", ssid.c_str(), 1200);
     setupServer_.send(200, "text/html",
                       "<html><body style='font-family:sans-serif;text-align:center;padding:30px'>"
                       "<h2>Verifying Wi-Fi Password...</h2>"
@@ -938,12 +936,10 @@ void ProvisioningPairingManager::serviceProvisioningPortal(
     claimPendingStartedAtMs_ = 0;
     wifiVerifiedMarkerSent_  = false;
     pendingApShutdown_       = false;
-    finalizeLocalUnclaimAndEnterSetup(ioConfig, true);
+    finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, nullptr);
     lcd.triggerTemporaryOverlay(
         "CLAIM INCOMPLETE",
-        "NO OWNER BOUND",
-        "REOPENED SETUP:",
-        setupApSsid_,
+        "REOPENED SETUP",
         5000);
     return;
   }
@@ -1304,6 +1300,7 @@ void ProvisioningPairingManager::handleCloudMetaSnapshot(
     wifiVerifiedMarkerSent_  = false;
     if (!resetAckPendingToCloud_ || ownershipState_ != OwnershipState::RESET_PENDING) {
       initiateResetPendingLifecycle(cloudOwnershipEpoch, relays, irrigation, buzzer, events);
+      lcd.triggerTemporaryOverlay("REMOVING OWNER..", "PLEASE WAIT", 3000);
     }
     return;
   }
@@ -1311,6 +1308,11 @@ void ProvisioningPairingManager::handleCloudMetaSnapshot(
   if (cloudState == OwnershipState::OWNED) {
     bool newlyPaired = (ownershipState_ != OwnershipState::OWNED) ||
                        (cloudOwnershipEpoch > ownershipEpoch_);
+
+    if (newlyPaired && irrigation.isEmergencyStopped() &&
+        strcmp(irrigation.lastAbortReason(), "RESET_PENDING") == 0) {
+      irrigation.clearEmergencyStop();
+    }
 
     ownershipState_          = OwnershipState::OWNED;
     ownershipEpoch_          = cloudOwnershipEpoch;
@@ -1344,10 +1346,8 @@ void ProvisioningPairingManager::handleCloudMetaSnapshot(
       buzzer.clearEventLatch(BuzzerEventId::PAIRING_SUCCESS);
       buzzer.triggerEventTransition(BuzzerEventId::PAIRING_SUCCESS);
       lcd.triggerTemporaryOverlay(
-          displayName_,
-          "DEVICE PAIRED",
-          deviceId_,
-          "CLOUD SYNC ACTIVE",
+          "DEVICE PAIRED!",
+          "CLOUD SYNC OK",
           5000);
     }
     return;
@@ -1368,7 +1368,7 @@ void ProvisioningPairingManager::handleCloudMetaSnapshot(
       // otherwise ignore stale UNCLAIMED snapshots so rebooting never loses owner Wi-Fi!
       if (cloudOwnershipEpoch > ownershipEpoch_) {
         initiateResetPendingLifecycle(cloudOwnershipEpoch, relays, irrigation, buzzer, events);
-        finalizeLocalUnclaimAndEnterSetup(ioConfig, true);
+        finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
       }
     } else {
       ownershipState_ = cloudState;
@@ -1406,7 +1406,9 @@ void ProvisioningPairingManager::initiateResetPendingLifecycle(
 
 void ProvisioningPairingManager::finalizeLocalUnclaimAndEnterSetup(
     RuntimeConfig& ioConfig,
-    bool wipeWifiCredentials) {
+    bool wipeWifiCredentials,
+    IrrigationController* irrigation,
+    LcdManager* lcd) {
   saveHardwareCalibration(ioConfig);
 
   bool loadsEnabled = ioConfig.physicalLoadsEnabled;
@@ -1439,8 +1441,16 @@ void ProvisioningPairingManager::finalizeLocalUnclaimAndEnterSetup(
   }
   prefs_.end();
 
+  // Clear RESET_PENDING emergency latch so LCD shows Setup Mode cleanly (relays stay OFF while UNCLAIMED)
+  if (irrigation) {
+    irrigation->clearEmergencyStop();
+  }
+
   esp_wifi_disconnect();
   startOwnerSetupHotspot(1);
+  if (lcd) {
+    lcd->triggerTemporaryOverlay("OWNER REMOVED", "SETUP MODE OPEN", 4000);
+  }
   Serial.println(F("[PROV] Local unclaim complete. Owner Setup Hotspot re-opened."));
 }
 

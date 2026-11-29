@@ -76,6 +76,7 @@ class IrrigationController {
   CropZoneId      activeZone() const { return activeZone_; }
   bool            isEmergencyStopped() const { return emergencyStopLatched_; }
   bool            isFaultLocked() const { return faultLockoutLatched_; }
+  bool            isZoneSoaking(CropZoneId zone, uint32_t nowMs, const RuntimeConfig& cfg) const;
   const char*     lastAbortReason() const { return lastAbortReason_; }
   uint32_t        activePumpElapsedSec(uint32_t nowMs) const;
   uint32_t        activeTargetDurationSec() const { return currentTargetDurationMs_ / 1000; }
@@ -140,6 +141,8 @@ class IrrigationController {
   bool                      pumpRanThisCycle_        = false;
   uint32_t                  currentTargetDurationMs_ = Config::DEFAULT_WATER_PULSE_MS;
   uint32_t                  zoneCumulativePumpMs_[3] = {0, 0, 0};
+  bool                      zoneSoaking_[3]          = {false, false, false};
+  uint32_t                  zoneSoakStartMs_[3]      = {0, 0, 0};
 
   bool                      emergencyStopLatched_    = false;
   bool                      faultLockoutLatched_     = false;

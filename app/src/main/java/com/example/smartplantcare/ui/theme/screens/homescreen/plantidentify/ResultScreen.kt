@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.smartplantcare.ui.theme.screens.homescreen.HomeDimens
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.smartplantcare.plantnetnetwork.PlantIdentificationSummary
@@ -316,16 +317,16 @@ private fun HeroImageSection(
 private fun ConfidenceBadge(confidence: Double) {
     val percent = (confidence * 100).toInt()
     Surface(
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(HomeDimens.RadiusTag),
         color = HomeColors.SuccessBg
     ) {
         Text(
-            text = "$percent% match confidence",
+            text = "$percent% match",
             fontFamily = HomeInterFont,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             color = HomeColors.SuccessGreen,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
 }
@@ -341,7 +342,7 @@ private fun InfoCard(label: String, value: String, modifier: Modifier = Modifier
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
-                text = label.uppercase(),
+                text = label,
                 fontFamily = HomeInterFont,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,

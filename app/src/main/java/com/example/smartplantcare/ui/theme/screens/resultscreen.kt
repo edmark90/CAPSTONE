@@ -322,16 +322,16 @@ private fun ImageAnalysisCard(leafImage: Bitmap?, isHealthy: Boolean) {
                 )
                 Column {
                     Text(
-                        text = if (isHealthy) "Healthy Leaf Verified" else "AI Analysis Complete",
+                        text = if (isHealthy) "Healthy Leaf Verified" else "Leaf Analysis Complete",
                         fontFamily = HomeInterFont,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = HomeColors.TextPrimary
                     )
                     Text(
-                        text = "On-device TFLite classification",
+                        text = "On-device plant health analysis",
                         fontFamily = HomeInterFont,
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
                         color = HomeColors.TextSecondary
                     )
                 }
@@ -351,9 +351,9 @@ private fun MainInfoCard(
     description: String
 ) {
     val (badgeBg, badgeFg, badgeText) = when {
-        isHealthy -> Triple(HomeColors.SuccessBg, HomeColors.SuccessGreen, "HEALTHY")
-        confidence >= 0.85f -> Triple(HomeColors.AlertBg, HomeColors.AlertRed, "HIGH MATCH")
-        else -> Triple(HomeColors.WarningBg, HomeColors.WarningAmber, "MODERATE")
+        isHealthy -> Triple(HomeColors.SuccessBg, HomeColors.SuccessGreen, "Healthy")
+        confidence >= 0.85f -> Triple(HomeColors.AlertBg, HomeColors.AlertRed, "High Match")
+        else -> Triple(HomeColors.WarningBg, HomeColors.WarningAmber, "Moderate")
     }
 
     Card(
@@ -394,10 +394,10 @@ private fun MainInfoCard(
 
                 Surface(
                     color = badgeBg,
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(HomeDimens.RadiusTag)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -410,8 +410,8 @@ private fun MainInfoCard(
                         Text(
                             text = badgeText,
                             fontFamily = HomeInterFont,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = badgeFg
                         )
                     }
@@ -454,14 +454,13 @@ private fun MainInfoCard(
                             )
                         }
                         Text(
-                            text = "CONFIDENCE",
+                            text = "Match Certainty",
                             fontFamily = HomeInterFont,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
-                            color = HomeColors.TextMuted
+                            color = HomeColors.TextSecondary
                         )
                     }
                 }

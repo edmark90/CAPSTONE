@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -226,10 +227,10 @@ fun NotificationHistoryScreen(
                                 }
                             }
                             Text(
-                                text = "Plant care alerts & ESP32 updates",
+                                text = "Plant care alerts & device updates",
                                 fontFamily = HomeInterFont,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 color = HomeColors.TextSecondary,
                                 maxLines = 2
                             )
@@ -320,13 +321,14 @@ fun NotificationHistoryScreen(
                                 if (unreadCount > 0) {
                                     Surface(
                                         color = HomeColors.ForestPrimary,
-                                        shape = RoundedCornerShape(50),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
+                                            .defaultMinSize(minHeight = 36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable { viewModel.markAllAsRead() }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
@@ -339,8 +341,8 @@ fun NotificationHistoryScreen(
                                             Text(
                                                 text = "Mark all read",
                                                 fontFamily = HomeInterFont,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
                                                 color = Color.White,
                                                 maxLines = 1,
                                                 softWrap = false
@@ -407,24 +409,29 @@ private fun NotificationFilterPill(
 ) {
     Surface(
         color = if (selected) HomeColors.ForestPrimary else HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(
             width = 1.dp,
             color = if (selected) HomeColors.ForestPrimary else HomeColors.CardBorder
         ),
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
-        Text(
-            text = label,
-            fontFamily = HomeInterFont,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) Color.White else HomeColors.TextSecondary,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = label,
+                fontFamily = HomeInterFont,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) Color.White else HomeColors.TextSecondary,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -465,7 +472,7 @@ private fun EmptyNotificationsState(isUnreadFilter: Boolean) {
             text = if (isUnreadFilter) {
                 "All your plant care notifications have been read."
             } else {
-                "Your plant care reminders and ESP32 box alerts will appear here."
+                "Your plant care reminders and Smart Care Hub alerts will appear here."
             },
             fontFamily = HomeInterFont,
             fontSize = 13.sp,

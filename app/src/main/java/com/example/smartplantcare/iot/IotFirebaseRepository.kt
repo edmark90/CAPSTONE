@@ -54,14 +54,43 @@ class IotFirebaseRepository {
         }
     }
 
-    // Direct HTTPS/2 REST client with connection pooling and bounded timeouts
+    // Direct HTTPS/2 REST client with connection pooling and residential-Wi-Fi-resilient timeouts
     private val restClient: OkHttpClient = OkHttpClient.Builder()
         .dns(ipv4PreferredDns)
         .connectionPool(ConnectionPool(6, 2, TimeUnit.MINUTES))
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .writeTimeout(7, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    @Volatile private var hasAuthoritativeRtdbOffset: Boolean = false
+    @Volatile private var serverOffsetListenerAttached: Boolean = false
+
+    private fun ensureServerClockOffsetObserver() {
+        if (serverOffsetListenerAttached) return
+        synchronized(this) {
+            if (serverOffsetListenerAttached) return
+            serverOffsetListenerAttached = true
+            runCatching {
+                db.getReference(".info/serverTimeOffset").addValueEventListener(object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        val offset = snapshot.getValue(Long::class.java)
+                            ?: snapshot.getValue(Double::class.java)?.toLong()
+                            ?: return
+                        hasAuthoritativeRtdbOffset = true
+                        IotDomainLogic.updateServerClockOffset(offset)
+                    }
+
+                    override fun onCancelled(error: DatabaseError) = Unit
+                })
+            }
+        }
+    }
+
+    init {
+        ensureServerClockOffsetObserver()
+    }
 
     // In-memory cached Firebase ID token (valid ~55m) for zero-wait authenticated REST requests
     private val tokenMutex = Mutex()
@@ -152,6 +181,15 @@ class IotFirebaseRepository {
                 else -> reqBuilder.get()
             }
             restClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!hasAuthoritativeRtdbOffset) {
+                    val serverDate = resp.headers.getDate("Date")
+                    if (serverDate != null) {
+                        val deltaMs = serverDate.time - System.currentTimeMillis()
+                        if (kotlin.math.abs(deltaMs) >= 5_000L) {
+                            IotDomainLogic.updateServerClockOffset(deltaMs)
+                        }
+                    }
+                }
                 return resp.code to resp.body?.string().orEmpty()
             }
         }
@@ -335,6 +373,7 @@ class IotFirebaseRepository {
     }
 
     fun observeDevice(deviceId: String): Flow<LiveDeviceSnapshot?> = callbackFlow {
+        ensureServerClockOffsetObserver()
         runCatching { db.goOnline() }
         val ref = rootRef.child("devices").child(deviceId)
         runCatching { ref.keepSynced(true) }
@@ -368,26 +407,85 @@ class IotFirebaseRepository {
 
     /**
      * Authenticated HTTPS/2 REST read from Firebase RTDB using cached Firebase Auth token.
-     * Supports slim parallel delta reads when [existingSnapshot] is available so routine syncs
-     * avoid re-downloading large historical `/events` and `/commandResults` trees.
+     * - [heartbeatOnly]: ultra-lightweight 2-request fetch (`/status` + `/telemetry` + optional pending command)
+     *   for fast background watchdog sync without downloading config/weather/meta/events.
+     * - [slimDelta]: parallel delta read that isolates optional sub-nodes (`weather`, `config`, `cropPhotos`)
+     *   so a single slow call never aborts live readings or triggers a heavy full-tree download.
      */
     suspend fun fetchDeviceSnapshotViaRest(
         deviceId: String,
         existingSnapshot: LiveDeviceSnapshot? = null,
         slimDelta: Boolean = false,
-        pendingCommandId: String? = null
+        pendingCommandId: String? = null,
+        heartbeatOnly: Boolean = false
     ): Result<LiveDeviceSnapshot?> = withContext(Dispatchers.IO) {
         runCatching {
             val t0 = SystemClock.elapsedRealtime()
-            if (slimDelta && existingSnapshot != null && !existingSnapshot.isFromLocalCache) {
-                coroutineScope {
-                    val statusDef = async { executeAuthenticatedRest("GET", "/devices/$deviceId/status.json") }
-                    val telDef = async { executeAuthenticatedRest("GET", "/devices/$deviceId/telemetry.json") }
-                    val weatherDef = async { executeAuthenticatedRest("GET", "/devices/$deviceId/weather.json") }
-                    val configDef = async { executeAuthenticatedRest("GET", "/devices/$deviceId/config.json") }
-                    val metaDef = async { executeAuthenticatedRest("GET", "/devices/$deviceId/meta.json") }
+            val canUseDelta = existingSnapshot != null && !existingSnapshot.isFromLocalCache
+
+            if (heartbeatOnly && canUseDelta) {
+                val quick = coroutineScope {
+                    val statusDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/status.json") }.getOrNull() }
+                    val telDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/telemetry.json") }.getOrNull() }
                     val cmdDef = if (!pendingCommandId.isNullOrBlank()) {
-                        async { executeAuthenticatedRest("GET", "/devices/$deviceId/commandResults/$pendingCommandId.json") }
+                        async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/commandResults/$pendingCommandId.json") }.getOrNull() }
+                    } else null
+
+                    val stResp = statusDef.await()
+                    val telResp = telDef.await()
+                    val cmdResp = cmdDef?.await()
+
+                    if (stResp != null && stResp.code in 200..299 && telResp != null && telResp.code in 200..299) {
+                        val mergedRoot = JSONObject().apply {
+                            stResp.body.trim().takeIf { it.startsWith("{") }?.let { put("status", JSONObject(it)) }
+                            telResp.body.trim().takeIf { it.startsWith("{") }?.let { put("telemetry", JSONObject(it)) }
+                        }
+                        val parsed = parseLiveDeviceSnapshotFromJson(deviceId, mergedRoot)
+                        val updatedCmdResults = if (cmdResp != null && cmdResp.code in 200..299 && cmdResp.body.trim().startsWith("{")) {
+                            val cj = JSONObject(cmdResp.body.trim())
+                            val cid = cj.str("commandId", pendingCommandId.orEmpty())
+                            existingSnapshot!!.commandResults + (cid to CommandResult(
+                                commandId = cid,
+                                state = cj.str("state", ""),
+                                reason = cj.str("reason", ""),
+                                updatedAt = cj.lng("updatedAt", 0L)
+                            ))
+                        } else {
+                            existingSnapshot!!.commandResults
+                        }
+                        val elapsed = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+                        Log.d(TAG, "fetchDeviceSnapshotViaRest(heartbeat, id=$deviceId): completed in ${elapsed}ms")
+                        existingSnapshot.copy(
+                            status = parsed.status.copy(
+                                firmwareVersion = parsed.status.firmwareVersion.ifBlank { existingSnapshot.status.firmwareVersion },
+                                ownershipEpoch = if (parsed.status.ownershipEpoch > 0L) parsed.status.ownershipEpoch else existingSnapshot.meta.ownershipEpoch
+                            ),
+                            telemetry = parsed.telemetry,
+                            commandResults = updatedCmdResults,
+                            receivedAtClientMs = System.currentTimeMillis(),
+                            isFromLocalCache = false,
+                            syncOrigin = SyncDataOrigin.LIVE_REST,
+                            lastSyncLatencyMs = elapsed
+                        )
+                    } else {
+                        null
+                    }
+                }
+                if (quick != null) {
+                    return@runCatching quick
+                }
+            }
+
+            if (slimDelta && canUseDelta) {
+                coroutineScope {
+                    val statusDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/status.json") }.getOrNull() }
+                    val telDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/telemetry.json") }.getOrNull() }
+                    val weatherDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/weather.json") }.getOrNull() }
+                    val configDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/config.json") }.getOrNull() }
+                    val metaDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/meta.json") }.getOrNull() }
+                    val photosDef = async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/cropPhotos.json") }.getOrNull() }
+                    val cmdDef = if (!pendingCommandId.isNullOrBlank()) {
+                        async { runCatching { executeAuthenticatedRest("GET", "/devices/$deviceId/commandResults/$pendingCommandId.json") }.getOrNull() }
                     } else null
 
                     val stResp = statusDef.await()
@@ -395,37 +493,63 @@ class IotFirebaseRepository {
                     val wxResp = weatherDef.await()
                     val cfgResp = configDef.await()
                     val metaResp = metaDef.await()
+                    val photosResp = photosDef.await()
                     val cmdResp = cmdDef?.await()
 
-                    if (metaResp.code == 200 && (metaResp.body.trim().isEmpty() || metaResp.body.trim() == "null") &&
-                        stResp.code == 200 && (stResp.body.trim().isEmpty() || stResp.body.trim() == "null")
+                    if (metaResp != null && metaResp.code == 200 && (metaResp.body.trim().isEmpty() || metaResp.body.trim() == "null") &&
+                        stResp != null && stResp.code == 200 && (stResp.body.trim().isEmpty() || stResp.body.trim() == "null")
                     ) {
                         return@coroutineScope null
                     }
-                    if (stResp.code in 200..299 && telResp.code in 200..299 && metaResp.code in 200..299) {
+                    if (stResp != null && stResp.code in 200..299 && telResp != null && telResp.code in 200..299) {
                         val mergedRoot = JSONObject().apply {
-                            metaResp.body.trim().takeIf { it.startsWith("{") }?.let { put("meta", JSONObject(it)) }
+                            metaResp?.takeIf { it.code in 200..299 }?.body?.trim()?.takeIf { it.startsWith("{") }?.let { put("meta", JSONObject(it)) }
                             stResp.body.trim().takeIf { it.startsWith("{") }?.let { put("status", JSONObject(it)) }
                             telResp.body.trim().takeIf { it.startsWith("{") }?.let { put("telemetry", JSONObject(it)) }
-                            wxResp.body.trim().takeIf { it.startsWith("{") }?.let { put("weather", JSONObject(it)) }
-                            cfgResp.body.trim().takeIf { it.startsWith("{") }?.let { put("config", JSONObject(it)) }
+                            wxResp?.takeIf { it.code in 200..299 }?.body?.trim()?.takeIf { it.startsWith("{") }?.let { put("weather", JSONObject(it)) }
+                            cfgResp?.takeIf { it.code in 200..299 }?.body?.trim()?.takeIf { it.startsWith("{") }?.let { put("config", JSONObject(it)) }
+                            photosResp?.takeIf { it.code in 200..299 }?.body?.trim()?.takeIf { it.startsWith("{") }?.let { put("cropPhotos", JSONObject(it)) }
                         }
                         val parsed = parseLiveDeviceSnapshotFromJson(deviceId, mergedRoot)
                         val updatedCmdResults = if (cmdResp != null && cmdResp.code in 200..299 && cmdResp.body.trim().startsWith("{")) {
                             val cj = JSONObject(cmdResp.body.trim())
                             val cid = cj.str("commandId", pendingCommandId.orEmpty())
-                            existingSnapshot.commandResults + (cid to CommandResult(
+                            existingSnapshot!!.commandResults + (cid to CommandResult(
                                 commandId = cid,
                                 state = cj.str("state", ""),
                                 reason = cj.str("reason", ""),
                                 updatedAt = cj.lng("updatedAt", 0L)
                             ))
                         } else {
-                            existingSnapshot.commandResults
+                            existingSnapshot!!.commandResults
+                        }
+                        val preservedMeta = if (metaResp != null && metaResp.code in 200..299 && metaResp.body.trim().startsWith("{")) {
+                            parsed.meta
+                        } else {
+                            existingSnapshot.meta
+                        }
+                        val preservedWeather = if (wxResp != null && wxResp.code in 200..299 && wxResp.body.trim().startsWith("{")) {
+                            parsed.weather
+                        } else {
+                            existingSnapshot.weather
+                        }
+                        val preservedConfig = if (cfgResp != null && cfgResp.code in 200..299 && cfgResp.body.trim().startsWith("{")) {
+                            parsed.config
+                        } else {
+                            existingSnapshot.config
+                        }
+                        val preservedPhotos = if (photosResp != null && photosResp.code in 200..299) {
+                            if (photosResp.body.trim().startsWith("{")) parsed.cropPhotos else emptyMap()
+                        } else {
+                            existingSnapshot.cropPhotos
                         }
                         val elapsed = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
                         Log.d(TAG, "fetchDeviceSnapshotViaRest(slim, id=$deviceId): completed in ${elapsed}ms")
                         return@coroutineScope parsed.copy(
+                            meta = preservedMeta,
+                            weather = preservedWeather,
+                            config = preservedConfig,
+                            cropPhotos = preservedPhotos,
                             members = existingSnapshot.members,
                             activeInvites = existingSnapshot.activeInvites,
                             events = existingSnapshot.events,
@@ -575,7 +699,9 @@ class IotFirebaseRepository {
         displayName: String,
         ownershipEpoch: Long,
         lat: Double = 14.5995,
-        lon: Double = 120.9842
+        lon: Double = 120.9842,
+        locationName: String = "",
+        locationSource: String = ""
     ): Result<Unit> = runCatching {
         val t0 = SystemClock.elapsedRealtime()
         val now = System.currentTimeMillis()
@@ -642,6 +768,11 @@ class IotFirebaseRepository {
                     put("lat", lat)
                     put("lon", lon)
                     put("timezone", "Asia/Manila")
+                    if (locationName.isNotBlank()) put("name", locationName)
+                    if (locationSource.isNotBlank()) {
+                        put("source", locationSource)
+                        put("updatedAt", now)
+                    }
                 })
             }
             val metaResp = executeAuthenticatedRest(
@@ -720,11 +851,16 @@ class IotFirebaseRepository {
             "ownershipEpoch" to finalEpoch,
             "resetRequired" to false,
             "claimedAt" to now,
-            "location" to mapOf(
-                "lat" to lat,
-                "lon" to lon,
-                "timezone" to "Asia/Manila"
-            )
+            "location" to buildMap<String, Any> {
+                put("lat", lat)
+                put("lon", lon)
+                put("timezone", "Asia/Manila")
+                if (locationName.isNotBlank()) put("name", locationName)
+                if (locationSource.isNotBlank()) {
+                    put("source", locationSource)
+                    put("updatedAt", now)
+                }
+            }
         )
         if (existingAclOwner.isNotBlank() && existingAclOwner != ownerUid) {
             deviceRef.child("meta").child("ownershipState").setValue("CLAIM_PENDING").await()
@@ -839,6 +975,7 @@ class IotFirebaseRepository {
     /**
      * OWNER-ONLY: Saves the plant box's accurate installation GPS coordinates to /meta/location
      * AND updates the live 3-hour Open-Meteo rain forecast in /weather.
+     * Uses fast authenticated REST first (with SDK fallback) so updates persist immediately.
      */
     suspend fun updateOwnerLocationAndWeather(
         deviceId: String,
@@ -858,15 +995,43 @@ class IotFirebaseRepository {
             "fetchedAt" to now,
             "validUntil" to validUntil
         )
-        rootRef.child("devices").child(deviceId).child("weather").setValue(weatherMap).await()
         val locMap = mapOf(
             "lat" to snapshot.lat,
             "lon" to snapshot.lon,
             "name" to snapshot.locationName,
             "source" to snapshot.locationSource,
+            "timezone" to "Asia/Manila",
             "updatedAt" to now
         )
-        rootRef.child("devices").child(deviceId).child("meta").child("location").updateChildren(locMap).await()
+
+        val restOk = runCatching {
+            coroutineScope {
+                val locJob = async {
+                    executeAuthenticatedRest(
+                        "PATCH",
+                        "/devices/$deviceId/meta/location.json",
+                        JSONObject(locMap).toString(),
+                        requireAuth = true
+                    )
+                }
+                val weatherJob = async {
+                    executeAuthenticatedRest(
+                        "PUT",
+                        "/devices/$deviceId/weather.json",
+                        JSONObject(weatherMap).toString(),
+                        requireAuth = true
+                    )
+                }
+                val locRes = locJob.await()
+                val weatherRes = weatherJob.await()
+                locRes.code in 200..299 && weatherRes.code in 200..299
+            }
+        }.getOrDefault(false)
+
+        if (!restOk) {
+            rootRef.child("devices").child(deviceId).child("meta").child("location").updateChildren(locMap).await()
+            rootRef.child("devices").child(deviceId).child("weather").setValue(weatherMap).await()
+        }
     }
 
     /**
@@ -890,7 +1055,18 @@ class IotFirebaseRepository {
             "fetchedAt" to now,
             "validUntil" to validUntil
         )
-        rootRef.child("devices").child(deviceId).child("weather").setValue(weatherMap).await()
+        val restOk = runCatching {
+            executeAuthenticatedRest(
+                "PUT",
+                "/devices/$deviceId/weather.json",
+                JSONObject(weatherMap).toString(),
+                requireAuth = true
+            ).code in 200..299
+        }.getOrDefault(false)
+
+        if (!restOk) {
+            rootRef.child("devices").child(deviceId).child("weather").setValue(weatherMap).await()
+        }
     }
 
     /**

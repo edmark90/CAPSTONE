@@ -23,28 +23,28 @@
     <string name="done">Done</string>
 
     <!-- Notification Preferences -->
-    <string name="notification_preferences">NOTIFICATION PREFERENCES</string>
-    <string name="notification_subtitle">Manage your daily treatment reminders.</string>
+    <string name="notification_preferences">Notifications</string>
+    <string name="notification_subtitle">Manage your daily care reminders.</string>
     <string name="morning_reminder">Morning Reminder</string>
     <string name="evening_reminder">Evening Reminder</string>
     <string name="reminder_time">Reminder Time</string>
     <string name="vibration">Vibration</string>
 
     <!-- Morning/Evening Messages -->
-    <string name="morning_title">🌅 Good Morning!</string>
+    <string name="morning_title">Good Morning!</string>
     <string name="morning_message">Time to check on your plants and start the day\'s care routine.</string>
-    <string name="evening_title">🌆 Good Evening!</string>
+    <string name="evening_title">Good Evening!</string>
     <string name="evening_message">Don\'t forget to give your plants evening care before the night.</string>
 
     <!-- About Section -->
-    <string name="about_smartplantcare">ABOUT SMARTPLANTCARE</string>
+    <string name="about_smartplantcare">About SmartPlantCare</string>
     <string name="app_version">App Version</string>
-    <string name="ml_model">ML Model</string>
-    <string name="disease_classes">Disease Classes</string>
-    <string name="plantnet_connected">PlantNet Connected</string>
-    <string name="framework">Framework</string>
-    <string name="database">Database</string>
-    <string name="hardware">Hardware</string>
+    <string name="ml_model">Plant Health Analysis</string>
+    <string name="disease_classes">Supported Conditions</string>
+    <string name="plantnet_connected">Plant Identification</string>
+    <string name="framework">Platform</string>
+    <string name="database">Cloud Sync</string>
+    <string name="hardware">Care Companion</string>
     <string name="privacy_policy">Privacy Policy</string>
     <string name="terms_of_service">Terms of Service</string>
     <string name="version_text">Version 1.0.0</string>

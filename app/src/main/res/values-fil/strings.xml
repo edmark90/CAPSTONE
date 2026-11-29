@@ -25,7 +25,7 @@
     <string name="done">Tapos na</string>
 
     <!-- Notification Preferences -->
-    <string name="notification_preferences">MGA NOTIFICATION PREFERENCES</string>
+    <string name="notification_preferences">Mga Notification</string>
     <string name="notification_subtitle">Pamahalaan ang iyong pang-araw-araw na mga paalala sa pag-aalaga.</string>
     <string name="morning_reminder">Paalala sa Umaga</string>
     <string name="evening_reminder">Paalala sa Gabi</string>
@@ -33,20 +33,20 @@
     <string name="vibration">Bibrasyon</string>
 
     <!-- Morning/Evening Messages -->
-    <string name="morning_title">🌅 Magandang Umaga!</string>
+    <string name="morning_title">Magandang Umaga!</string>
     <string name="morning_message">Oras na para alagaan ang iyong mga halaman at simulan ang pang-araw-araw na pangangalaga.</string>
-    <string name="evening_title">🌆 Magandang Gabi!</string>
+    <string name="evening_title">Magandang Gabi!</string>
     <string name="evening_message">Huwag kalimutang alagaan ang iyong mga halaman bago ang gabi.</string>
 
     <!-- About Section -->
-    <string name="about_smartplantcare">TUNGKOL SA SMARTPLANTCARE</string>
+    <string name="about_smartplantcare">Tungkol sa SmartPlantCare</string>
     <string name="app_version">Bersyon ng App</string>
-    <string name="ml_model">Modelong ML</string>
-    <string name="disease_classes">Mga Klase ng Sakit</string>
-    <string name="plantnet_connected">Konektado sa PlantNet</string>
-    <string name="framework">Framework</string>
-    <string name="database">Database</string>
-    <string name="hardware">Hardware</string>
+    <string name="ml_model">Pagsusuri ng Halaman</string>
+    <string name="disease_classes">Mga Nasusuring Kondisyon</string>
+    <string name="plantnet_connected">Pagkilala sa Halaman</string>
+    <string name="framework">Plataporma</string>
+    <string name="database">Cloud Sync</string>
+    <string name="hardware">Smart Care Hub</string>
     <string name="privacy_policy">Patakaran sa Pagkapribado</string>
     <string name="terms_of_service">Mga Tuntunin ng Serbisyo</string>
     <string name="version_text">Bersyon 1.0.0</string>

@@ -113,6 +113,47 @@ class IotDomainLogicTest {
     }
 
     @Test
+    fun manualWaterLockReason_blocksOnlySoakingPlant_andAllowsOtherPlants() {
+        val soakingTomato = LiveDeviceSnapshot(
+            deviceId = "spc-unit-0001",
+            status = DeviceStatus(
+                online = true,
+                mode = "OUTDOOR",
+                emergencyStop = false,
+                faultLockout = false,
+                activeValve = "tomato",
+                irrigationState = "SOAK_WAIT"
+            )
+        )
+
+        // Soaking plant must be blocked with soaking message
+        val tomatoReason = IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, soakingTomato, "tomato")
+        assertNotNull(tomatoReason)
+        assertTrue(tomatoReason!!.contains("Soaking", ignoreCase = true))
+
+        // Other zones remain eligible while tomato is soaking
+        assertNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, soakingTomato, "chili"))
+        assertNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OPERATOR, soakingTomato, "eggplant"))
+
+        // Viewer is still blocked everywhere
+        assertNotNull(IotDomainLogic.manualWaterLockReason(DeviceRole.VIEWER, soakingTomato, "chili"))
+
+        // Emergency stop takes priority over soaking
+        val estopWhileSoaking = soakingTomato.copy(
+            status = soakingTomato.status.copy(emergencyStop = true)
+        )
+        val estopReason = IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, estopWhileSoaking, "tomato")
+        assertNotNull(estopReason)
+        assertTrue(estopReason!!.contains("Emergency", ignoreCase = true))
+
+        // Once soaking completes, tomato is unlocked again
+        val afterSoak = soakingTomato.copy(
+            status = soakingTomato.status.copy(irrigationState = "IDLE", activeValve = "none")
+        )
+        assertNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, afterSoak, "tomato"))
+    }
+
+    @Test
     fun isDeviceOnlineFresh_handlesServerEpochAndPreNtpBootUptime() {
         val now = 1_795_100_000_000L
         val freshRealEpoch = DeviceStatus(online = true, lastSeenAt = now - 15_000L)
@@ -130,10 +171,71 @@ class IotDomainLogicTest {
     }
 
     @Test
+    fun isDeviceOnlineFresh_compensatesForPhoneClockSkewUsingServerOffset() {
+        val serverNow = 1_795_100_000_000L
+        val phoneClockAheadMs = 90_000L // Phone clock is 90s ahead of Firebase server
+        val phoneNow = serverNow + phoneClockAheadMs
+        val freshHeartbeat = DeviceStatus(online = true, lastSeenAt = serverNow - 8_000L)
+
+        try {
+            // Without offset, 98s apparent delta would falsely mark a live device offline
+            IotDomainLogic.updateServerClockOffset(0L)
+            assertEquals(false, IotDomainLogic.isDeviceOnlineFresh(freshHeartbeat, phoneNow, phoneNow))
+
+            // With Firebase .info/serverTimeOffset (-90s), true 8s age is correctly recognized as online
+            IotDomainLogic.updateServerClockOffset(-phoneClockAheadMs)
+            assertEquals(true, IotDomainLogic.isDeviceOnlineFresh(freshHeartbeat, phoneNow, phoneNow))
+
+            // And a genuinely stale device (70s old on server) is still detected as offline
+            val staleHeartbeat = DeviceStatus(online = true, lastSeenAt = serverNow - 70_000L)
+            assertEquals(false, IotDomainLogic.isDeviceOnlineFresh(staleHeartbeat, phoneNow, phoneNow))
+        } finally {
+            IotDomainLogic.updateServerClockOffset(0L)
+        }
+    }
+
+    @Test
     fun canRequestDeviceLocationPermission_strictlyOwnerOnly() {
         assertEquals(true, IotDomainLogic.canRequestDeviceLocationPermission(DeviceRole.OWNER))
         assertEquals(false, IotDomainLogic.canRequestDeviceLocationPermission(DeviceRole.OPERATOR))
         assertEquals(false, IotDomainLogic.canRequestDeviceLocationPermission(DeviceRole.VIEWER))
+    }
+
+    @Test
+    fun savedBoxLocation_avoidsRePromptingGpsOnceSavedDuringSetup() {
+        val unsetMeta = DeviceMeta(
+            lat = 14.5995,
+            lon = 120.9842,
+            locationName = "",
+            locationSource = ""
+        )
+        assertEquals(false, IotDomainLogic.hasSavedBoxLocation(unsetMeta))
+        // Owner whose box has no saved location yet should be guided to detect GPS once
+        assertEquals(false, IotDomainLogic.shouldUseSavedLocationForDashboardRefresh(DeviceRole.OWNER, unsetMeta))
+        // Shared users NEVER get prompted for phone GPS even when unset
+        assertEquals(true, IotDomainLogic.shouldUseSavedLocationForDashboardRefresh(DeviceRole.OPERATOR, unsetMeta))
+        assertEquals(true, IotDomainLogic.shouldUseSavedLocationForDashboardRefresh(DeviceRole.VIEWER, unsetMeta))
+
+        val savedAtSetupMeta = DeviceMeta(
+            lat = 14.6760,
+            lon = 121.0437,
+            locationName = "Quezon City, Metro Manila",
+            locationSource = "owner_gps"
+        )
+        assertEquals(true, IotDomainLogic.hasSavedBoxLocation(savedAtSetupMeta))
+        // Once saved at setup, even the Owner uses saved coordinates on Dashboard refresh (GPS can stay OFF!)
+        assertEquals(true, IotDomainLogic.shouldUseSavedLocationForDashboardRefresh(DeviceRole.OWNER, savedAtSetupMeta))
+        assertEquals(true, IotDomainLogic.shouldUseSavedLocationForDashboardRefresh(DeviceRole.OPERATOR, savedAtSetupMeta))
+        assertEquals(true, IotDomainLogic.shouldUseSavedLocationForDashboardRefresh(DeviceRole.VIEWER, savedAtSetupMeta))
+
+        // Zero coordinates must never count as a saved location
+        val zeroCoordsMeta = DeviceMeta(
+            lat = 0.0,
+            lon = 0.0,
+            locationName = "Unknown",
+            locationSource = "owner_gps"
+        )
+        assertEquals(false, IotDomainLogic.hasSavedBoxLocation(zeroCoordsMeta))
     }
 
     @Test

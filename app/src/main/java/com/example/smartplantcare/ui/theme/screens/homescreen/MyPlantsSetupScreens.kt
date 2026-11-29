@@ -200,9 +200,9 @@ internal fun MyPlantsScanStepScreen(
 
         Text(
             text = when {
-                uiState.isConnectingToEsp -> "Connecting directly to your ESP32 setup hotspot..."
-                uiState.isScanningEsp -> "Scanning nearby for unclaimed SPC-SETUP ESP32 boxes..."
-                else -> "Power ON your ESP32 plant box nearby, then start scanning to pair it with your account."
+                uiState.isConnectingToEsp -> "Connecting directly to your Smart Care Hub..."
+                uiState.isScanningEsp -> "Scanning nearby for Smart Care Hubs ready for setup..."
+                else -> "Power ON your Smart Care Hub nearby, then start scanning to connect it to your account."
             },
             fontFamily = HomeInterFont,
             fontSize = 13.sp,
@@ -280,10 +280,10 @@ internal fun MyPlantsScanStepScreen(
                         }
                         Text(
                             text = when {
-                                uiState.isConnectingToEsp -> "Connecting to ESP32 hotspot..."
+                                uiState.isConnectingToEsp -> "Connecting to Smart Care Hub..."
                                 uiState.isScanningEsp -> "Scanning nearby...  $elapsedFormatted"
-                                uiState.nearbyEspDevices.isNotEmpty() -> "${uiState.nearbyEspDevices.size} ESP32 box ready to connect"
-                                else -> "Ready to scan nearby 2.4 GHz boxes"
+                                uiState.nearbyEspDevices.isNotEmpty() -> "${uiState.nearbyEspDevices.size} Smart Care Hub ready to connect"
+                                else -> "Ready to scan nearby devices"
                             },
                             fontFamily = HomeInterFont,
                             fontSize = 12.sp,
@@ -306,7 +306,7 @@ internal fun MyPlantsScanStepScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Detected Unclaimed ESP32 Devices (${uiState.nearbyEspDevices.size})",
+                    text = "Nearby Smart Care Hubs (${uiState.nearbyEspDevices.size})",
                     fontFamily = HomeInterFont,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
@@ -352,7 +352,7 @@ internal fun MyPlantsScanStepScreen(
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "No active ESP32 nearby",
+                        text = "No active Smart Care Hub nearby",
                         fontFamily = HomeInterFont,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -361,7 +361,7 @@ internal fun MyPlantsScanStepScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "No unclaimed SmartPlantCare ESP32 was detected within 2 minutes. Make sure your ESP32 is powered ON and close to your phone, then try again.",
+                        text = "No Smart Care Hub ready for setup was detected within 2 minutes. Make sure your hub is powered ON and close to your phone, then try again.",
                         fontFamily = HomeInterFont,
                         fontSize = 12.sp,
                         color = HomeColors.TextSecondary,
@@ -592,7 +592,7 @@ internal fun MyPlantsScanStepScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Connecting to ESP32...",
+                        text = "Connecting to Smart Care Hub...",
                         fontFamily = HomeInterFont,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -812,7 +812,7 @@ private fun SetupStepProgressHeader(currentStep: Int) {
         ) {
             SetupStepPill(
                 stepNumber = 1,
-                label = "Find ESP32",
+                label = "Find Hub",
                 isActive = currentStep == 1,
                 isCompleted = currentStep > 1
             )
@@ -964,14 +964,14 @@ internal fun MyPlantsWifiSetupScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Configure ESP32 Connection",
+                    text = "Connect Your Smart Care Hub",
                     fontFamily = HomeInterFont,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = HomeColors.TextPrimary
                 )
                 Text(
-                    text = "Connect your box to home 2.4 GHz Wi-Fi",
+                    text = "Connect your device to home 2.4 GHz Wi-Fi",
                     fontFamily = HomeInterFont,
                     fontSize = 12.sp,
                     color = HomeColors.TextSecondary
@@ -1049,7 +1049,7 @@ internal fun MyPlantsWifiSetupScreen(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Change the default SPC name to any custom name (shown on your app & 20x4 LCD).",
+                    text = "Give your Smart Care Hub a custom name (shown in the app and on the device screen).",
                     fontFamily = HomeInterFont,
                     fontSize = 12.sp,
                     color = HomeColors.TextSecondary
@@ -1141,7 +1141,7 @@ internal fun MyPlantsWifiSetupScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "ESP32 supports 2.4 GHz Wi-Fi only (5 GHz networks are hidden).",
+                            text = "Supports 2.4 GHz Wi-Fi networks only (5 GHz networks are hidden).",
                             fontFamily = HomeInterFont,
                             fontSize = 11.sp,
                             color = HomeColors.WarningAmber,
@@ -1277,7 +1277,7 @@ internal fun MyPlantsWifiSetupScreen(
                 OutlinedTextField(
                     value = uiState.claimCode,
                     onValueChange = onClaimCodeChange,
-                    label = { Text("Physical Claim Code (On ESP32 Label)", fontFamily = HomeInterFont) },
+                    label = { Text("Device Setup Code (On device label)", fontFamily = HomeInterFont) },
                     placeholder = { Text("SPC-CLAIM-0001", fontFamily = HomeInterFont) },
                     leadingIcon = {
                         Icon(
@@ -1377,7 +1377,7 @@ internal fun MyPlantsWifiSetupScreen(
             )
         ) {
             Text(
-                text = if (uiState.isProvisioning) "Setting Up ESP32..." else "Save Wi-Fi & Finish Setup",
+                text = if (uiState.isProvisioning) "Setting Up Hub..." else "Save Wi-Fi & Finish Setup",
                 fontFamily = HomeInterFont,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
@@ -1766,7 +1766,7 @@ internal fun AuthRequiredDialog(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Pairing or joining an ESP32 SmartPlantCare box requires a registered account so your ownership and sharing permissions are protected.",
+                    text = "Pairing or joining a Smart Care Hub requires a registered account so your ownership and sharing permissions are protected.",
                     fontFamily = HomeInterFont,
                     fontSize = 13.sp,
                     color = HomeColors.TextSecondary,

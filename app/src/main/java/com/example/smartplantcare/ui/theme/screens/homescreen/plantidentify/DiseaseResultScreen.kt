@@ -367,14 +367,13 @@ private fun PlantInfoCard(plantPrediction: PlantPrediction) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "DETECTED PLANT",
+                text = "Detected Plant",
                 fontFamily = HomeInterFont,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = HomeColors.TextMuted,
-                letterSpacing = 0.6.sp
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = HomeColors.TextSecondary
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -391,7 +390,7 @@ private fun PlantInfoCard(plantPrediction: PlantPrediction) {
                 )
                 ConfidenceBadge(
                     confidence = plantPrediction.confidence,
-                    label = "Confidence"
+                    label = "Match"
                 )
             }
         }
@@ -444,7 +443,7 @@ private fun AdditionalInfoSection(result: DetectionResult.DiseaseAccepted) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "Detection Details",
+                text = "Diagnosis Summary",
                 fontFamily = HomeInterFont,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -459,14 +458,8 @@ private fun AdditionalInfoSection(result: DetectionResult.DiseaseAccepted) {
             Spacer(modifier = Modifier.height(8.dp))
 
             InfoRow(
-                label = "Disease Class",
+                label = "Condition",
                 value = result.diseasePrediction.className.replace("_", " ")
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            InfoRow(
-                label = "Class Index",
-                value = result.diseasePrediction.classIndex.toString()
             )
         }
     }

@@ -1238,22 +1238,20 @@ fun AboutSection(
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 AboutInfoRow(stringResource(R.string.app_version), "1.0.0")
                 AboutInfoDivider()
-                AboutInfoRow(stringResource(R.string.ml_model), "On-Device TFLite AI")
+                AboutInfoRow(stringResource(R.string.ml_model), "On-Device Plant Health AI")
                 AboutInfoDivider()
-                AboutInfoRow(stringResource(R.string.disease_classes), "22 Leaf Classes")
+                AboutInfoRow(stringResource(R.string.disease_classes), "22 Plant Conditions")
                 AboutInfoDivider()
                 AboutInfoRow(
                     stringResource(R.string.plantnet_connected),
-                    stringResource(R.string.yes),
+                    "Enabled",
                     isValueBold = true,
                     valueColor = HomeColors.SuccessGreen
                 )
                 AboutInfoDivider()
-                AboutInfoRow(stringResource(R.string.framework), "Jetpack Compose")
+                AboutInfoRow(stringResource(R.string.database), "Multi-Device Cloud Sync")
                 AboutInfoDivider()
-                AboutInfoRow(stringResource(R.string.database), "Firebase Realtime Sync")
-                AboutInfoDivider()
-                AboutInfoRow(stringResource(R.string.hardware), "SmartPlantCare ESP32 Box")
+                AboutInfoRow(stringResource(R.string.hardware), "Smart Care Hub")
             }
 
             HorizontalDivider(color = DividerLine, thickness = 1.dp)
@@ -1261,7 +1259,7 @@ fun AboutSection(
             SettingsMenuItem(
                 icon = Icons.Outlined.Policy,
                 title = stringResource(R.string.privacy_policy),
-                subtitle = "How your data, photos & box info are handled",
+                subtitle = "How your account, photos & garden data are handled",
                 showArrow = true,
                 onClick = onPrivacyPolicyClick
             )
@@ -1270,7 +1268,7 @@ fun AboutSection(
             SettingsMenuItem(
                 icon = Icons.Outlined.Description,
                 title = stringResource(R.string.terms_of_service),
-                subtitle = "App usage, AI guidance & hardware terms",
+                subtitle = "App usage, care guidance & smart watering terms",
                 showArrow = true,
                 onClick = onTermsOfServiceClick
             )
@@ -2073,9 +2071,9 @@ private fun SmartPlantCareBoxSection(
                                 when {
                                     isOnline && !isPhoneOnline -> "Phone has no internet connection"
                                     isOnline -> "${if (isAuto) "Auto Care" else "Manual"} • Water Tank $reservoirPctText"
-                                    else -> "ESP32 box offline • Telemetry paused (--)"
+                                    else -> "Device offline • Readings paused"
                                 }
-                            } else "Pair your ESP32 controller for 3-zone automated irrigation",
+                            } else "Connect your Smart Care Hub for automated 3-zone watering",
                             fontFamily = InterFont,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
@@ -2215,7 +2213,7 @@ private fun UnitsAndPreferencesSection(
                         color = HomeColors.TextPrimary
                     )
                     Text(
-                        text = "Ultrasonic water tank air gap",
+                        text = "Water tank level measurement",
                         fontFamily = InterFont,
                         fontSize = 12.sp,
                         color = HomeColors.TextSecondary
@@ -2308,27 +2306,27 @@ private fun PrivacyPolicyDialog(onDismiss: () -> Unit) {
         listOf(
             FaqGuideEntry(
                 question = "1. Account & Profile Information",
-                answer = "When you sign in with Email or Google via Firebase Authentication, SmartPlantCare stores your display name, email address, and Google profile photo (if available) to identify your account and manage your paired SmartPlantCare boxes. Guest users can scan plants locally without creating an account.",
+                answer = "When you sign in with Email or Google, SmartPlantCare stores your display name, email address, and profile photo (if available) to identify your account and manage your linked Smart Care Hubs. Guest users can scan plants locally without creating an account.",
                 icon = Icons.Outlined.Person
             ),
             FaqGuideEntry(
-                question = "2. Camera, Leaf Photos & AI Scanning",
-                answer = "Leaf disease detection for Tomato, Chili, and Eggplant runs directly on your device using TensorFlow Lite (TFLite). When you use Plant Identification, the selected plant photo is sent to the PlantNet API solely to identify the species. Saved plants, scan history, and care notes are stored on your phone and synced to your signed-in account.",
+                question = "2. Camera, Leaf Photos & Plant Scanning",
+                answer = "Leaf health analysis for Tomato, Chili, and Eggplant runs directly on your phone. When you use Species Identification, the selected plant photo is processed securely to identify the plant species. Saved plants, scan history, and care notes are stored on your device and synced to your signed-in account.",
                 icon = Icons.Outlined.PhotoCamera
             ),
             FaqGuideEntry(
-                question = "3. ESP32 Box, Wi-Fi & Location Data",
-                answer = "Wi-Fi and Nearby Device permissions are used only when pairing your SmartPlantCare ESP32 box over its local setup hotspot so it can connect to your home Wi-Fi. GPS location is used only when the device Owner saves the box location for Outdoor Mode to fetch 3-hour rain forecasts (Open-Meteo) and city/province labels (OpenStreetMap). Shared members automatically use the Owner's saved box location.",
+                question = "3. Smart Care Hub, Wi-Fi & Location Data",
+                answer = "Wi-Fi and Nearby Device permissions are used only when pairing your Smart Care Hub over its setup network so it can join your home Wi-Fi. Location is used only when the device Owner saves the garden location for Outdoor Mode to check local rain forecasts and place names. Shared members automatically use the Owner's saved location.",
                 icon = Icons.Outlined.Sensors
             ),
             FaqGuideEntry(
                 question = "4. Cloud Sync, Alerts & Shared Access",
-                answer = "Live sensor readings (soil moisture, temperature, humidity, water tank level, rain status, and irrigation logs) are synced securely through Firebase Realtime Database. A Firebase Cloud Messaging (FCM) token is linked to your signed-in account to deliver water tank, irrigation, device health, and shared-access alerts, and is cleared when you sign out. Only the Owner can share or revoke device access.",
+                answer = "Live sensor readings (soil moisture, temperature, humidity, water tank level, rain status, and watering logs) are synced securely to your account so you and invited members can monitor your garden remotely. Push alert tokens are linked to your signed-in account for watering, tank, and access notifications and are cleared when you sign out. Only the Owner can share or revoke access.",
                 icon = Icons.Outlined.Cloud
             ),
             FaqGuideEntry(
                 question = "5. Security, Diagnostics & Your Control",
-                answer = "Access to every SmartPlantCare box is protected by Firebase Security Rules so only the Owner and active shared members can view live telemetry. Anonymized crash logs and performance diagnostics may be sent via Sentry to improve stability. You can manage alert categories, clear local image cache, or sign out anytime in Settings.",
+                answer = "Access to every Smart Care Hub is protected by role-based permissions so only the Owner and active shared members can view live garden data. Anonymized crash logs and performance diagnostics may be collected to improve app reliability. You can manage notification preferences, clear local image cache, or sign out anytime in Settings.",
                 icon = Icons.Outlined.Security
             )
         )
@@ -2350,27 +2348,27 @@ private fun TermsOfServiceDialog(onDismiss: () -> Unit) {
         listOf(
             FaqGuideEntry(
                 question = "1. Acceptance & Intended Use",
-                answer = "By using SmartPlantCare, you agree to these Terms. The app is designed as an AI-assisted leaf health guide and ESP32 smart-irrigation companion for personal home gardening, monitoring, and educational use. Please use the app and connected hardware responsibly and lawfully.",
+                answer = "By using SmartPlantCare, you agree to these Terms. The app is designed as a plant health guide and smart-watering companion for personal home gardening and monitoring. Please use the app and connected devices responsibly and lawfully.",
                 icon = Icons.Outlined.Eco
             ),
             FaqGuideEntry(
-                question = "2. AI Diagnosis & Care Guide Disclaimer",
-                answer = "Disease classifications (22 Tomato, Chili, and Eggplant classes), PlantNet plant identifications, and Care Tips are provided for informational and home-gardening guidance only. Results depend on lighting, camera focus, and leaf condition and do not replace advice from a licensed agriculturist or plant pathologist. Always verify before applying any agricultural treatment.",
+                question = "2. Plant Health & Care Guide Disclaimer",
+                answer = "Leaf health assessments (22 Tomato, Chili, and Eggplant conditions), plant species identifications, and Care Tips are provided for informational and home-gardening guidance only. Results depend on lighting, camera focus, and leaf condition and do not replace advice from a licensed agriculturist or plant pathologist. Always verify before applying any agricultural treatment.",
                 icon = Icons.Outlined.Info
             ),
             FaqGuideEntry(
-                question = "3. ESP32 Hardware & Automated Watering",
-                answer = "Auto-watering, rain-guard pauses, and low-tank pump protection depend on stable Wi-Fi, electrical power, properly calibrated sensors, and an adequate water supply. You remain responsible for inspecting your plants, tubing, reservoir, and controller regularly. SmartPlantCare is not liable for plant loss, overflow, or hardware damage caused by sensor faults, power loss, or network outages.",
+                question = "3. Smart Care Hub & Automated Watering",
+                answer = "Auto-watering, rain-guard pauses, and low-tank pump protection depend on stable Wi-Fi, electrical power, properly calibrated sensors, and an adequate water supply. You remain responsible for inspecting your plants, tubing, reservoir, and device regularly. SmartPlantCare is not liable for plant loss, overflow, or hardware damage caused by sensor faults, power loss, or network outages.",
                 icon = Icons.Outlined.WaterDrop
             ),
             FaqGuideEntry(
                 question = "4. Accounts, Ownership & Shared Access",
-                answer = "Keep your login credentials and 24-hour device invite codes private. Device Owners control whether shared members have Operator or Viewer permissions and may revoke access at any time. Revoked members immediately lose access to that device's live telemetry and controls while keeping their own personal account and saved plants.",
+                answer = "Keep your login credentials and 24-hour device invite codes private. Device Owners control whether shared members have Operator or Viewer permissions and may revoke access at any time. Revoked members immediately lose access to that device's live monitoring and controls while keeping their own personal account and saved plants.",
                 icon = Icons.Outlined.Group
             ),
             FaqGuideEntry(
                 question = "5. Third-Party Services & Availability",
-                answer = "Cloud sync, push alerts, weather forecasts, plant identification, and crash diagnostics rely on third-party services (Firebase, Open-Meteo, OpenStreetMap, PlantNet, and Sentry). Availability and response times may vary with internet connectivity or external service limits.",
+                answer = "Cloud sync, push alerts, weather forecasts, plant species lookup, and stability diagnostics rely on external cloud and weather services. Availability and response times may vary with internet connectivity or service limits.",
                 icon = Icons.Outlined.Cloud
             ),
             FaqGuideEntry(

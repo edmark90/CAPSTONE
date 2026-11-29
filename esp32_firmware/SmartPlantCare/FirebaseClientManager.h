@@ -253,5 +253,8 @@ class FirebaseClientManager {
   // Persistent HTTPS Keep-Alive client dedicated to Firebase RTDB (eliminates 1.5-3s TLS handshakes)
   WiFiClientSecure            rtdbClient_;
   HTTPClient                  rtdbHttp_;
-  bool                        rtdbHttpActive_           = false;
+  bool                        rtdbHttpActive_               = false;
+  uint32_t                    lastRtdbActivityAtMs_         = 0;
+  uint8_t                     consecutiveTransportFailures_ = 0;
+  uint32_t                    firstTransportFailureAtMs_    = 0;
 };

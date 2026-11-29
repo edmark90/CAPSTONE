@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -33,6 +34,20 @@ data class WifiWeatherSnapshot(
     val locationSource: String = "owner_gps"
 )
 
+data class CapturedGpsCoordinates(
+    val lat: Double,
+    val lon: Double,
+    val locationName: String? = null
+)
+
+class LocationPermissionMissingException(
+    message: String = "Location permission is required to detect the plant box GPS location."
+) : SecurityException(message)
+
+class LocationServiceDisabledException(
+    message: String = "Phone Location (GPS) is turned OFF. Turn on Location to detect your plant box's new weather location."
+) : IllegalStateException(message)
+
 /**
  * Resolves the Plant Box's accurate installation location from the OWNER's Android phone GPS
  * (using built-in Android LocationManager + Geocoder, with zero Play Services dependency),
@@ -40,6 +55,8 @@ data class WifiWeatherSnapshot(
  *
  * Shared users (OPERATOR / VIEWER) NEVER call [fetchOwnerMobileGpsAndRainForecast]; they use
  * [fetchRainForecastForCoordinates] with the Owner's already-saved box coordinates in Firebase.
+ * Once saved during initial setup, the Owner's Dashboard also uses [fetchRainForecastForCoordinates]
+ * so phone Location (GPS) can stay OFF unless the Owner explicitly taps "Change Location" in Settings.
  */
 class WifiWeatherLocationClient {
 
@@ -60,19 +77,98 @@ class WifiWeatherLocationClient {
         return fine || coarse
     }
 
+    fun isLocationServiceEnabled(context: Context): Boolean {
+        val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return false
+        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+    }
+
     /**
-     * OWNER-ONLY: Captures the phone's real GPS/Network location, reverse-geocodes it to a clean
-     * "City, Province" label, and fetches Open-Meteo 3-hour max precipitation probability.
+     * Captures the phone's GPS/Network coordinates (offline-safe, works even while connected to
+     * ESP32 SoftAP during initial provisioning). Optionally attempts reverse-geocoding if
+     * [resolvePlaceName] is true and internet is available.
+     */
+    suspend fun capturePhoneGpsCoordinates(
+        context: Context,
+        requireLocationServiceOn: Boolean = true,
+        resolvePlaceName: Boolean = false
+    ): Result<CapturedGpsCoordinates> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!hasLocationPermission(context)) {
+                throw LocationPermissionMissingException()
+            }
+            if (requireLocationServiceOn && !isLocationServiceEnabled(context)) {
+                throw LocationServiceDisabledException()
+            }
+            val location = resolveCurrentOrLastLocation(
+                context = context,
+                preferFresh = requireLocationServiceOn
+            ) ?: throw IllegalStateException("Could not get GPS fix. Move near a window or try again.")
+
+            val lat = location.latitude
+            val lon = location.longitude
+            val name = if (resolvePlaceName) {
+                runCatching { reverseGeocodeName(context, lat, lon) }.getOrNull()
+            } else {
+                null
+            }
+            CapturedGpsCoordinates(lat = lat, lon = lon, locationName = name)
+        }
+    }
+
+    /**
+     * Turns previously captured setup coordinates into a full [WifiWeatherSnapshot] once phone
+     * internet is available (resolving city/province name + Open-Meteo 3-hour rain forecast).
+     */
+    suspend fun resolveWeatherForCapturedCoordinates(
+        context: Context,
+        coords: CapturedGpsCoordinates
+    ): Result<WifiWeatherSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            val placeName = coords.locationName
+                ?.takeIf { it.isNotBlank() }
+                ?: reverseGeocodeName(context, coords.lat, coords.lon)
+            val rainPct = fetchOpenMeteo3hMaxRainPct(coords.lat, coords.lon)
+                ?: throw IllegalStateException("Open-Meteo weather API unavailable right now.")
+            WifiWeatherSnapshot(
+                locationName = placeName,
+                lat = coords.lat,
+                lon = coords.lon,
+                rainProbabilityPct = rainPct,
+                provider = "open-meteo-gps",
+                locationSource = "owner_gps"
+            )
+        }
+    }
+
+    /**
+     * Resolves a human-readable "City, Province" label for [lat]/[lon] without needing GPS to be ON.
+     */
+    suspend fun resolvePlaceNameForCoordinates(
+        context: Context,
+        lat: Double,
+        lon: Double
+    ): String = withContext(Dispatchers.IO) {
+        reverseGeocodeName(context, lat, lon)
+    }
+
+    /**
+     * OWNER-ONLY: Captures the phone's real GPS/Network location (requiring phone Location ON),
+     * reverse-geocodes it to a clean "City, Province" label, and fetches Open-Meteo 3-hour max
+     * precipitation probability.
      */
     suspend fun fetchOwnerMobileGpsAndRainForecast(context: Context): Result<WifiWeatherSnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {
                 if (!hasLocationPermission(context)) {
-                    throw SecurityException("Location permission is required to set the box GPS location.")
+                    throw LocationPermissionMissingException()
+                }
+                if (!isLocationServiceEnabled(context)) {
+                    throw LocationServiceDisabledException()
                 }
 
-                val location = resolveCurrentOrLastLocation(context)
-                    ?: throw IllegalStateException("Could not get GPS fix. Turn on phone Location/GPS and try again.")
+                val location = resolveCurrentOrLastLocation(context, preferFresh = true)
+                    ?: throw IllegalStateException("Could not get GPS fix yet. Keep Location ON and try again.")
 
                 val lat = location.latitude
                 val lon = location.longitude
@@ -121,7 +217,10 @@ class WifiWeatherLocationClient {
         }
 
     @SuppressLint("MissingPermission")
-    private suspend fun resolveCurrentOrLastLocation(context: Context): Location? {
+    private suspend fun resolveCurrentOrLastLocation(
+        context: Context,
+        preferFresh: Boolean = true
+    ): Location? {
         val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             ?: return null
 
@@ -139,19 +238,30 @@ class WifiWeatherLocationClient {
             }
         }
 
-        // 1. Try fresh current location with bounded timeout (prefer FUSED / GPS / NETWORK)
-        for (provider in providers) {
-            val fresh = requestFreshLocation(context, lm, provider, timeoutMs = 5_500L)
-            if (fresh != null) return fresh
-        }
-
-        // 2. Fallback to freshest valid lastKnownLocation across all enabled/passive providers
         val allCandidates = (providers + listOf(
             LocationManager.GPS_PROVIDER,
             LocationManager.NETWORK_PROVIDER,
             LocationManager.PASSIVE_PROVIDER
         )).distinct()
 
+        // If quick background capture is acceptable and OS already has a very recent (<2 min) fix, reuse it fast
+        if (!preferFresh) {
+            val recentKnown = allCandidates
+                .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
+                .maxByOrNull { it.time }
+            if (recentKnown != null && (System.currentTimeMillis() - recentKnown.time) <= 120_000L) {
+                return recentKnown
+            }
+        }
+
+        // 1. Try fresh current location with bounded timeout (prefer FUSED / GPS / NETWORK)
+        val timeoutMs = if (preferFresh) 5_500L else 4_000L
+        for (provider in providers) {
+            val fresh = requestFreshLocation(context, lm, provider, timeoutMs = timeoutMs)
+            if (fresh != null) return fresh
+        }
+
+        // 2. Fallback to freshest valid lastKnownLocation across all enabled/passive providers
         return allCandidates
             .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
             .maxByOrNull { it.time }

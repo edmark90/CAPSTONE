@@ -3,6 +3,58 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
+
+const char* irrigationStateCompact(IrrigationState st) {
+  switch (st) {
+    case IrrigationState::BOOT_SAFE:              return "BOOT";
+    case IrrigationState::SELF_TEST:              return "TEST";
+    case IrrigationState::IDLE_MONITORING:        return "READY";
+    case IrrigationState::QUEUED:                 return "QUEUED";
+    case IrrigationState::OPENING_SELECTED_VALVE: return "VALVE ON";
+    case IrrigationState::PUMP_WATERING:          return "WATERING";
+    case IrrigationState::PUMP_STOPPING:          return "STOPPING";
+    case IrrigationState::CLOSING_VALVE:          return "CLOSING";
+    case IrrigationState::SOAK_SETTLE:            return "SOAKING";
+    case IrrigationState::SUSPENDED_RAIN:         return "RAIN OFF";
+    case IrrigationState::FAULT_LOCKOUT:          return "LOCKOUT";
+    default:                                      return "UNKNOWN";
+  }
+}
+
+const char* lightBandCompact(EnvBand b) {
+  switch (b) {
+    case EnvBand::NORMAL:   return "OK";
+    case EnvBand::LOW_VAL:  return "LOW";
+    case EnvBand::HIGH_VAL: return "HI";
+    default:                return "ERR";
+  }
+}
+
+const char* reservoirStateCompact(ReservoirLevelState st) {
+  switch (st) {
+    case ReservoirLevelState::NORMAL:       return "OK";
+    case ReservoirLevelState::LOW_WATER:    return "LOW";
+    case ReservoirLevelState::CRITICAL:     return "CRIT";
+    case ReservoirLevelState::EMPTY:        return "EMPT";
+    case ReservoirLevelState::SENSOR_FAULT: return "ERR";
+    default:                                return "UNK";
+  }
+}
+
+void formatSoilPctToken(char out[5], const SoilZoneStatus& zone) {
+  if (!zone.valid || !isfinite(zone.moisturePct)) {
+    snprintf(out, 5, "ERR");
+    return;
+  }
+  int pct = static_cast<int>(lroundf(zone.moisturePct));
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  snprintf(out, 5, "%d%%", pct);
+}
+
+}  // namespace
+
 bool LcdManager::begin() {
   Wire.begin(Pins::LCD_SDA, Pins::LCD_SCL, Config::I2C_CLOCK_HZ);
   detectedI2cAddr_ = scanI2cBus();
@@ -21,8 +73,8 @@ bool LcdManager::begin() {
 #else
   const int status = lcd_.begin(Config::LCD_COLS, Config::LCD_ROWS);
   if (status != 0) {
-    Serial.printf("[LCD] hd44780_I2Cexp begin(20,4) failed with status=%d (addr=0x%02X)\n",
-                  status, detectedI2cAddr_);
+    Serial.printf("[LCD] hd44780_I2Cexp begin(%u,%u) failed with status=%d (addr=0x%02X)\n",
+                  Config::LCD_COLS, Config::LCD_ROWS, status, detectedI2cAddr_);
     lcdReady_ = false;
     return false;
   }
@@ -30,17 +82,15 @@ bool LcdManager::begin() {
   lcdReady_ = true;
 #endif
 
-  for (int r = 0; r < 4; ++r) {
+  for (uint8_t r = 0; r < Config::LCD_ROWS; ++r) {
     memset(displayedRows_[r], 0, sizeof(displayedRows_[r]));
   }
 
-  char bootScreen[4][21];
+  char bootScreen[Config::LCD_ROWS][Config::LCD_COLS + 1];
+  char addrLine[Config::LCD_COLS + 1];
+  snprintf(addrLine, sizeof(addrLine), "READY  ADDR:0x%02X", detectedI2cAddr_);
   formatPaddedRow(bootScreen[0], "SMART PLANT CARE");
-  formatPaddedRow(bootScreen[1], "I2C SDA:21 SCL:22");
-  char addrLine[21];
-  snprintf(addrLine, sizeof(addrLine), "LCD ADDR: 0x%02X", detectedI2cAddr_);
-  formatPaddedRow(bootScreen[2], addrLine);
-  formatPaddedRow(bootScreen[3], "LOADS: SAFE OFF");
+  formatPaddedRow(bootScreen[1], addrLine);
   renderLinesIfChanged(bootScreen);
 
   lastPageSwitchAtMs_ = millis();
@@ -68,15 +118,29 @@ uint8_t LcdManager::scanI2cBus() {
 
 void LcdManager::triggerTemporaryOverlay(const char* line0,
                                          const char* line1,
-                                         const char* line2,
-                                         const char* line3,
                                          uint32_t durationMs) {
   formatPaddedRow(tempOverlayRows_[0], line0 ? line0 : "");
   formatPaddedRow(tempOverlayRows_[1], line1 ? line1 : "");
-  formatPaddedRow(tempOverlayRows_[2], line2 ? line2 : "");
-  formatPaddedRow(tempOverlayRows_[3], line3 ? line3 : "");
   tempOverlayActive_  = true;
   tempOverlayUntilMs_ = millis() + durationMs;
+  // Immediately flush to LCD so transient Wi-Fi/Reset/Pairing events render with 0ms lag!
+  if (lcdReady_) {
+    renderLinesIfChanged(tempOverlayRows_);
+  }
+}
+
+void LcdManager::triggerTemporaryOverlay(const char* line0,
+                                         const char* line1,
+                                         const char* line2,
+                                         const char* line3,
+                                         uint32_t durationMs) {
+  // For legacy 4-line callers, prioritize the primary status lines on 16x2
+  const char* row0 = (line0 && line0[0] != '\0') ? line0 : "";
+  const char* row1 = (line1 && line1[0] != '\0') ? line1
+                   : (line2 && line2[0] != '\0') ? line2
+                   : (line3 && line3[0] != '\0') ? line3
+                                                 : "";
+  triggerTemporaryOverlay(row0, row1, durationMs);
 }
 
 void LcdManager::update(uint32_t nowMs,
@@ -91,19 +155,26 @@ void LcdManager::update(uint32_t nowMs,
                         const RainGateStatus& rain,
                         const WeatherSnapshot& weather,
                         const IrrigationController& irrigation,
-                        const char* deviceDisplayName) {
+                        const char* deviceDisplayName,
+                        bool wifiTesting,
+                        const char* pendingWifiSsid,
+                        const char* deviceId) {
+  (void)deviceDisplayName;
   if (!lcdReady_) return;
 
-  char nextLines[4][21];
+  char nextLines[Config::LCD_ROWS][Config::LCD_COLS + 1];
 
-  // 1. Check critical priority overlays first (preempts normal rotation)
-  if (buildCriticalOverlay(nextLines, nowMs, cfg, env, soil, reservoir,
-                           rain, weather, irrigation)) {
+  // 1. Hardware Emergency Stop while actively OWNED always takes highest priority
+  if (ownershipState == OwnershipState::OWNED &&
+      (irrigation.isEmergencyStopped() || irrigation.isFaultLocked())) {
+    formatPaddedRow(nextLines[0], "!EMERGENCY STOP!");
+    formatPaddedRow(nextLines[1], "ALL PUMPS: OFF");
     renderLinesIfChanged(nextLines);
     return;
   }
 
-  // 2. Check temporary event overlay (e.g. DEVICE PAIRED)
+  // 2. Temporary event overlays (OWNER REMOVED, WIFI VERIFIED!, WRONG PASSWORD!, DEVICE PAIRED!)
+  //    MUST show immediately and NEVER be blocked by disconnected tank/soil sensors!
   if (tempOverlayActive_) {
     if (int32_t(tempOverlayUntilMs_ - nowMs) > 0) {
       renderLinesIfChanged(tempOverlayRows_);
@@ -112,7 +183,33 @@ void LcdManager::update(uint32_t nowMs,
     tempOverlayActive_ = false;
   }
 
-  // 3. If actively watering, dedicated Page F stays visible
+  // 3. Dedicated Setup / Wi-Fi Verification / Pairing / Owner-Removal Screens
+  //    NEVER hijacked by tank/soil sensor errors while box is unpaired or transitioning!
+  if (ownershipState == OwnershipState::RESET_PENDING) {
+    buildPageResetPending(nextLines);
+    renderLinesIfChanged(nextLines);
+    return;
+  }
+
+  if (wifiTesting) {
+    buildPageWifiTesting(nextLines, pendingWifiSsid);
+    renderLinesIfChanged(nextLines);
+    return;
+  }
+
+  if (ownershipState == OwnershipState::CLAIM_PENDING) {
+    buildPageClaimPending(nextLines, wifiConnected);
+    renderLinesIfChanged(nextLines);
+    return;
+  }
+
+  if (ownershipState != OwnershipState::OWNED) {
+    buildPageSetupMode(nextLines, nowMs, deviceId);
+    renderLinesIfChanged(nextLines);
+    return;
+  }
+
+  // 4. Actively watering (OWNED): dedicated countdown screen stays visible
   if (irrigation.state() == IrrigationState::OPENING_SELECTED_VALVE ||
       irrigation.state() == IrrigationState::PUMP_WATERING ||
       irrigation.state() == IrrigationState::PUMP_STOPPING) {
@@ -121,46 +218,73 @@ void LcdManager::update(uint32_t nowMs,
     return;
   }
 
-  // 4. If unclaimed / setup mode, show setup screen interleaved with sensor screens
-  const uint8_t totalPages = (ownershipState != OwnershipState::OWNED) ? 6
-                           : (!wifiConnected || !firebaseSynced)       ? 6
-                                                                       : 5;
+  // 5. Critical safety overlays (OWNED) — alternate cleanly so user can still read sensors!
+  if (buildCriticalOverlay(nextLines, nowMs, cfg, env, soil, reservoir,
+                           rain, weather, irrigation)) {
+    renderLinesIfChanged(nextLines);
+    return;
+  }
+
+  // 6. Normal rotation of only essential pages for 16x2 (OWNED)
+  enum class PageId : uint8_t {
+    OVERVIEW,
+    SOIL,
+    ENVIRONMENT,
+    RESERVOIR,
+    WEATHER_RAIN,
+    OFFLINE_MODE
+  };
+
+  PageId pages[6];
+  uint8_t totalPages = 0;
+
+  pages[totalPages++] = PageId::OVERVIEW;
+  pages[totalPages++] = PageId::SOIL;
+  pages[totalPages++] = PageId::ENVIRONMENT;
+  pages[totalPages++] = PageId::RESERVOIR;
+
+  if (cfg.mode == DeviceMode::OUTDOOR) {
+    pages[totalPages++] = PageId::WEATHER_RAIN;
+  }
+
+  if (!wifiConnected || !firebaseSynced) {
+    pages[totalPages++] = PageId::OFFLINE_MODE;
+  }
+
+  if (currentPage_ >= totalPages) {
+    currentPage_ = 0;
+  }
 
   if (uint32_t(nowMs - lastPageSwitchAtMs_) >= Config::INTERVAL_LCD_PAGE_MS) {
     lastPageSwitchAtMs_ = nowMs;
     currentPage_        = (currentPage_ + 1) % totalPages;
   }
 
-  switch (currentPage_) {
-    case 0:
-      buildPageOverview(nextLines, cfg, wifiConnected, firebaseSynced, irrigation, deviceDisplayName);
+  switch (pages[currentPage_]) {
+    case PageId::OVERVIEW:
+      buildPageOverview(nextLines, cfg, wifiConnected, firebaseSynced, irrigation);
       break;
-    case 1:
-      buildPageEnvironment(nextLines, env);
-      break;
-    case 2:
+    case PageId::SOIL:
       buildPageSoil(nextLines, soil);
       break;
-    case 3:
+    case PageId::ENVIRONMENT:
+      buildPageEnvironment(nextLines, env);
+      break;
+    case PageId::RESERVOIR:
       buildPageReservoir(nextLines, reservoir);
       break;
-    case 4:
+    case PageId::WEATHER_RAIN:
       buildPageWeatherRain(nextLines, cfg, rain, weather);
       break;
-    case 5:
-    default:
-      if (ownershipState != OwnershipState::OWNED) {
-        buildPageSetupMode(nextLines, wifiConnected);
-      } else {
-        buildPageOffline(nextLines, nowMs, lastSyncUptimeMs, irrigation);
-      }
+    case PageId::OFFLINE_MODE:
+      buildPageOffline(nextLines, nowMs, lastSyncUptimeMs, irrigation);
       break;
   }
 
   renderLinesIfChanged(nextLines);
 }
 
-bool LcdManager::buildCriticalOverlay(char lines[4][21],
+bool LcdManager::buildCriticalOverlay(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
                                       uint32_t nowMs,
                                       const RuntimeConfig& cfg,
                                       const EnvironmentReading& env,
@@ -169,218 +293,194 @@ bool LcdManager::buildCriticalOverlay(char lines[4][21],
                                       const RainGateStatus& rain,
                                       const WeatherSnapshot& weather,
                                       const IrrigationController& irrigation) {
-  (void)nowMs;
   (void)cfg;
   (void)env;
   (void)soil;
+  (void)weather;
+  (void)irrigation;
 
-  // Priority 1: Emergency Stop / Hardware Fault Lockout
-  if (irrigation.isEmergencyStopped() || irrigation.isFaultLocked()) {
-    formatPaddedRow(lines[0], "! EMERGENCY STOP !");
-    formatPaddedRow(lines[1], "ALL OUTPUTS: OFF");
-    formatPaddedRow(lines[2], irrigation.lastAbortReason());
-    formatPaddedRow(lines[3], "CHECK HARDWARE/APP");
+  const uint32_t slot = nowMs / Config::INTERVAL_LCD_PAGE_MS;
+
+  // Priority 1: Reservoir Empty / Critical (alternates every 2nd slice so sensor pages remain viewable)
+  if (reservoir.valid &&
+      (reservoir.state == ReservoirLevelState::EMPTY ||
+       reservoir.state == ReservoirLevelState::CRITICAL) &&
+      (slot % 2 == 0)) {
+    formatPaddedRow(lines[0],
+                    reservoir.state == ReservoirLevelState::EMPTY
+                        ? "! WATER EMPTY !"
+                        : "!WATER CRITICAL!");
+    formatPaddedRow(lines[1], "REFILL RESERVOIR");
     return true;
   }
 
-  // Priority 2: Reservoir Sensor Error / Critical / Empty
-  if (!reservoir.valid || reservoir.state == ReservoirLevelState::SENSOR_FAULT) {
-    formatPaddedRow(lines[0], "SENSOR ERROR");
-    formatPaddedRow(lines[1], "RESERVOIR: -- %");
-    formatPaddedRow(lines[2], "AIR GAP: UNKNOWN");
-    formatPaddedRow(lines[3], "PUMP: DISABLED");
+  // Priority 2: Reservoir Sensor Disconnected / Fault (alternates every 3rd slice so other sensors stay visible)
+  if ((!reservoir.valid || reservoir.state == ReservoirLevelState::SENSOR_FAULT) &&
+      (slot % 3 == 0)) {
+    formatPaddedRow(lines[0], "! TANK SENSOR !");
+    formatPaddedRow(lines[1], "CHECK SENSOR");
     return true;
   }
 
-  if (reservoir.state == ReservoirLevelState::EMPTY ||
-      reservoir.state == ReservoirLevelState::CRITICAL) {
-    char l1[21], l2[21];
-    snprintf(l1, sizeof(l1), "LEVEL: %.0f %% (%s)",
-             reservoir.waterLevelPct,
-             reservoir.state == ReservoirLevelState::EMPTY ? "EMPTY" : "CRIT");
-    snprintf(l2, sizeof(l2), "AIR GAP: %.2f IN", reservoir.airGapInches);
-    formatPaddedRow(lines[0], "! WATER CRITICAL !");
-    formatPaddedRow(lines[1], l1);
-    formatPaddedRow(lines[2], l2);
-    formatPaddedRow(lines[3], "PUMP: OFF (REFILL)");
-    return true;
-  }
-
-  // Priority 3: Confirmed Rain Suspension (briefly alternates with normal pages)
-  if (rain.rainSuspensionLatched && ((nowMs / 3000) % 3 == 0)) {
-    char l2[21];
-    if (weather.valid && weather.probabilityPct >= 0) {
-      snprintf(l2, sizeof(l2), "FORECAST: %d %%", weather.probabilityPct);
-    } else {
-      snprintf(l2, sizeof(l2), "FORECAST: -- %%");
-    }
-    formatPaddedRow(lines[0], "RAIN CONFIRMED");
-    formatPaddedRow(lines[1], "RAIN - AUTO PAUSED");
-    formatPaddedRow(lines[2], l2);
-    formatPaddedRow(lines[3], "PUMP & VALVES: OFF");
+  // Priority 3: Confirmed Rain Suspension (alternates every 3rd slice)
+  if (rain.rainSuspensionLatched && (slot % 3 == 1)) {
+    formatPaddedRow(lines[0], "!RAIN CONFIRMED!");
+    formatPaddedRow(lines[1], "AUTO PUMP PAUSED");
     return true;
   }
 
   return false;
 }
 
-void LcdManager::buildPageOverview(char lines[4][21],
+void LcdManager::buildPageOverview(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
                                    const RuntimeConfig& cfg,
                                    bool wifiConnected,
                                    bool firebaseSynced,
-                                   const IrrigationController& irrigation,
-                                   const char* deviceDisplayName) const {
-  char l1[21], l2[21], l3[21];
-  snprintf(l1, sizeof(l1), "MODE: %s",
-           cfg.mode == DeviceMode::OUTDOOR ? "OUTDOOR" : "INDOOR");
-  snprintf(l2, sizeof(l2), "STATUS: %s",
-           (wifiConnected && firebaseSynced) ? "ONLINE"
-           : wifiConnected                   ? "WIFI ONLY"
-                                             : "OFFLINE");
-  snprintf(l3, sizeof(l3), "IRRIGATION: %s",
-           irrigationStateString(irrigation.state()));
+                                   const IrrigationController& irrigation) const {
+  char l0[Config::LCD_COLS + 1];
+  char l1[Config::LCD_COLS + 1];
 
-  const char* header = (deviceDisplayName && strlen(deviceDisplayName) > 0)
-                           ? deviceDisplayName
-                           : "SMART PLANT CARE";
-  formatPaddedRow(lines[0], header);
+  const char* modeStr = (cfg.mode == DeviceMode::OUTDOOR) ? "OUTDOOR" : "INDOOR";
+  const char* netStr  = (wifiConnected && firebaseSynced) ? "ONLINE"
+                      : wifiConnected                     ? "WIFI"
+                                                          : "OFFLINE";
+
+  snprintf(l0, sizeof(l0), "%-8s %7s", modeStr, netStr);
+  snprintf(l1, sizeof(l1), "IRRIG: %-9s", irrigationStateCompact(irrigation.state()));
+
+  formatPaddedRow(lines[0], l0);
   formatPaddedRow(lines[1], l1);
-  formatPaddedRow(lines[2], l2);
-  formatPaddedRow(lines[3], l3);
 }
 
-void LcdManager::buildPageEnvironment(char lines[4][21],
-                                      const EnvironmentReading& env) const {
-  char l0[21], l1[21], l2[21], l3[21];
+void LcdManager::buildPageSoil(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                               const SoilZoneStatus soil[3]) const {
+  char l0[Config::LCD_COLS + 1];
+  char l1[Config::LCD_COLS + 1];
 
-  if (env.dhtValid && isfinite(env.temperatureC)) {
-    snprintf(l0, sizeof(l0), "TEMP: %.1f C %s",
-             env.temperatureC, envBandShort(env.tempBand));
+  char tom[5], chl[5], egg[5];
+  formatSoilPctToken(tom, soil[0]);
+  formatSoilPctToken(chl, soil[1]);
+  formatSoilPctToken(egg, soil[2]);
+
+  const bool tomFull = (strlen(tom) == 4);
+  const bool chlFull = (strlen(chl) == 4);
+  const bool eggFull = (strlen(egg) == 4);
+
+  if (tomFull && chlFull) {
+    snprintf(l0, sizeof(l0), "TOM:100 CHL:100%%");
+  } else if (tomFull || chlFull) {
+    snprintf(l0, sizeof(l0), "TOM:%s CHL:%s", tom, chl);
   } else {
-    snprintf(l0, sizeof(l0), "TEMP: --.- C ERR");
+    snprintf(l0, sizeof(l0), "TOM:%-3s  CHL:%-3s", tom, chl);
   }
 
-  if (env.dhtValid && isfinite(env.humidityRh)) {
-    snprintf(l1, sizeof(l1), "HUM:  %.0f %% %s",
-             env.humidityRh, envBandShort(env.humidityBand));
+  const bool anyErr = !soil[0].valid || !soil[1].valid || !soil[2].valid;
+  const bool anyDry = (soil[0].valid && soil[0].needsWater) ||
+                      (soil[1].valid && soil[1].needsWater) ||
+                      (soil[2].valid && soil[2].needsWater);
+
+  if (eggFull) {
+    const char* statusTag = anyErr ? "S:ERR" : (anyDry ? "S:DRY" : "SOIL:OK");
+    snprintf(l1, sizeof(l1), "EGG:%s %s", egg, statusTag);
   } else {
-    snprintf(l1, sizeof(l1), "HUM:  -- %% ERR");
+    const char* statusTag = anyErr ? "SOIL:ERR" : (anyDry ? "SOIL:DRY" : "SOIL:OK");
+    snprintf(l1, sizeof(l1), "EGG:%-3s %s", egg, statusTag);
+  }
+
+  formatPaddedRow(lines[0], l0);
+  formatPaddedRow(lines[1], l1);
+}
+
+void LcdManager::buildPageEnvironment(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                      const EnvironmentReading& env) const {
+  char l0[Config::LCD_COLS + 1];
+  char l1[Config::LCD_COLS + 1];
+
+  if (env.dhtValid && isfinite(env.temperatureC) && isfinite(env.humidityRh)) {
+    int humInt = static_cast<int>(lroundf(env.humidityRh));
+    if (humInt < 0) humInt = 0;
+    if (humInt > 100) humInt = 100;
+
+    if (humInt >= 100) {
+      snprintf(l0, sizeof(l0), "T:%.1fC H:%d%%RH", env.temperatureC, humInt);
+    } else {
+      snprintf(l0, sizeof(l0), "T:%.1fC  H:%2d%%RH", env.temperatureC, humInt);
+    }
+  } else {
+    snprintf(l0, sizeof(l0), "T:--.-C  H:--%%RH");
   }
 
   if (env.lightValid && isfinite(env.brightnessPct)) {
-    snprintf(l2, sizeof(l2), "LIGHT: %.0f %% %s",
-             env.brightnessPct, envBandShort(env.lightBand));
+    int lightInt = static_cast<int>(lroundf(env.brightnessPct));
+    if (lightInt < 0) lightInt = 0;
+    if (lightInt > 100) lightInt = 100;
+    snprintf(l1, sizeof(l1), "LIGHT:%3d%% (%s)", lightInt, lightBandCompact(env.lightBand));
   } else {
-    snprintf(l2, sizeof(l2), "LIGHT: -- %% ERR");
-  }
-
-  const bool allOk = env.dhtValid && env.lightValid &&
-                     env.tempBand == EnvBand::NORMAL &&
-                     env.humidityBand == EnvBand::NORMAL &&
-                     env.lightBand == EnvBand::NORMAL;
-  if (!env.dhtValid || !env.lightValid) {
-    snprintf(l3, sizeof(l3), "ENV: SENSOR FAULT");
-  } else if (allOk) {
-    snprintf(l3, sizeof(l3), "ENV: ALL NORMAL");
-  } else {
-    snprintf(l3, sizeof(l3), "ENV: CHECK ALERTS");
+    snprintf(l1, sizeof(l1), "LIGHT: --%% (ERR)");
   }
 
   formatPaddedRow(lines[0], l0);
   formatPaddedRow(lines[1], l1);
-  formatPaddedRow(lines[2], l2);
-  formatPaddedRow(lines[3], l3);
 }
 
-void LcdManager::buildPageSoil(char lines[4][21],
-                               const SoilZoneStatus soil[3]) const {
-  char l1[21], l2[21], l3[21];
-
-  if (soil[0].valid && isfinite(soil[0].moisturePct)) {
-    snprintf(l1, sizeof(l1), "TOMATO:    %3.0f %%", soil[0].moisturePct);
-  } else {
-    snprintf(l1, sizeof(l1), "TOMATO:    ERR");
-  }
-
-  if (soil[1].valid && isfinite(soil[1].moisturePct)) {
-    snprintf(l2, sizeof(l2), "CHILI:     %3.0f %%", soil[1].moisturePct);
-  } else {
-    snprintf(l2, sizeof(l2), "CHILI:     ERR");
-  }
-
-  if (soil[2].valid && isfinite(soil[2].moisturePct)) {
-    snprintf(l3, sizeof(l3), "EGGPLANT:  %3.0f %%", soil[2].moisturePct);
-  } else {
-    snprintf(l3, sizeof(l3), "EGGPLANT:  ERR");
-  }
-
-  formatPaddedRow(lines[0], "SOIL MOISTURE");
-  formatPaddedRow(lines[1], l1);
-  formatPaddedRow(lines[2], l2);
-  formatPaddedRow(lines[3], l3);
-}
-
-void LcdManager::buildPageReservoir(char lines[4][21],
+void LcdManager::buildPageReservoir(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
                                     const ReservoirReading& reservoir) const {
-  char l1[21], l2[21], l3[21];
+  char l0[Config::LCD_COLS + 1];
+  char l1[Config::LCD_COLS + 1];
 
   if (reservoir.valid && isfinite(reservoir.waterLevelPct) &&
       isfinite(reservoir.airGapInches)) {
-    snprintf(l1, sizeof(l1), "LEVEL:  %.0f %%", reservoir.waterLevelPct);
-    snprintf(l2, sizeof(l2), "AIR GAP: %.2f IN", reservoir.airGapInches);
+    int levelInt = static_cast<int>(lroundf(reservoir.waterLevelPct));
+    if (levelInt < 0) levelInt = 0;
+    if (levelInt > 100) levelInt = 100;
+    snprintf(l0, sizeof(l0), "TANK:%3d%% (%s)",
+             levelInt, reservoirStateCompact(reservoir.state));
+    snprintf(l1, sizeof(l1), "AIR GAP: %.1f IN", reservoir.airGapInches);
   } else {
-    snprintf(l1, sizeof(l1), "LEVEL:  -- %%");
-    snprintf(l2, sizeof(l2), "AIR GAP: UNKNOWN");
-  }
-  snprintf(l3, sizeof(l3), "STATUS: %s", reservoirStateString(reservoir.state));
-
-  formatPaddedRow(lines[0], "WATER RESERVOIR");
-  formatPaddedRow(lines[1], l1);
-  formatPaddedRow(lines[2], l2);
-  formatPaddedRow(lines[3], l3);
-}
-
-void LcdManager::buildPageWeatherRain(char lines[4][21],
-                                      const RuntimeConfig& cfg,
-                                      const RainGateStatus& rain,
-                                      const WeatherSnapshot& weather) const {
-  char l0[21], l1[21], l2[21], l3[21];
-
-  if (weather.valid && weather.fresh && weather.probabilityPct >= 0) {
-    snprintf(l0, sizeof(l0), "FORECAST: %d %%", weather.probabilityPct);
-  } else {
-    snprintf(l0, sizeof(l0), "FORECAST: -- %%");
-  }
-
-  snprintf(l1, sizeof(l1), "WINDOW: %s", weather.windowLabel);
-
-  const char* rainStr = (rain.rawWet && rain.accidentalWet)                    ? "WET(ACC)"
-                      : (rain.sensorState == RainSensorState::WET_CONFIRMED)   ? "WET"
-                      : (rain.sensorState == RainSensorState::WET_UNCONFIRMED) ? "WET?"
-                      : (rain.sensorState == RainSensorState::DRY)             ? "DRY"
-                                                                               : "ERR";
-  snprintf(l2, sizeof(l2), "RAIN SENSOR: %s", rainStr);
-
-  if (cfg.mode == DeviceMode::INDOOR) {
-    snprintf(l3, sizeof(l3), "AUTO WATER: INDOOR");
-  } else if (rain.rainSuspensionLatched) {
-    snprintf(l3, sizeof(l3), "AUTO WATER: PAUSED");
-  } else if (rain.weatherUnavailableFault) {
-    snprintf(l3, sizeof(l3), "AUTO WATER: NO API");
-  } else {
-    snprintf(l3, sizeof(l3), "AUTO WATER: ALLOWED");
+    snprintf(l0, sizeof(l0), "TANK: --%% (ERR)");
+    snprintf(l1, sizeof(l1), "AIR GAP: UNKNOWN");
   }
 
   formatPaddedRow(lines[0], l0);
   formatPaddedRow(lines[1], l1);
-  formatPaddedRow(lines[2], l2);
-  formatPaddedRow(lines[3], l3);
 }
 
-void LcdManager::buildPageActiveWatering(char lines[4][21],
+void LcdManager::buildPageWeatherRain(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                      const RuntimeConfig& cfg,
+                                      const RainGateStatus& rain,
+                                      const WeatherSnapshot& weather) const {
+  char l0[Config::LCD_COLS + 1];
+  char l1[Config::LCD_COLS + 1];
+
+  const char* rainStr = (rain.rawWet && rain.accidentalWet)                    ? "ACC"
+                      : (rain.sensorState == RainSensorState::WET_CONFIRMED)   ? "WET"
+                      : (rain.sensorState == RainSensorState::WET_UNCONFIRMED) ? "CHK"
+                      : (rain.sensorState == RainSensorState::DRY)             ? "DRY"
+                                                                               : "ERR";
+  snprintf(l0, sizeof(l0), "RAIN SENSOR: %s", rainStr);
+
+  if (cfg.mode == DeviceMode::INDOOR) {
+    snprintf(l1, sizeof(l1), "AUTO: INDOOR");
+  } else if (rain.rainSuspensionLatched) {
+    snprintf(l1, sizeof(l1), "AUTO: PAUSED");
+  } else if (weather.valid && weather.fresh && weather.probabilityPct >= 0) {
+    snprintf(l1, sizeof(l1), "RAIN PROB: %3d%%", weather.probabilityPct);
+  } else if (rain.weatherUnavailableFault) {
+    snprintf(l1, sizeof(l1), "RAIN PROB: --%%");
+  } else {
+    snprintf(l1, sizeof(l1), "AUTO: ALLOWED");
+  }
+
+  formatPaddedRow(lines[0], l0);
+  formatPaddedRow(lines[1], l1);
+}
+
+void LcdManager::buildPageActiveWatering(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
                                          uint32_t nowMs,
                                          const IrrigationController& irrigation) const {
-  char l1[21], l2[21], l3[21];
+  char l0[Config::LCD_COLS + 1];
+  char l1[Config::LCD_COLS + 1];
+
   const CropZoneId zone = irrigation.activeZone();
   const int valveNum = (zone == CropZoneId::TOMATO)   ? 1
                      : (zone == CropZoneId::CHILI)    ? 2
@@ -389,69 +489,88 @@ void LcdManager::buildPageActiveWatering(char lines[4][21],
   const uint32_t elapsedSec = irrigation.activePumpElapsedSec(nowMs);
   const uint32_t targetSec  = irrigation.activeTargetDurationSec();
 
-  snprintf(l1, sizeof(l1), "CROP: %s", cropZoneDisplayName(zone));
-  snprintf(l2, sizeof(l2), "PUMP: %s VALVE: %d",
-           irrigation.state() == IrrigationState::PUMP_WATERING ? "ON " : "OFF",
-           valveNum);
-  snprintf(l3, sizeof(l3), "TIME: %02lu:%02lu / %02lu:%02lu",
+  snprintf(l0, sizeof(l0), "WATER: %-9s", cropZoneDisplayName(zone));
+  snprintf(l1, sizeof(l1), "%02lu:%02lu / %02lu:%02lu V%d",
            static_cast<unsigned long>(elapsedSec / 60),
            static_cast<unsigned long>(elapsedSec % 60),
            static_cast<unsigned long>(targetSec / 60),
-           static_cast<unsigned long>(targetSec % 60));
+           static_cast<unsigned long>(targetSec % 60),
+           valveNum);
 
-  formatPaddedRow(lines[0], "IRRIGATION ACTIVE");
+  formatPaddedRow(lines[0], l0);
   formatPaddedRow(lines[1], l1);
-  formatPaddedRow(lines[2], l2);
-  formatPaddedRow(lines[3], l3);
 }
 
-void LcdManager::buildPageSetupMode(char lines[4][21], bool wifiConnected) const {
-  formatPaddedRow(lines[0], "DEVICE SETUP MODE");
-  formatPaddedRow(lines[1], "PAIR WITH PHONE");
-  formatPaddedRow(lines[2], wifiConnected ? "WIFI: CONNECTED" : "WIFI: NOT CONFIGURED");
-  formatPaddedRow(lines[3], "PUMP: DISABLED");
+void LcdManager::buildPageSetupMode(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                    uint32_t nowMs,
+                                    const char* deviceId) const {
+  const bool showIdentityPage = ((nowMs / Config::INTERVAL_LCD_PAGE_MS) % 2 == 1);
+  if (!showIdentityPage) {
+    formatPaddedRow(lines[0], "SETUP MODE");
+    formatPaddedRow(lines[1], "OPEN APP TO PAIR");
+  } else {
+    char l0[Config::LCD_COLS + 1];
+    char l1[Config::LCD_COLS + 1];
+    const char* idStr = (deviceId && deviceId[0] != '\0') ? deviceId : Secrets::DEFAULT_DEVICE_ID;
+    snprintf(l0, sizeof(l0), "ID:%s", idStr);
+    snprintf(l1, sizeof(l1), "PIN:%s", Secrets::DEFAULT_PROV_POP);
+    formatPaddedRow(lines[0], l0);
+    formatPaddedRow(lines[1], l1);
+  }
 }
 
-void LcdManager::buildPageOffline(char lines[4][21],
+void LcdManager::buildPageWifiTesting(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                      const char* pendingWifiSsid) const {
+  formatPaddedRow(lines[0], "CONNECTING WIFI");
+  formatPaddedRow(lines[1], (pendingWifiSsid && pendingWifiSsid[0] != '\0')
+                                ? pendingWifiSsid
+                                : "PLEASE WAIT...");
+}
+
+void LcdManager::buildPageClaimPending(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                       bool wifiConnected) const {
+  formatPaddedRow(lines[0], "PAIRING DEVICE..");
+  formatPaddedRow(lines[1], wifiConnected ? "FINISH IN APP" : "JOINING WI-FI...");
+}
+
+void LcdManager::buildPageResetPending(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1]) const {
+  formatPaddedRow(lines[0], "REMOVING OWNER..");
+  formatPaddedRow(lines[1], "PLEASE WAIT");
+}
+
+void LcdManager::buildPageOffline(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
                                   uint32_t nowMs,
                                   uint32_t lastSyncUptimeMs,
                                   const IrrigationController& irrigation) const {
-  char l2[21], l3[21];
-  if (lastSyncUptimeMs == 0) {
-    snprintf(l2, sizeof(l2), "LAST SYNC: NEVER");
-  } else {
-    const uint32_t secAgo = uint32_t(nowMs - lastSyncUptimeMs) / 1000;
-    snprintf(l2, sizeof(l2), "LAST SYNC: %lus AGO", static_cast<unsigned long>(secAgo));
-  }
-  snprintf(l3, sizeof(l3), "PUMP: SAFE/%s",
-           irrigationStateString(irrigation.state()));
+  (void)nowMs;
+  (void)lastSyncUptimeMs;
+  char l1[Config::LCD_COLS + 1];
+  snprintf(l1, sizeof(l1), "SAFE: %-10s", irrigationStateCompact(irrigation.state()));
 
-  formatPaddedRow(lines[0], "NETWORK DISCONNECTED");
-  formatPaddedRow(lines[1], "SENSORS: ACTIVE");
-  formatPaddedRow(lines[2], l2);
-  formatPaddedRow(lines[3], l3);
+  formatPaddedRow(lines[0], "NETWORK OFFLINE");
+  formatPaddedRow(lines[1], l1);
 }
 
-void LcdManager::renderLinesIfChanged(const char lines[4][21]) {
-  for (uint8_t row = 0; row < 4; ++row) {
-    if (strncmp(displayedRows_[row], lines[row], 20) != 0) {
-      memcpy(displayedRows_[row], lines[row], 21);
+void LcdManager::renderLinesIfChanged(const char lines[Config::LCD_ROWS][Config::LCD_COLS + 1]) {
+  for (uint8_t row = 0; row < Config::LCD_ROWS; ++row) {
+    if (strncmp(displayedRows_[row], lines[row], Config::LCD_COLS) != 0) {
+      memcpy(displayedRows_[row], lines[row], Config::LCD_COLS + 1);
       lcd_.setCursor(0, row);
       lcd_.print(displayedRows_[row]);
     }
   }
 }
 
-void LcdManager::formatPaddedRow(char out[21], const char* text) const {
+void LcdManager::formatPaddedRow(char out[Config::LCD_COLS + 1], const char* text) const {
   size_t i = 0;
   if (text) {
-    while (text[i] != '\0' && i < 20) {
+    while (text[i] != '\0' && i < Config::LCD_COLS) {
       out[i] = text[i];
       ++i;
     }
   }
-  while (i < 20) {
+  while (i < Config::LCD_COLS) {
     out[i++] = ' ';
   }
-  out[20] = '\0';
+  out[Config::LCD_COLS] = '\0';
 }

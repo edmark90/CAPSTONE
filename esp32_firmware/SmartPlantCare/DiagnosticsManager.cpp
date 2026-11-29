@@ -296,7 +296,7 @@ void DiagnosticsManager::processCliLine(
   } else if (strcmp(cmd, "factoryreset") == 0) {
     provisioning.initiateResetPendingLifecycle(
         provisioning.ownershipEpoch() + 1, relays, irrigation, buzzer, events);
-    provisioning.finalizeLocalUnclaimAndEnterSetup(ioConfig, true);
+    provisioning.finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
   } else {
     Serial.printf("[CLI] Unknown command '%s'. Type 'help'.\n", cmd);
   }

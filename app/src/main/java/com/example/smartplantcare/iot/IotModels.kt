@@ -515,6 +515,30 @@ object IotDomainLogic {
      */
     fun canRequestDeviceLocationPermission(role: DeviceRole): Boolean = role == DeviceRole.OWNER
 
+    /**
+     * Returns true once the plant box has a real saved location (captured during initial setup
+     * or via Owner "Change Location" in Device Settings), so subsequent app opens and weather
+     * refreshes NEVER require phone GPS/Location to remain turned ON.
+     */
+    fun hasSavedBoxLocation(meta: DeviceMeta): Boolean {
+        val hasValidCoords = kotlin.math.abs(meta.lat) > 0.0001 || kotlin.math.abs(meta.lon) > 0.0001
+        if (!hasValidCoords) return false
+        return meta.locationSource.equals("owner_gps", ignoreCase = true) ||
+            meta.locationName.isNotBlank()
+    }
+
+    /**
+     * Returns true when tapping Weather Refresh on the Dashboard should fetch Open-Meteo using
+     * the box's ALREADY-SAVED Firebase coordinates instead of reading the phone's live GPS.
+     * - Shared users (OPERATOR / VIEWER): always true (never touch phone GPS).
+     * - OWNER: true once box location has been saved (so turning phone Location OFF never breaks
+     *   weather sync, and travelling away from home never overwrites the plant box's coordinates).
+     */
+    fun shouldUseSavedLocationForDashboardRefresh(role: DeviceRole, meta: DeviceMeta): Boolean {
+        if (!canRequestDeviceLocationPermission(role)) return true
+        return hasSavedBoxLocation(meta)
+    }
+
     fun notificationCooldownMsForEventType(eventType: String): Long {
         val norm = eventType.trim().uppercase()
         return when {
@@ -605,15 +629,30 @@ object IotDomainLogic {
     }
 
     /**
+     * Authoritative offset (`serverTimeMs - clientTimeMs`) populated from Firebase RTDB
+     * `.info/serverTimeOffset` (and HTTP `Date` bootstrap). Eliminates false "Offline" flickers
+     * when the phone's local clock drifts ahead of Firebase's UTC server clock.
+     */
+    @Volatile
+    var serverClockOffsetMs: Long = 0L
+
+    fun updateServerClockOffset(offsetMs: Long) {
+        serverClockOffsetMs = offsetMs
+    }
+
+    fun estimatedServerNowMs(clientNowMs: Long = System.currentTimeMillis()): Long =
+        clientNowMs + serverClockOffsetMs
+
+    /**
      * Evaluates whether the ESP32 heartbeat is fresh.
-     * Uses the most recent of [status.lastSeenAt] and [telemetryUpdatedAt], and handles both
-     * real Unix epoch timestamps (>= 1.7e12 ms) and pre-NTP boot uptime values (< 1.7e12 ms)
-     * so an ESP32 that just rebooted before NTP sync is NEVER falsely marked Offline.
+     * Uses the most recent of [status.lastSeenAt] and [telemetryUpdatedAt], compensates for
+     * phone-to-server clock skew via [serverClockOffsetMs], and handles pre-NTP boot uptime
+     * values (< 1.7e12 ms) so an ESP32 that just rebooted is NEVER falsely marked Offline.
      */
     fun isDeviceOnlineFresh(
         snapshot: LiveDeviceSnapshot?,
         nowMs: Long = System.currentTimeMillis(),
-        staleThresholdMs: Long = 45_000L
+        staleThresholdMs: Long = 55_000L
     ): Boolean {
         if (snapshot == null) return false
         return isDeviceOnlineFresh(
@@ -630,21 +669,22 @@ object IotDomainLogic {
         nowMs: Long,
         receivedAtClientMs: Long = 0L,
         telemetryUpdatedAt: Long = 0L,
-        staleThresholdMs: Long = 45_000L
+        staleThresholdMs: Long = 55_000L
     ): Boolean {
         if (!status.online) return false
         val lastSeen = maxOf(status.lastSeenAt, telemetryUpdatedAt)
+        val serverNowMs = nowMs + serverClockOffsetMs
         return when {
             lastSeen <= 0L -> receivedAtClientMs == 0L || (nowMs - receivedAtClientMs) < staleThresholdMs
-            lastSeen >= 1_700_000_000_000L -> (nowMs - lastSeen) < staleThresholdMs
+            lastSeen >= 1_700_000_000_000L -> (serverNowMs - lastSeen) < staleThresholdMs
             else -> receivedAtClientMs == 0L || (nowMs - receivedAtClientMs) < staleThresholdMs
         }
     }
 
     /**
-     * Returns null when manual watering is allowed for [cropSlug], or a concise reason.
-     * Manual button commands bypass automatic sensor/rain/reservoir/crop-threshold logic
-     * and only enforce role permission, Emergency Stop, and 1-valve-at-a-time electrical safety.
+     * Returns null when manual watering is allowed for [cropSlug], or a concise user-facing reason.
+     * Enforces role permission, emergency safety lockout, single-zone watering safety,
+     * and per-plant soaking protection so soil can absorb water before re-watering.
      */
     fun manualWaterLockReason(
         role: DeviceRole,
@@ -652,18 +692,22 @@ object IotDomainLogic {
         cropSlug: String
     ): String? {
         if (!role.canControl) {
-            return "Read-only Viewer account"
+            return "View-only access"
         }
         val status = snapshot.status
 
         if (status.emergencyStop || status.faultLockout) {
-            return "Emergency Stop / Fault Lockout active"
+            return "Emergency stop is active"
         }
-        if (status.isActivelyIrrigating && status.activeValve != "none" && status.activeValve != cropSlug) {
-            return "1 valve at a time (${status.activeValve.uppercase()} active)"
+        if (status.isActivelyIrrigating && status.activeValve != "none" && !status.activeValve.equals(cropSlug, ignoreCase = true)) {
+            val activeName = status.activeValve.replaceFirstChar { it.uppercase(Locale.US) }
+            return "$activeName is watering right now"
         }
-        if (status.isActivelyIrrigating && status.activeValve == cropSlug) {
-            return "Already watering this zone"
+        if (status.isActivelyIrrigating && status.activeValve.equals(cropSlug, ignoreCase = true)) {
+            return "Already watering this plant"
+        }
+        if (status.isInSoakSettle && status.activeValve.equals(cropSlug, ignoreCase = true)) {
+            return "Soaking • Soil absorbing water"
         }
         return null
     }
