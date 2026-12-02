@@ -1,18 +1,19 @@
 #pragma once
 /**
  * @file LcdManager.h
- * @brief 16x2 I2C LCD1602 controller (SDA = GPIO21, SCL = GPIO22) with I2C scanner,
- *        flicker-free 16-char row diffing, 3s page rotation, dedicated setup/pairing/reset
- *        screens, and non-blocking safety overlays.
+ * @brief Clean, flicker-free I2C LCD controller (SDA=GPIO21, SCL=GPIO22) supporting BOTH
+ *        16x2 (default physical unit) and 20x4 modules via valid C++17 `if constexpr`.
  *
- * AUTHORITATIVE V3.1 LCD1602 RULES:
- * - Uses ONLY I2C SDA=GPIO21, SCL=GPIO22 (parallel RS/E/D4/D5/D6/D7 completely removed).
- * - Uses hd44780 + hd44780_I2Cexp auto-detection by default.
- *   (Can optionally fall back to LiquidCrystal_I2C by defining USE_LIQUIDCRYSTAL_I2C_FALLBACK).
- * - Pads every line to exactly 16 characters across 2 rows and writes only changed rows
- *   to eliminate flicker and prevent HD44780 DDRAM line-wrapping glitches.
- * - Provisioning / Wi-Fi Setup / Owner Removal overlays are NEVER blocked by disconnected
- *   reservoir/soil sensors while unclaimed.
+ * PRIORITY ORDER (ordinary pages NEVER hide critical safety warnings):
+ * 1. Emergency Stop / Hardware Fault Lockout
+ * 2. Temporary Pairing / Wi-Fi Verification / Reset Overlays
+ * 3. Unclaimed / Setup / Pairing States
+ * 4. Reservoir Sensor Fault (distinct from Empty!)
+ * 5. Active Irrigation (Auto Elapsed vs Manual Remaining)
+ * 6. Reservoir Empty / Waiting for Refill
+ * 7. Reservoir Refilled Confirmation (shows "System Ready" ONLY if all other safety gates pass!)
+ * 8. Rain Suspension & Live ESP32 Dry Recovery Countdown
+ * 9. Calm Normal Monitoring & Offline Mode
  */
 
 #include <Arduino.h>
@@ -32,10 +33,8 @@
 
 class LcdManager {
  public:
-  // Scans I2C bus on SDA=21/SCL=22 and initializes 16x2 LCD
   bool begin();
 
-  // Nonblocking 750ms display refresh and 3000ms normal page rotation
   void update(uint32_t nowMs,
               const RuntimeConfig& cfg,
               OwnershipState ownershipState,
@@ -53,12 +52,10 @@ class LcdManager {
               const char* pendingWifiSsid = nullptr,
               const char* deviceId = nullptr);
 
-  // Trigger and IMMEDIATELY render a temporary 2-line priority overlay (e.g. OWNER REMOVED, DEVICE PAIRED)
   void triggerTemporaryOverlay(const char* line0,
                                const char* line1,
                                uint32_t durationMs = 4500);
 
-  // Backward-compatible 4-line overload (maps to 2 lines on 16x2 LCD)
   void triggerTemporaryOverlay(const char* line0,
                                const char* line1,
                                const char* line2,
@@ -72,47 +69,42 @@ class LcdManager {
   uint8_t scanI2cBus();
   void    renderLinesIfChanged(const char lines[Config::LCD_ROWS][Config::LCD_COLS + 1]);
   void    formatPaddedRow(char out[Config::LCD_COLS + 1], const char* text) const;
+  void    clearAllRows(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1]) const;
 
-  void buildPageOverview(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                         const RuntimeConfig& cfg,
-                         bool wifiConnected,
-                         bool firebaseSynced,
-                         const IrrigationController& irrigation) const;
-  void buildPageSoil(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                     const SoilZoneStatus soil[3]) const;
-  void buildPageEnvironment(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                            const EnvironmentReading& env) const;
-  void buildPageReservoir(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                          const ReservoirReading& reservoir) const;
-  void buildPageWeatherRain(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                            const RuntimeConfig& cfg,
-                            const RainGateStatus& rain,
-                            const WeatherSnapshot& weather) const;
-  void buildPageActiveWatering(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                               uint32_t nowMs,
-                               const IrrigationController& irrigation) const;
-  void buildPageSetupMode(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                          uint32_t nowMs,
-                          const char* deviceId) const;
-  void buildPageWifiTesting(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                            const char* pendingWifiSsid) const;
-  void buildPageClaimPending(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                             bool wifiConnected) const;
-  void buildPageResetPending(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1]) const;
-  void buildPageOffline(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+  void buildEmergencyScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                            const IrrigationController& irrigation) const;
+  void buildSetupScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
                         uint32_t nowMs,
-                        uint32_t lastSyncUptimeMs,
-                        const IrrigationController& irrigation) const;
-
-  bool buildCriticalOverlay(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
-                            uint32_t nowMs,
-                            const RuntimeConfig& cfg,
-                            const EnvironmentReading& env,
-                            const SoilZoneStatus soil[3],
-                            const ReservoirReading& reservoir,
-                            const RainGateStatus& rain,
-                            const WeatherSnapshot& weather,
-                            const IrrigationController& irrigation);
+                        const char* deviceId) const;
+  void buildWifiTestingScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                              const char* pendingWifiSsid) const;
+  void buildClaimPendingScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                               bool wifiConnected) const;
+  void buildResetPendingScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1]) const;
+  void buildReservoirFaultScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1]) const;
+  void buildActiveWateringScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                 uint32_t nowMs,
+                                 const IrrigationController& irrigation) const;
+  void buildReservoirEmptyScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                 uint32_t nowMs,
+                                 const RuntimeConfig& cfg) const;
+  void buildReservoirRefilledScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                    bool allSafetyClear,
+                                    const RainGateStatus& rain,
+                                    const RuntimeConfig& cfg) const;
+  void buildRainSuspendedScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                const RainGateStatus& rain) const;
+  void buildOfflineScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                          const RuntimeConfig& cfg) const;
+  void buildClimateOverviewScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                                  const RuntimeConfig& cfg,
+                                  const EnvironmentReading& env,
+                                  const ReservoirReading& reservoir,
+                                  const RainGateStatus& rain,
+                                  const IrrigationController& irrigation) const;
+  void buildSoilTankScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
+                           const SoilZoneStatus soil[3],
+                           const ReservoirReading& reservoir) const;
 
 #if defined(USE_LIQUIDCRYSTAL_I2C_FALLBACK)
   LiquidCrystal_I2C lcd_{0x27, Config::LCD_COLS, Config::LCD_ROWS};

@@ -1,14 +1,16 @@
 #pragma once
 /**
  * @file FirebaseClientManager.h
- * @brief Nonblocking Wi-Fi, NTP, Firebase RTDB REST sync, and Open-Meteo 3-hour weather fetcher.
+ * @brief Dual-Core FreeRTOS Isolated Network Worker (Core 0): Non-blocking Wi-Fi reconnect
+ *        with async channel scanning & progressive backoff, NTP, Firebase RTDB REST sync,
+ *        credential-redacted logging, and direct Open-Meteo 3-hour weather fetcher.
  *
- * SUPPORTS BOTH FIREBASE PLANS AUTOMATICALLY:
- * - Blaze Plan (Cloud Functions deployed): Uses /mintDeviceCustomToken + signInWithCustomToken
- *   and reads cached weather from /devices/{deviceId}/weather.
- * - Free Spark Plan (No Cloud Functions): Automatically falls back to Firebase REST Auth /
- *   Spark RTDB rules and fetches the 3-hour max precipitation_probability directly from
- *   Open-Meteo whenever /devices/{deviceId}/weather is missing or stale.
+ * ARCHITECTURE:
+ * - All Wi-Fi station reconnection, DNS, mbedTLS handshakes, Firebase RTDB REST calls, and
+ *   Open-Meteo HTTPS requests execute on a dedicated Core 0 FreeRTOS worker task.
+ * - Core 1 (`loop()`) communicates with Core 0 exclusively via POD snapshots and bounded
+ *   mailboxes guarded by a sub-50us FreeRTOS mutex — guaranteeing ZERO network blocking of
+ *   irrigation timing, emergency stop, reservoir checks, rain suspension, or relay control.
  */
 
 #include <Arduino.h>
@@ -16,218 +18,282 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include "BuzzerManager.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 #include "Config.h"
-#include "EnvironmentalSensors.h"
 #include "EventNotificationManager.h"
 #include "IrrigationController.h"
-#include "LcdManager.h"
 #include "Models.h"
 #include "ProvisioningPairingManager.h"
-#include "RainWeatherManager.h"
-#include "RelayController.h"
-#include "ReservoirManager.h"
 #include "SecretsTemplate.h"
-#include "SoilMoistureManager.h"
+
+struct Core1ToCore0Snapshot {
+  bool               initialized               = false;
+  uint32_t           capturedAtMs              = 0;
+  bool               portalOrWifiTestBusy      = false;
+  bool               hasWifiCredentials        = false;
+  char               wifiSsid[36]              = {0};
+  char               wifiPassword[68]          = {0};
+  char               deviceId[28]              = {0};
+  char               bootId[28]                = {0};
+  char               displayName[36]           = {0};
+  char               deviceAuthSecret[48]      = {0};
+  OwnershipState     ownershipState            = OwnershipState::UNCLAIMED;
+  uint32_t           ownershipEpoch            = 0;
+  uint32_t           lastPairedAtMs            = 0;
+  bool               wifiVerifiedMarkerPending = false;
+  bool               resetAckPendingToCloud    = false;
+  uint32_t           pendingResetTargetEpoch   = 0;
+  bool               actuatorBusy              = false;
+
+  RuntimeConfig      cfg;
+  EnvironmentReading env;
+  SoilZoneStatus     soil[3];
+  ReservoirReading   reservoir;
+  RainGateStatus     rain;
+  WeatherSnapshot    weather;
+
+  CropZoneId         reportedZone              = CropZoneId::NONE;
+  bool               pumpOn                    = false;
+  IrrigationState    irrState                  = IrrigationState::BOOT_SAFE;
+  uint32_t           activePumpElapsedSec      = 0;
+  uint32_t           activePumpRemainingSec    = 0;
+  uint32_t           activeTargetDurationSec   = 0;
+  bool               activeRunIsManual         = false;
+  char               activeCommandId[40]       = {0};
+  char               lastAbortReason[80]       = "NONE";
+  bool               emergencyStop             = false;
+  bool               faultLockout              = false;
+  bool               physicalLoadsEnabled      = true;
+  uint8_t            lcdAddr                   = 0;
+  DiagnosticsMetrics diag;
+
+  bool               hasPendingReports         = false;
+  char               processedCmdIds[Config::PROCESSED_CMD_RING_SIZE][40] = {{0}};
+};
+
+struct CloudMetaUpdate {
+  bool     pending              = false;
+  bool     metaMissingConfirmed = false;
+  char     ownershipState[20]   = {0};
+  char     ownerUid[48]         = {0};
+  bool     hasRealOwner         = false;
+  uint32_t ownershipEpoch       = 0;
+  bool     resetRequired        = false;
+  char     displayName[36]      = {0};
+};
+
+struct CloudConfigUpdate {
+  bool          pending               = false;
+  RuntimeConfig cfg;
+  bool          hasPhysicalLoadsField = false;
+  bool          physicalLoadsEnabled  = true;
+};
+
+struct CloudWeatherUpdate {
+  bool     pending            = false;
+  bool     valid              = false;
+  int      probabilityPct     = -1;
+  uint64_t fetchedAtEpochMs   = 0;
+  uint64_t validUntilEpochMs  = 0;
+  uint32_t receivedAtMs       = 0;
+  char     windowLabel[24]    = "NEXT 3 H";
+  char     locationName[48]   = {0};
+};
 
 class FirebaseClientManager {
  public:
   void begin(ProvisioningPairingManager* provisioning);
+  void startBackgroundWorkerTask();
 
-  // Maintain nonblocking Wi-Fi connection, NTP clock sync, and buzzer confirmation on connect
-  void serviceNetworkAndTime(uint32_t nowMs, DiagnosticsMetrics& ioDiag, BuzzerManager& buzzer);
+  // ─── Core 1 Non-Blocking Mailbox API (< 30 us mutex hold, ZERO I/O) ────────
+  void pushCore1Snapshot(const Core1ToCore0Snapshot& snap, bool forceImmediateTelemetry);
+  void stageOutboundQueues(EventNotificationManager& events,
+                           IrrigationController& irrigation,
+                           DiagnosticsMetrics& ioDiag);
 
-  // Periodic 15s telemetry + status publish (or immediate on state transition)
-  bool publishStatusAndTelemetry(uint32_t nowMs,
-                                 const RuntimeConfig& cfg,
-                                 const EnvironmentReading& env,
-                                 const SoilZoneStatus soil[3],
-                                 const ReservoirReading& reservoir,
-                                 const RainGateStatus& rain,
-                                 const RelayController& relays,
-                                 const IrrigationController& irrigation,
-                                 uint8_t lcdAddr,
-                                 DiagnosticsMetrics& ioDiag);
+  bool popInboundCommand(CommandRequest& outCmd);
+  bool popCloudMetaUpdate(CloudMetaUpdate& outMeta);
+  bool popCloudConfigUpdate(CloudConfigUpdate& outCfg);
+  bool popCloudWeatherUpdate(CloudWeatherUpdate& outWeather);
 
-  // Flush queued state-transition events and command execution reports
-  void flushPendingEventsAndReports(uint32_t nowMs,
-                                    EventNotificationManager& events,
-                                    IrrigationController& irrigation,
-                                    DiagnosticsMetrics& ioDiag);
+  bool consumeWifiConnectedBeep();
+  bool consumeWifiVerifiedMarkerSent();
+  bool consumeResetAckCompleted();
 
-  // Accumulate transmitted live telemetry into current Philippine-time hourly bucket
-  void recordLiveSampleForHistory(uint32_t nowMs,
-                                  const EnvironmentReading& env,
-                                  const SoilZoneStatus soil[3],
-                                  const ReservoirReading& reservoir,
-                                  const RainGateStatus& rain,
-                                  const WeatherSnapshot& weather);
-
-  // Staggered history flush, irrigation record upload, and automatic 7-day retention pruning
-  void serviceHistorySyncAndRetention(uint32_t nowMs,
-                                      IrrigationController& irrigation,
-                                      DiagnosticsMetrics& ioDiag);
-
-  // Fast 1.5s poll for manual watering & emergency stop commands only
-  void pollPendingCommandsOnly(uint32_t nowMs,
-                               const RuntimeConfig& cfg,
-                               IrrigationController& irrigation,
-                               BuzzerManager& buzzer);
-
-  // Individual staggered cloud polls (prevents 5-6 stacked HTTPS calls on one tick)
-  void pollConfigOnly(uint32_t nowMs,
-                      RuntimeConfig& ioConfig,
-                      RelayController& relays,
-                      BuzzerManager& buzzer);
-
-  void pollMetaOnly(uint32_t nowMs,
-                    RuntimeConfig& ioConfig,
-                    RelayController& relays,
-                    IrrigationController& irrigation,
-                    BuzzerManager& buzzer,
-                    EventNotificationManager& events,
-                    LcdManager& lcd);
-
-  void pollWeatherOnly(uint32_t nowMs, RainWeatherManager& rainWeather);
-
-  // Combined poll helper (kept for compatibility)
-  void pollCloudControlAndWeather(uint32_t nowMs,
-                                  RuntimeConfig& ioConfig,
-                                  RelayController& relays,
-                                  IrrigationController& irrigation,
-                                  RainWeatherManager& rainWeather,
-                                  BuzzerManager& buzzer,
-                                  EventNotificationManager& events,
-                                  LcdManager& lcd,
-                                  DiagnosticsMetrics& ioDiag);
-
-  bool     isWifiConnected() const { return WiFi.status() == WL_CONNECTED; }
-  bool     isFirebaseAuthenticated() const { return idTokenValid_ || sparkDirectMode_; }
+  bool     isWifiConnected() const { return wifiConnectedFlag_; }
+  bool     isFirebaseAuthenticated() const { return authReadyFlag_; }
   bool     hasVerifiedCloudMeta() const { return cloudMetaVerifiedThisBoot_; }
-  bool     consumeUrgentMetaCheck() {
-    if (!urgentMetaCheck_) return false;
-    urgentMetaCheck_ = false;
-    return true;
-  }
   uint32_t lastSyncUptimeMs() const { return lastSuccessfulSyncMs_; }
-  void     setActuatorBusy(bool busy) { actuatorBusy_ = busy; }
-  bool     hasPendingUrgentWork(const EventNotificationManager& events,
-                                const IrrigationController& irrigation) const {
-    return events.pendingCount() > 0 || irrigation.hasPendingCommandReports();
-  }
-  bool     consumeWeatherRefreshRequested() {
-    if (!weatherRefreshRequested_) return false;
-    weatherRefreshRequested_ = false;
-    return true;
-  }
   uint64_t currentEpochMs() const;
 
+  static String redactUrlForLog(const String& url);
+
  private:
+  enum class StagedStatus : uint8_t {
+    EMPTY            = 0,
+    READY_FOR_CORE0  = 1,
+    SENT_OK          = 2,
+    FAILED_TRANSIENT = 3,
+    FAILED_PERMANENT = 4
+  };
+
+  static void workerTaskTrampoline(void* arg);
+  void        workerLoop();
+
+  void   serviceNetworkAndTimeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   abortAsyncScanIfActive();
   void   resetRtdbConnection();
-  bool   ensureValidAuth(uint32_t nowMs);
-  bool   requestCustomTokenAndSignIn(uint32_t nowMs);
-  bool   requestAnonymousOrSparkAuth(uint32_t nowMs);
+  bool   ensureValidAuth(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  bool   requestCustomTokenAndSignIn(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  bool   requestAnonymousOrSparkAuth(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   String buildRtdbUrl(const String& path) const;
-  bool   sendResetAckToBackend(uint32_t nowMs);
+  bool   sendResetAckToBackend(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
 
-  void syncMetaNode(uint32_t nowMs,
-                    RuntimeConfig& ioConfig,
-                    RelayController& relays,
-                    IrrigationController& irrigation,
-                    BuzzerManager& buzzer,
-                    EventNotificationManager& events,
-                    LcdManager& lcd);
-  void syncWeatherNode(uint32_t nowMs, RainWeatherManager& rainWeather);
-  bool fetchOpenMeteoDirectAndCache(uint32_t nowMs, RainWeatherManager& rainWeather);
-  void syncConfigNode(RuntimeConfig& ioConfig,
-                      RelayController& relays,
-                      BuzzerManager& buzzer);
-  void syncPendingCommands(uint32_t nowMs,
-                           const RuntimeConfig& cfg,
-                           IrrigationController& irrigation,
-                           BuzzerManager& buzzer);
+  bool   publishStatusAndTelemetryCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   flushStagedReportAndEventCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   syncMetaNodeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   syncWeatherNodeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  bool   fetchOpenMeteoDirectAndCache(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   syncConfigNodeCore0(const Core1ToCore0Snapshot& snap);
+  void   syncPendingCommandsCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
 
-  bool httpRequestJson(const char* method,
-                       const String& url,
-                       const String& payload,
-                       String& outResponse);
+  bool   isCmdInSnapshotProcessed(const Core1ToCore0Snapshot& snap, const char* cmdId) const;
+  bool   enqueueInboundCommandFromCore0(const CommandRequest& cmd);
 
-  void syncClockFromServerTimestamp(uint64_t serverEpochMs);
-  bool formatPhDateAndHour(uint64_t epochMs,
-                           char* outDateKey,
-                           size_t dateLen,
-                           uint8_t& outHour) const;
-  bool formatPhDateHourAndMinute(uint64_t epochMs,
-                                 char* outDateKey,
-                                 size_t dateLen,
-                                 uint8_t& outHour,
-                                 uint16_t& outMinuteOfDay) const;
-  bool formatPhCutoffDate(uint64_t epochMs,
-                          uint8_t keepDays,
-                          char* outCutoffKey,
-                          size_t cutoffLen) const;
-  void addSampleToAccumulator(HourlySensorAccumulator& acc,
-                              uint64_t nowEpochMs,
-                              const EnvironmentReading& env,
-                              const SoilZoneStatus soil[3],
-                              const ReservoirReading& reservoir,
-                              const RainGateStatus& rain,
-                              const WeatherSnapshot& weather);
-  void addSampleToMinuteAccumulator(MinuteSensorAccumulator& acc,
-                                    uint64_t nowEpochMs,
-                                    const EnvironmentReading& env,
-                                    const SoilZoneStatus soil[3],
-                                    const ReservoirReading& reservoir,
-                                    const RainGateStatus& rain,
-                                    const WeatherSnapshot& weather);
-  void populateMinuteJson(JsonObject minObj, const MinuteSensorAccumulator& acc) const;
-  void inspectExistingCloudHourOnReconnect(const char* dateKey,
-                                           uint8_t hour,
-                                           uint64_t nowEpochMs);
-  bool flushHourlyAccumulatorToRtdb(const char* dateKey,
-                                    uint8_t hour,
-                                    uint8_t segIdx,
-                                    uint8_t gapCount,
-                                    const HourlySensorAccumulator& segAcc,
-                                    const HourlySensorAccumulator& hourAcc,
-                                    const char* optMinDateKey = nullptr,
-                                    const MinuteSensorAccumulator* optMinAcc = nullptr);
-  bool flushSingleMinuteToRtdb(const char* dateKey, const MinuteSensorAccumulator& minAcc);
-  void flushPendingIrrigationHistory(uint32_t nowMs,
-                                     IrrigationController& irrigation,
-                                     DiagnosticsMetrics& ioDiag);
-  void pruneExpiredHistoryDaysIfDue(uint32_t nowMs, uint64_t nowEpochMs);
+  bool   httpRequestJson(const char* method,
+                         const String& url,
+                         const String& payload,
+                         String& outResponse,
+                         bool actuatorBusy,
+                         int* outHttpCode = nullptr);
 
-  ProvisioningPairingManager* provisioning_             = nullptr;
-  bool                        wifiAttemptActive_        = false;
-  uint8_t                     wifiConnectAttemptNum_    = 0;
-  uint32_t                    wifiConnectedAtMs_        = 0;
-  uint32_t                    wifiDhcpWaitStartMs_      = 0;
-  uint32_t                    lastWifiAttemptAtMs_      = 0;
-  uint32_t                    wifiBackoffMs_            = 12000UL;
-  bool                        ntpConfigured_            = false;
-  bool                        firstTelemetryPublished_  = false;
+  void   syncClockFromServerTimestamp(uint64_t serverEpochMs);
+  bool   formatPhDateAndHour(uint64_t epochMs,
+                             char* outDateKey,
+                             size_t dateLen,
+                             uint8_t& outHour) const;
+  bool   formatPhDateHourAndMinute(uint64_t epochMs,
+                                   char* outDateKey,
+                                   size_t dateLen,
+                                   uint8_t& outHour,
+                                   uint16_t& outMinuteOfDay) const;
+  bool   formatPhCutoffDate(uint64_t epochMs,
+                            uint8_t keepDays,
+                            char* outCutoffKey,
+                            size_t cutoffLen) const;
+  void   recordLiveSampleForHistoryCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   addSampleToAccumulator(HourlySensorAccumulator& acc,
+                                uint64_t nowEpochMs,
+                                const EnvironmentReading& env,
+                                const SoilZoneStatus soil[3],
+                                const ReservoirReading& reservoir,
+                                const RainGateStatus& rain,
+                                const WeatherSnapshot& weather);
+  void   addSampleToMinuteAccumulator(MinuteSensorAccumulator& acc,
+                                      uint64_t nowEpochMs,
+                                      const EnvironmentReading& env,
+                                      const SoilZoneStatus soil[3],
+                                      const ReservoirReading& reservoir,
+                                      const RainGateStatus& rain,
+                                      const WeatherSnapshot& weather);
+  void   populateMinuteJson(JsonObject minObj, const MinuteSensorAccumulator& acc) const;
+  void   inspectExistingCloudHourOnReconnect(const char* dateKey,
+                                             uint8_t hour,
+                                             uint64_t nowEpochMs,
+                                             const char* deviceId);
+  bool   flushHourlyAccumulatorToRtdb(const char* deviceId,
+                                      const char* dateKey,
+                                      uint8_t hour,
+                                      uint8_t segIdx,
+                                      uint8_t gapCount,
+                                      const HourlySensorAccumulator& segAcc,
+                                      const HourlySensorAccumulator& hourAcc,
+                                      const char* optMinDateKey = nullptr,
+                                      const MinuteSensorAccumulator* optMinAcc = nullptr);
+  bool   flushSingleMinuteToRtdb(const char* deviceId,
+                                 const char* dateKey,
+                                 const MinuteSensorAccumulator& minAcc);
+  void   flushStagedIrrigationHistoryCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   pruneExpiredHistoryDaysIfDue(uint32_t nowMs,
+                                      uint64_t nowEpochMs,
+                                      const Core1ToCore0Snapshot& snap);
+  void   serviceHistorySyncAndRetentionCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
 
-  bool                        idTokenValid_             = false;
-  bool                        sparkDirectMode_          = false;
-  bool                        anonAuthUnsupported_      = false;
-  bool                        cloudMetaVerifiedThisBoot_ = false;
-  bool                        urgentMetaCheck_          = false;
-  bool                        actuatorBusy_             = false;
+  ProvisioningPairingManager* provisioning_                 = nullptr;
+  SemaphoreHandle_t           mailboxMutex_                 = nullptr;
+  TaskHandle_t                workerTaskHandle_             = nullptr;
+
+  // Shared mailbox state (guarded by mailboxMutex_)
+  Core1ToCore0Snapshot        latestSnap_;
+  bool                        forceTelemetryFlag_           = false;
+  CommandRequest              inboundCmds_[Config::INBOUND_CMD_QUEUE_CAPACITY];
+  size_t                      inboundHead_                  = 0;
+  size_t                      inboundTail_                  = 0;
+  size_t                      inboundCount_                 = 0;
+
+  CloudMetaUpdate             pendingMetaUpdate_;
+  CloudConfigUpdate           pendingConfigUpdate_;
+  CloudWeatherUpdate          pendingWeatherUpdate_;
+  bool                        wifiConnectedBeepPending_     = false;
+  bool                        wifiVerifiedMarkerSentEvent_  = false;
+  bool                        resetAckCompletedEvent_       = false;
+
+  CommandExecutionReport      stagedReport_;
+  StagedStatus                stagedReportStatus_           = StagedStatus::EMPTY;
+  DeviceEventRecord           stagedEvent_;
+  StagedStatus                stagedEventStatus_            = StagedStatus::EMPTY;
+  IrrigationHistoryRecord     stagedHistory_;
+  StagedStatus                stagedHistoryStatus_          = StagedStatus::EMPTY;
+
+  uint32_t                    syncSuccessDelta_             = 0;
+  uint32_t                    syncFailDelta_                = 0;
+  uint32_t                    wifiReconnectCountShared_     = 0;
+  int8_t                      wifiRssiShared_               = -127;
+
+  // Atomic status flags readable by Core 1
+  volatile bool               wifiConnectedFlag_            = false;
+  volatile bool               authReadyFlag_                = false;
+  volatile bool               cloudMetaVerifiedThisBoot_    = false;
+  volatile uint32_t           lastSuccessfulSyncMs_         = 0;
+
+  // Core 0 worker-private state
+  bool                        wifiAttemptActive_            = false;
+  bool                        wifiAsyncScanActive_          = false;
+  uint32_t                    wifiAsyncScanStartedMs_       = 0;
+  uint8_t                     wifiConnectAttemptNum_        = 0;
+  uint32_t                    wifiConnectedAtMs_            = 0;
+  uint32_t                    wifiDhcpWaitStartMs_          = 0;
+  uint32_t                    lastWifiAttemptAtMs_          = 0;
+  uint32_t                    wifiBackoffMs_                = Config::WIFI_RECONNECT_MIN_MS;
+  bool                        ntpConfigured_                = false;
+  bool                        firstTelemetryPublished_      = false;
+
+  bool                        idTokenValid_                 = false;
+  bool                        sparkDirectMode_              = false;
+  bool                        anonAuthUnsupported_          = false;
+  bool                        urgentMetaCheck_              = false;
+  uint8_t                     consecutiveNullMetaCount_     = 0;
   String                      idToken_;
-  uint32_t                    idTokenObtainedAtMs_   = 0;
-  uint32_t                    lastAuthAttemptAtMs_   = 0;
-  uint32_t                    lastSuccessfulSyncMs_     = 0;
-  uint32_t                    lastDirectWeatherAtMs_    = 0;
-  uint32_t                    lastDirectWeatherRetryMs_ = 0;
-  uint64_t                    lastCloudWeatherFetched_  = 0;
-  bool                        ownerLocationLoaded_      = false;
-  bool                        weatherRefreshRequested_  = false;
-  float                       deviceLat_                = Secrets::DEFAULT_WEATHER_LATITUDE;
-  float                       deviceLon_                = Secrets::DEFAULT_WEATHER_LONGITUDE;
-  char                        deviceLocationName_[48]   = "";
+  uint32_t                    idTokenObtainedAtMs_          = 0;
+  uint32_t                    lastAuthAttemptAtMs_          = 0;
+  uint32_t                    lastDirectWeatherAtMs_        = 0;
+  uint32_t                    lastDirectWeatherRetryMs_     = 0;
+  uint64_t                    lastCloudWeatherFetched_      = 0;
+  bool                        ownerLocationLoaded_          = false;
+  bool                        weatherRefreshRequested_      = false;
+  float                       deviceLat_                    = Secrets::DEFAULT_WEATHER_LATITUDE;
+  float                       deviceLon_                    = Secrets::DEFAULT_WEATHER_LONGITUDE;
+  char                        deviceLocationName_[48]       = "";
 
-  // 7-Day Minute & Hourly History & Retention State (compact static structs, zero heap alloc)
+  uint32_t                    lastMetaPollAtMs_             = 0;
+  uint32_t                    lastTelemetryAtMs_            = 0;
+  uint32_t                    lastCommandPollAtMs_          = 0;
+  uint32_t                    lastConfigPollAtMs_           = 0;
+  uint32_t                    lastWeatherPollAtMs_          = 0;
+  uint32_t                    lastHistoryServiceAtMs_       = 0;
+
   HourlySensorAccumulator     hourAcc_;
   HourlySensorAccumulator     segAcc_;
   MinuteSensorAccumulator     minuteAcc_;
@@ -250,7 +316,6 @@ class FirebaseClientManager {
   char                        lastPrunedDateKey_[12]        = {0};
   uint32_t                    lastPruneAttemptAtMs_         = 0;
 
-  // Persistent HTTPS Keep-Alive client dedicated to Firebase RTDB (eliminates 1.5-3s TLS handshakes)
   WiFiClientSecure            rtdbClient_;
   HTTPClient                  rtdbHttp_;
   bool                        rtdbHttpActive_               = false;

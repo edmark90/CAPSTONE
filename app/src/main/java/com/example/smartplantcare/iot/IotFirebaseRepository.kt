@@ -1160,11 +1160,12 @@ class IotFirebaseRepository {
             "autoIrrigationEnabled" to config.autoIrrigationEnabled,
             "rainThresholdPct" to config.rainThresholdPct.coerceIn(10, 100),
             "wetConfirmMs" to config.wetConfirmMs.coerceIn(5000L, 120000L),
-            "dryRecoverMs" to config.dryRecoverMs.coerceIn(15000L, 600000L),
+            "dryRecoverMs" to config.dryRecoverMs.coerceIn(30000L, 3600000L),
             "reservoirFullGapIn" to fullGap,
             "reservoirEmptyGapIn" to emptyGap,
             "reservoirLowPct" to config.reservoirLowPct.coerceIn(12f, 50f),
             "reservoirCriticalPct" to config.reservoirCriticalPct.coerceIn(5f, 20f),
+            "reservoirRecoverPct" to config.reservoirRecoverPct.coerceIn(15f, 80f),
             "tempHighC" to config.tempHighC.coerceIn(20f, 50f),
             "humLowRh" to config.humLowRh.coerceIn(15f, 70f),
             "lightHighPct" to config.lightHighPct.coerceIn(50f, 100f),
@@ -2061,16 +2062,26 @@ class IotFirebaseRepository {
                 put("mode", snapshot.status.mode)
                 put("autoIrrigationEnabled", snapshot.status.autoIrrigationEnabled)
                 put("rainSuspensionActive", snapshot.status.rainSuspensionActive)
+                put("rainIntegrationState", snapshot.status.rainIntegrationState)
+                put("rainRecoveryRemainingSec", snapshot.status.rainRecoveryRemainingSec)
                 put("weatherAdvisoryActive", snapshot.status.weatherAdvisoryActive)
                 put("weatherUnavailableFault", snapshot.status.weatherUnavailableFault)
+                put("reservoirSysState", snapshot.status.reservoirSysState)
+                put("waitingForRefill", snapshot.status.waitingForRefill)
+                put("emptyEpisodeId", snapshot.status.emptyEpisodeId)
                 put("emergencyStop", snapshot.status.emergencyStop)
                 put("faultLockout", snapshot.status.faultLockout)
                 put("activeValve", snapshot.status.activeValve)
                 put("pumpState", snapshot.status.pumpState)
                 put("irrigationState", snapshot.status.irrigationState)
                 put("activePumpElapsedSec", snapshot.status.activePumpElapsedSec)
+                put("activePumpRemainingSec", snapshot.status.activePumpRemainingSec)
                 put("activeTargetDurationSec", snapshot.status.activeTargetDurationSec)
+                put("activeRunIsManual", snapshot.status.activeRunIsManual)
+                put("activeCommandId", snapshot.status.activeCommandId)
                 put("lastAbortReason", snapshot.status.lastAbortReason)
+                put("lastResetReason", snapshot.status.lastResetReason)
+                put("bootInterruptedWatering", snapshot.status.bootInterruptedWatering)
                 put("physicalLoadsEnabled", snapshot.status.physicalLoadsEnabled)
                 put("ownershipEpoch", snapshot.status.ownershipEpoch)
             })
@@ -2093,6 +2104,7 @@ class IotFirebaseRepository {
                 snapshot.telemetry.reservoirPct?.let { put("reservoirPct", it.toDouble()) }
                 put("reservoirValid", snapshot.telemetry.reservoirValid)
                 put("reservoirState", snapshot.telemetry.reservoirState)
+                put("reservoirSysState", snapshot.telemetry.reservoirSysState)
                 put("soil", JSONObject().apply {
                     for (z in snapshot.telemetry.zones) {
                         put(z.slug, JSONObject().apply {
@@ -2126,6 +2138,7 @@ class IotFirebaseRepository {
                 put("reservoirEmptyGapIn", snapshot.config.reservoirEmptyGapIn.toDouble())
                 put("reservoirLowPct", snapshot.config.reservoirLowPct.toDouble())
                 put("reservoirCriticalPct", snapshot.config.reservoirCriticalPct.toDouble())
+                put("reservoirRecoverPct", snapshot.config.reservoirRecoverPct.toDouble())
                 put("tempHighC", snapshot.config.tempHighC.toDouble())
                 put("humLowRh", snapshot.config.humLowRh.toDouble())
                 put("lightHighPct", snapshot.config.lightHighPct.toDouble())
@@ -2165,11 +2178,12 @@ class IotFirebaseRepository {
         "autoIrrigationEnabled" to true,
         "rainThresholdPct" to 60,
         "wetConfirmMs" to 30000L,
-        "dryRecoverMs" to 120000L,
+        "dryRecoverMs" to 300000L,
         "reservoirFullGapIn" to 1.0f,
         "reservoirEmptyGapIn" to 7.0f,
         "reservoirLowPct" to 20f,
         "reservoirCriticalPct" to 10f,
+        "reservoirRecoverPct" to 30f,
         "tempHighC" to 35f,
         "humLowRh" to 40f,
         "lightHighPct" to 85f,
@@ -2213,17 +2227,27 @@ class IotFirebaseRepository {
             mode = s.child("mode").asStr("OUTDOOR"),
             autoIrrigationEnabled = s.child("autoIrrigationEnabled").asBool(true),
             rainSuspensionActive = s.child("rainSuspensionActive").asBool(false),
+            rainIntegrationState = s.child("rainIntegrationState").asStr(""),
+            rainRecoveryRemainingSec = s.child("rainRecoveryRemainingSec").asInt(0),
             weatherAdvisoryActive = s.child("weatherAdvisoryActive").asBool(false),
             weatherUnavailableFault = s.child("weatherUnavailableFault").asBool(false),
+            reservoirSysState = s.child("reservoirSysState").asStr(""),
+            waitingForRefill = s.child("waitingForRefill").asBool(false),
+            emptyEpisodeId = s.child("emptyEpisodeId").asLong(0L),
             emergencyStop = s.child("emergencyStop").asBool(false),
             faultLockout = s.child("faultLockout").asBool(false),
             activeValve = s.child("activeValve").asStr("none"),
             pumpState = s.child("pumpState").asStr("OFF"),
             irrigationState = s.child("irrigationState").asStr("IDLE"),
             activePumpElapsedSec = s.child("activePumpElapsedSec").asInt(0),
+            activePumpRemainingSec = s.child("activePumpRemainingSec").asInt(0),
             activeTargetDurationSec = s.child("activeTargetDurationSec").asInt(4),
+            activeRunIsManual = s.child("activeRunIsManual").asBool(false),
+            activeCommandId = s.child("activeCommandId").asStr(""),
             lastAbortReason = s.child("lastAbortReason").asStr("NONE"),
-            physicalLoadsEnabled = s.child("physicalLoadsEnabled").asBool(false),
+            lastResetReason = s.child("lastResetReason").asStr(""),
+            bootInterruptedWatering = s.child("bootInterruptedWatering").asBool(false),
+            physicalLoadsEnabled = s.child("physicalLoadsEnabled").asBool(true),
             lcdAddress = s.child("lcdAddress").asInt(0),
             freeHeap = s.child("freeHeap").asLong(0L),
             ownershipEpoch = s.child("ownershipEpoch").asLong(meta.ownershipEpoch)
@@ -2250,6 +2274,7 @@ class IotFirebaseRepository {
             reservoirPct = t.child("reservoirPct").asFloatOrNull(),
             reservoirValid = t.child("reservoirValid").asBool(false),
             reservoirState = t.child("reservoirState").asStr("UNKNOWN"),
+            reservoirSysState = t.child("reservoirSysState").asStr(""),
             tomato = parseSoilZone(soilNode.child("tomato"), "tomato", "Tomato", "Zone 1", "Tomato Zone"),
             chili = parseSoilZone(soilNode.child("chili"), "chili", "Chili", "Zone 2", "Chili Zone"),
             eggplant = parseSoilZone(soilNode.child("eggplant"), "eggplant", "Eggplant", "Zone 3", "Eggplant Zone")
@@ -2276,11 +2301,12 @@ class IotFirebaseRepository {
             autoIrrigationEnabled = c.child("autoIrrigationEnabled").asBool(true),
             rainThresholdPct = c.child("rainThresholdPct").asInt(60),
             wetConfirmMs = c.child("wetConfirmMs").asLong(30000L),
-            dryRecoverMs = c.child("dryRecoverMs").asLong(120000L),
+            dryRecoverMs = c.child("dryRecoverMs").asLong(300000L),
             reservoirFullGapIn = c.child("reservoirFullGapIn").asFloatOrNull() ?: 1.0f,
             reservoirEmptyGapIn = c.child("reservoirEmptyGapIn").asFloatOrNull() ?: 7.0f,
             reservoirLowPct = c.child("reservoirLowPct").asFloatOrNull() ?: 20f,
             reservoirCriticalPct = c.child("reservoirCriticalPct").asFloatOrNull() ?: 10f,
+            reservoirRecoverPct = c.child("reservoirRecoverPct").asFloatOrNull() ?: 30f,
             tempHighC = c.child("tempHighC").asFloatOrNull() ?: 35f,
             humLowRh = c.child("humLowRh").asFloatOrNull() ?: 40f,
             lightHighPct = c.child("lightHighPct").asFloatOrNull() ?: 85f,
@@ -2498,17 +2524,27 @@ class IotFirebaseRepository {
             mode = s.str("mode", "OUTDOOR"),
             autoIrrigationEnabled = s.bool("autoIrrigationEnabled", true),
             rainSuspensionActive = s.bool("rainSuspensionActive", false),
+            rainIntegrationState = s.str("rainIntegrationState", ""),
+            rainRecoveryRemainingSec = s.intVal("rainRecoveryRemainingSec", 0),
             weatherAdvisoryActive = s.bool("weatherAdvisoryActive", false),
             weatherUnavailableFault = s.bool("weatherUnavailableFault", false),
+            reservoirSysState = s.str("reservoirSysState", ""),
+            waitingForRefill = s.bool("waitingForRefill", false),
+            emptyEpisodeId = s.lng("emptyEpisodeId", 0L),
             emergencyStop = s.bool("emergencyStop", false),
             faultLockout = s.bool("faultLockout", false),
             activeValve = s.str("activeValve", "none"),
             pumpState = s.str("pumpState", "OFF"),
             irrigationState = s.str("irrigationState", "IDLE"),
             activePumpElapsedSec = s.intVal("activePumpElapsedSec", 0),
+            activePumpRemainingSec = s.intVal("activePumpRemainingSec", 0),
             activeTargetDurationSec = s.intVal("activeTargetDurationSec", 4),
+            activeRunIsManual = s.bool("activeRunIsManual", false),
+            activeCommandId = s.str("activeCommandId", ""),
             lastAbortReason = s.str("lastAbortReason", "NONE"),
-            physicalLoadsEnabled = s.bool("physicalLoadsEnabled", false),
+            lastResetReason = s.str("lastResetReason", ""),
+            bootInterruptedWatering = s.bool("bootInterruptedWatering", false),
+            physicalLoadsEnabled = s.bool("physicalLoadsEnabled", true),
             lcdAddress = s.intVal("lcdAddress", 0),
             freeHeap = s.lng("freeHeap", 0L),
             ownershipEpoch = s.lng("ownershipEpoch", meta.ownershipEpoch)
@@ -2535,6 +2571,7 @@ class IotFirebaseRepository {
             reservoirPct = t.fltOrNull("reservoirPct"),
             reservoirValid = t.bool("reservoirValid", false),
             reservoirState = t.str("reservoirState", "UNKNOWN"),
+            reservoirSysState = t.str("reservoirSysState", ""),
             tomato = parseSoilZoneFromJson(soilNode?.optJSONObject("tomato"), "tomato", "Tomato", "Zone 1", "Tomato Zone"),
             chili = parseSoilZoneFromJson(soilNode?.optJSONObject("chili"), "chili", "Chili", "Zone 2", "Chili Zone"),
             eggplant = parseSoilZoneFromJson(soilNode?.optJSONObject("eggplant"), "eggplant", "Eggplant", "Zone 3", "Eggplant Zone")
@@ -2561,11 +2598,12 @@ class IotFirebaseRepository {
             autoIrrigationEnabled = c.bool("autoIrrigationEnabled", true),
             rainThresholdPct = c.intVal("rainThresholdPct", 60),
             wetConfirmMs = c.lng("wetConfirmMs", 30000L),
-            dryRecoverMs = c.lng("dryRecoverMs", 120000L),
+            dryRecoverMs = c.lng("dryRecoverMs", 300000L),
             reservoirFullGapIn = c.fltOrNull("reservoirFullGapIn") ?: 1.0f,
             reservoirEmptyGapIn = c.fltOrNull("reservoirEmptyGapIn") ?: 7.0f,
             reservoirLowPct = c.fltOrNull("reservoirLowPct") ?: 20f,
             reservoirCriticalPct = c.fltOrNull("reservoirCriticalPct") ?: 10f,
+            reservoirRecoverPct = c.fltOrNull("reservoirRecoverPct") ?: 30f,
             tempHighC = c.fltOrNull("tempHighC") ?: 35f,
             humLowRh = c.fltOrNull("humLowRh") ?: 40f,
             lightHighPct = c.fltOrNull("lightHighPct") ?: 85f,

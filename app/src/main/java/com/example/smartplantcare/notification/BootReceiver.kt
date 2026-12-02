@@ -17,6 +17,8 @@ class BootReceiver : BroadcastReceiver() {
 
                     // Ensure any legacy 7-day treatment or daily reminder alarms from previous versions are cleaned up
                     LegacyTreatmentCleanup.runOnceIfNeeded(appContext)
+                    // Reschedule any active water reservoir empty reminders across phone reboot
+                    ReservoirReminderCoordinator.rescheduleActiveRemindersOnBoot(appContext)
                 } catch (e: Exception) {
                     android.util.Log.e("BootReceiver", "Error running legacy notification cleanup on boot", e)
                 } finally {

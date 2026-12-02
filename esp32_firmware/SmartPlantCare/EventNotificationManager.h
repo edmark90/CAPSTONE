@@ -4,9 +4,10 @@
  * @brief Bounded ring buffer and deduplication manager for ESP32 state-transition events.
  *
  * Ensures that:
- * - Push/event records are created ONLY on verified state transitions, NEVER on routine 15s samples.
- * - Each event carries a deterministic eventId (<deviceId>:<bootId>:<seq>) and dedupeKey.
- * - Critical events are preserved in a bounded RAM queue when Wi-Fi is temporarily offline.
+ * - Push/event records are created ONLY on verified state transitions, NEVER on routine samples.
+ * - Each event carries a deterministic eventId (<deviceId>_<bootId>_<seq>) and dedupeKey.
+ * - Outdated unsent events (e.g., offline empty-tank reminders once refilled) can be purged cleanly
+ *   so reconnection delivers ONLY notifications relevant to the current verified device state.
  */
 
 #include <Arduino.h>
@@ -23,7 +24,10 @@ class EventNotificationManager {
                     const char* title,
                     const char* message,
                     const char* crop = nullptr,
-                    float primaryValue = NAN);
+                    float primaryValue = NAN,
+                    const char* customDedupeKey = nullptr);
+
+  void removePendingByTypes(const char* const* types, size_t typeCount);
 
   bool peekNextPending(DeviceEventRecord& outRecord) const;
   void popOldestPending();

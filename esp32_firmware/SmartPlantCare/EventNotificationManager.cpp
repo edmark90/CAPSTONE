@@ -35,17 +35,23 @@ bool EventNotificationManager::enqueueEvent(const char* type,
                                             const char* title,
                                             const char* message,
                                             const char* crop,
-                                            float primaryValue) {
+                                            float primaryValue,
+                                            const char* customDedupeKey) {
   if (!type || type[0] == '\0') return false;
 
   // Coalesce if an identical unsent event type + crop is already sitting in the queue
+  // (prevents any offline reminder backlog while offline!)
   for (size_t i = 0; i < count_; ++i) {
     const size_t idx = (head_ + i) % Config::EVENT_QUEUE_CAPACITY;
-    if ( queue_[idx].occupied &&
-         strcmp(queue_[idx].type, type) == 0 &&
-         strcmp(queue_[idx].crop, crop ? crop : "") == 0 ) {
-      // Update message and value in place rather than duplicating
+    if (queue_[idx].occupied &&
+        strcmp(queue_[idx].type, type) == 0 &&
+        strcmp(queue_[idx].crop, crop ? crop : "") == 0) {
+      queue_[idx].severity     = severity;
+      snprintf(queue_[idx].title, sizeof(queue_[idx].title), "%s", title ? title : type);
       snprintf(queue_[idx].message, sizeof(queue_[idx].message), "%s", message ? message : "");
+      if (customDedupeKey && customDedupeKey[0] != '\0') {
+        snprintf(queue_[idx].dedupeKey, sizeof(queue_[idx].dedupeKey), "%s", customDedupeKey);
+      }
       queue_[idx].primaryValue = primaryValue;
       queue_[idx].createdAtMs  = millis();
       return true;
@@ -54,7 +60,7 @@ bool EventNotificationManager::enqueueEvent(const char* type,
 
   // If queue is full, drop oldest non-critical event to reserve space for critical alerts
   if (count_ >= Config::EVENT_QUEUE_CAPACITY) {
-    if (severity == EventSeverity::CRITICAL) {
+    if (severity == EventSeverity::CRITICAL || severity == EventSeverity::WARNING) {
       popOldestPending();
       ++droppedCount_;
     } else {
@@ -77,15 +83,50 @@ bool EventNotificationManager::enqueueEvent(const char* type,
   snprintf(rec.title, sizeof(rec.title), "%s", title ? title : type);
   snprintf(rec.message, sizeof(rec.message), "%s", message ? message : "");
   snprintf(rec.crop, sizeof(rec.crop), "%s", crop ? crop : "");
-  snprintf(rec.dedupeKey, sizeof(rec.dedupeKey), "%s:%lu:%s:%lu",
-           deviceId_,
-           static_cast<unsigned long>(ownershipEpoch_),
-           type,
-           static_cast<unsigned long>(sequence_));
+  if (customDedupeKey && customDedupeKey[0] != '\0') {
+    snprintf(rec.dedupeKey, sizeof(rec.dedupeKey), "%s", customDedupeKey);
+  } else {
+    snprintf(rec.dedupeKey, sizeof(rec.dedupeKey), "%s:%lu:%s:%lu",
+             deviceId_,
+             static_cast<unsigned long>(ownershipEpoch_),
+             type,
+             static_cast<unsigned long>(sequence_));
+  }
 
   tail_ = (tail_ + 1) % Config::EVENT_QUEUE_CAPACITY;
   ++count_;
   return true;
+}
+
+void EventNotificationManager::removePendingByTypes(const char* const* types, size_t typeCount) {
+  if (!types || typeCount == 0 || count_ == 0) return;
+
+  DeviceEventRecord kept[Config::EVENT_QUEUE_CAPACITY];
+  size_t keptCount = 0;
+
+  for (size_t i = 0; i < count_; ++i) {
+    const size_t idx = (head_ + i) % Config::EVENT_QUEUE_CAPACITY;
+    if (!queue_[idx].occupied) continue;
+
+    bool shouldDrop = false;
+    for (size_t t = 0; t < typeCount; ++t) {
+      if (types[t] && strcmp(queue_[idx].type, types[t]) == 0) {
+        shouldDrop = true;
+        break;
+      }
+    }
+    if (!shouldDrop) {
+      kept[keptCount++] = queue_[idx];
+    }
+  }
+
+  clearAllForReset();
+  for (size_t i = 0; i < keptCount; ++i) {
+    queue_[i] = kept[i];
+  }
+  head_  = 0;
+  tail_  = keptCount % Config::EVENT_QUEUE_CAPACITY;
+  count_ = keptCount;
 }
 
 bool EventNotificationManager::peekNextPending(DeviceEventRecord& outRecord) const {

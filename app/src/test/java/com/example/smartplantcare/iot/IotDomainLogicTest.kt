@@ -83,21 +83,29 @@ class IotDomainLogicTest {
         // Blocked for Viewer
         assertNotNull(IotDomainLogic.manualWaterLockReason(DeviceRole.VIEWER, safeSnapshot, "tomato"))
 
-        // Manual button bypasses automatic reservoir/rain/zone logic (direct control from app)
+        // Confirmed CRITICAL / EMPTY reservoir MUST block manual irrigation across all zones
         val critRes = safeSnapshot.copy(
             telemetry = safeSnapshot.telemetry.copy(reservoirState = "CRITICAL", reservoirPct = 8f)
         )
-        assertNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, critRes, "tomato"))
+        val critReason = IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, critRes, "tomato")
+        assertNotNull(critReason)
+        assertTrue(critReason!!.contains("Reservoir empty", ignoreCase = true))
 
+        // Sensor fault / uninitialized reservoir MUST report sensor unavailable (distinct from empty)
         val unknownRes = safeSnapshot.copy(
             telemetry = safeSnapshot.telemetry.copy(reservoirValid = false, reservoirState = "SENSOR_ERROR")
         )
-        assertNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, unknownRes, "tomato"))
+        val faultReason = IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, unknownRes, "tomato")
+        assertNotNull(faultReason)
+        assertTrue(faultReason!!.contains("sensor unavailable", ignoreCase = true))
 
+        // Outdoor confirmed rain suspension MUST block manual irrigation
         val rainPaused = safeSnapshot.copy(
             status = safeSnapshot.status.copy(mode = "OUTDOOR", rainSuspensionActive = true)
         )
-        assertNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, rainPaused, "eggplant"))
+        val rainReason = IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, rainPaused, "eggplant")
+        assertNotNull(rainReason)
+        assertTrue(rainReason!!.contains("Rain confirmed", ignoreCase = true))
 
         // Still blocked during Emergency Stop or Fault Lockout
         val estopSnapshot = safeSnapshot.copy(
@@ -121,8 +129,14 @@ class IotDomainLogicTest {
                 mode = "OUTDOOR",
                 emergencyStop = false,
                 faultLockout = false,
+                physicalLoadsEnabled = true,
                 activeValve = "tomato",
                 irrigationState = "SOAK_WAIT"
+            ),
+            telemetry = DeviceTelemetry(
+                reservoirValid = true,
+                reservoirPct = 65f,
+                reservoirState = "NORMAL"
             )
         )
 

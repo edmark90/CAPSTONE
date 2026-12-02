@@ -145,6 +145,10 @@ void ProvisioningPairingManager::begin(RuntimeConfig& ioConfig) {
     gWifiEventRegistered = true;
   }
 
+  if (!nvsMutex_) {
+    nvsMutex_ = xSemaphoreCreateMutex();
+  }
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
 
   String devId  = prefs_.getString("deviceId", Secrets::DEFAULT_DEVICE_ID);
@@ -200,6 +204,7 @@ void ProvisioningPairingManager::begin(RuntimeConfig& ioConfig) {
   }
 
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 
   Serial.printf("[PROV] Loaded deviceId=%s name='%s' state=%s epoch=%lu wifiConfigured=%s\n",
                 deviceId_,
@@ -296,7 +301,7 @@ void ProvisioningPairingManager::startOwnerSetupHotspot(int32_t channel) {
     Serial.printf("[PROV] OWNER WI-FI SETUP HOTSPOT ACTIVE (WIFI_AP_STA, ch=%ld)!\n",
                   static_cast<long>(channel));
     Serial.printf("       Hotspot SSID : %s\n", setupApSsid_);
-    Serial.printf("       Hotspot PIN  : %s\n", Secrets::DEFAULT_PROV_POP);
+    Serial.println(F("       Hotspot PIN  : <redacted - see physical box label>"));
     Serial.printf("       Setup URL    : http://%s\n", WiFi.softAPIP().toString().c_str());
     Serial.println(F("======================================================================"));
   }
@@ -1181,12 +1186,16 @@ void ProvisioningPairingManager::saveWifiCredentials(const char* ssid, const cha
   snprintf(wifiSsid_, sizeof(wifiSsid_), "%s", ssid ? ssid : "");
   snprintf(wifiPassword_, sizeof(wifiPassword_), "%s", password ? password : "");
 
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   prefs_.putString("wifiSsid", wifiSsid_);
   prefs_.putString("wifiPass", wifiPassword_);
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 
-  Serial.printf("[PROV] Verified Owner Wi-Fi SSID '%s' saved to NVS.\n", wifiSsid_);
+  Serial.printf("[PROV] Verified Owner Wi-Fi SSID '%s' saved to NVS (passLen=%u).\n",
+                wifiSsid_,
+                static_cast<unsigned int>(strlen(wifiPassword_)));
 }
 
 void ProvisioningPairingManager::saveDisplayName(const char* name) {
@@ -1196,9 +1205,11 @@ void ProvisioningPairingManager::saveDisplayName(const char* name) {
     snprintf(displayName_, sizeof(displayName_), "%s", name);
   }
 
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   prefs_.putString("dispName", displayName_);
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 
   Serial.printf("[PROV] Plant Box Display Name updated to '%s'.\n", displayName_);
 }
@@ -1216,16 +1227,19 @@ void ProvisioningPairingManager::saveFactoryIdentity(const char* deviceId,
     snprintf(deviceAuthSecret_, sizeof(deviceAuthSecret_), "%s", deviceAuthSecret);
   }
 
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   prefs_.putString("deviceId", deviceId_);
   prefs_.putString("claimCode", claimCode_);
   prefs_.putString("devSecret", deviceAuthSecret_);
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 
   Serial.printf("[PROV] Updated factory identity in NVS: deviceId=%s\n", deviceId_);
 }
 
 void ProvisioningPairingManager::saveHardwareCalibration(const RuntimeConfig& cfg) {
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   prefs_.putInt("tDry", cfg.zones[0].dryRaw);
   prefs_.putInt("tWet", cfg.zones[0].wetRaw);
@@ -1235,9 +1249,12 @@ void ProvisioningPairingManager::saveHardwareCalibration(const RuntimeConfig& cf
   prefs_.putInt("eWet", cfg.zones[2].wetRaw);
   prefs_.putFloat("resFull", cfg.reservoirFullGapIn);
   prefs_.putFloat("resEmp", cfg.reservoirEmptyGapIn);
+  prefs_.putFloat("resRec", cfg.reservoirRecoverPct);
+  prefs_.putBool("rnWetLow", cfg.rainWetIsLow);
   prefs_.putInt("ldrDark", cfg.ldrDarkRaw);
   prefs_.putInt("ldrBrt", cfg.ldrBrightRaw);
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 }
 
 void ProvisioningPairingManager::loadHardwareCalibration(RuntimeConfig& ioConfig) {
@@ -1249,6 +1266,8 @@ void ProvisioningPairingManager::loadHardwareCalibration(RuntimeConfig& ioConfig
   ioConfig.zones[2].wetRaw = prefs_.getInt("eWet", Config::DEFAULT_SOIL_WET_RAW);
   ioConfig.reservoirFullGapIn  = prefs_.getFloat("resFull", Config::DEFAULT_RESERVOIR_FULL_GAP_IN);
   ioConfig.reservoirEmptyGapIn = prefs_.getFloat("resEmp", Config::DEFAULT_RESERVOIR_EMPTY_GAP_IN);
+  ioConfig.reservoirRecoverPct = prefs_.getFloat("resRec", Config::DEFAULT_RESERVOIR_RECOVER_PCT);
+  ioConfig.rainWetIsLow        = prefs_.getBool("rnWetLow", Config::RAIN_WET_IS_LOW);
   ioConfig.ldrDarkRaw          = prefs_.getInt("ldrDark", Config::DEFAULT_LDR_DARK_RAW);
   ioConfig.ldrBrightRaw        = prefs_.getInt("ldrBrt", Config::DEFAULT_LDR_BRIGHT_RAW);
 }
@@ -1256,31 +1275,39 @@ void ProvisioningPairingManager::loadHardwareCalibration(RuntimeConfig& ioConfig
 void ProvisioningPairingManager::loadSparkRefreshToken(char* outToken, size_t maxLen) {
   if (!outToken || maxLen == 0) return;
   outToken[0] = '\0';
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, true);
   String tok = prefs_.getString("fbRefTok", "");
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
   if (tok.length() > 0 && tok.length() < maxLen) {
     snprintf(outToken, maxLen, "%s", tok.c_str());
   }
 }
 
 void ProvisioningPairingManager::saveSparkRefreshToken(const char* token) {
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   prefs_.putString("fbRefTok", token ? token : "");
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 }
 
 uint8_t ProvisioningPairingManager::loadSparkAuthMode() {
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, true);
   uint8_t mode = prefs_.getUChar("fbAuthMd", 0);
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
   return mode;
 }
 
 void ProvisioningPairingManager::saveSparkAuthMode(uint8_t mode) {
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   prefs_.putUChar("fbAuthMd", mode);
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 }
 
 void ProvisioningPairingManager::handleCloudMetaSnapshot(
@@ -1322,6 +1349,7 @@ void ProvisioningPairingManager::handleCloudMetaSnapshot(
 
     // Persist Wi-Fi credentials, custom displayName, and OWNED state to NVS ONLY NOW
     // that Firebase /meta has confirmed a real owner!
+    if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
     prefs_.begin(NVS_NAMESPACE, false);
     if (strlen(wifiSsid_) > 0) {
       prefs_.putString("wifiSsid", wifiSsid_);
@@ -1332,6 +1360,7 @@ void ProvisioningPairingManager::handleCloudMetaSnapshot(
     prefs_.putULong("ownEpoch", ownershipEpoch_);
     prefs_.putBool("rstPending", false);
     prefs_.end();
+    if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 
     events.setIdentity(deviceId_, bootId_, ownershipEpoch_);
 
@@ -1397,11 +1426,13 @@ void ProvisioningPairingManager::initiateResetPendingLifecycle(
   resetAckPendingToCloud_  = true;
   pendingResetTargetEpoch_ = targetEpoch;
 
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   prefs_.putUChar("ownState", static_cast<uint8_t>(OwnershipState::RESET_PENDING));
   prefs_.putBool("rstPending", true);
   prefs_.putULong("rstEpoch", targetEpoch);
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 }
 
 void ProvisioningPairingManager::finalizeLocalUnclaimAndEnterSetup(
@@ -1415,6 +1446,7 @@ void ProvisioningPairingManager::finalizeLocalUnclaimAndEnterSetup(
   ioConfig = RuntimeConfig();
   ioConfig.physicalLoadsEnabled = loadsEnabled;
 
+  if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);
   prefs_.begin(NVS_NAMESPACE, false);
   loadHardwareCalibration(ioConfig);
 
@@ -1440,6 +1472,7 @@ void ProvisioningPairingManager::finalizeLocalUnclaimAndEnterSetup(
     wifiPassword_[0] = '\0';
   }
   prefs_.end();
+  if (nvsMutex_) xSemaphoreGive(nvsMutex_);
 
   // Clear RESET_PENDING emergency latch so LCD shows Setup Mode cleanly (relays stay OFF while UNCLAIMED)
   if (irrigation) {

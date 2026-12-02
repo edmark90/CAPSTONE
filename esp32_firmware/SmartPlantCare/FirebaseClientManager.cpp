@@ -1,29 +1,85 @@
 /**
  * @file FirebaseClientManager.cpp
- * @brief Implementation of Wi-Fi, NTP, Firebase RTDB REST sync, and direct Open-Meteo
- *        fallback for Firebase Free Spark Plan compatibility.
+ * @brief Core 0 FreeRTOS Network Worker implementation: non-blocking Wi-Fi reconnect
+ *        with async channel scanning & progressive backoff, NTP, Firebase RTDB REST sync,
+ *        URL secret redaction, strict pulseMs validation, and Open-Meteo 3h weather fetcher.
  */
 
 #include "FirebaseClientManager.h"
 #include <esp_wifi.h>
 #include <math.h>
+#include <string.h>
 #include <sys/time.h>
 #include <time.h>
 
 namespace {
 constexpr uint32_t ID_TOKEN_REFRESH_INTERVAL_MS   = 3000000UL;  // Refresh at 50 min
 constexpr uint32_t AUTH_RETRY_BACKOFF_MS          = 15000UL;
-constexpr uint32_t DIRECT_WEATHER_FETCH_PERIOD_MS = 900000UL;   // Every 15 min on Spark Plan
+constexpr uint32_t DIRECT_WEATHER_FETCH_PERIOD_MS = 900000UL;   // Every 15 min
 constexpr uint32_t DIRECT_WEATHER_RETRY_MS        = 30000UL;    // Retry failed weather fetch after 30s
+constexpr uint32_t WORKER_STACK_BYTES             = 14336UL;    // Dedicated 14 KB stack for TLS + JSON on Core 0
+
+void redactQueryParamInPlace(String& s, const char* paramPrefix) {
+  int idx = s.indexOf(paramPrefix);
+  while (idx >= 0) {
+    const int valStart = idx + static_cast<int>(strlen(paramPrefix));
+    int valEnd = s.indexOf('&', valStart);
+    if (valEnd < 0) {
+      s = s.substring(0, valStart) + "<redacted>";
+      return;
+    }
+    s = s.substring(0, valStart) + "<redacted>" + s.substring(valEnd);
+    idx = s.indexOf(paramPrefix, valStart + 10);
+  }
+}
+}  // namespace
+
+String FirebaseClientManager::redactUrlForLog(const String& url) {
+  String clean = url;
+  redactQueryParamInPlace(clean, "?auth=");
+  redactQueryParamInPlace(clean, "&auth=");
+  redactQueryParamInPlace(clean, "?key=");
+  redactQueryParamInPlace(clean, "&key=");
+  return clean;
 }
 
 void FirebaseClientManager::begin(ProvisioningPairingManager* provisioning) {
   provisioning_ = provisioning;
+  if (!mailboxMutex_) {
+    mailboxMutex_ = xSemaphoreCreateMutex();
+  }
   rtdbClient_.setInsecure();
   if (!provisioning_ || !provisioning_->isSetupApActive()) {
     WiFi.mode(WIFI_STA);
   }
   WiFi.setAutoReconnect(false);
+}
+
+void FirebaseClientManager::startBackgroundWorkerTask() {
+  if (workerTaskHandle_ != nullptr) {
+    return;
+  }
+  BaseType_t created = xTaskCreatePinnedToCore(
+      &FirebaseClientManager::workerTaskTrampoline,
+      "spc_net_worker",
+      WORKER_STACK_BYTES,
+      this,
+      1,
+      &workerTaskHandle_,
+      0);  // Pinned to Core 0 (PRO_CPU); Core 1 (APP_CPU) runs deterministic irrigation loop()
+  if (created == pdPASS) {
+    Serial.println(F("[NET] Core 0 isolated network worker task started (zero Core 1 irrigation blocking)."));
+  } else {
+    Serial.println(F("[NET] ERROR: Failed to start Core 0 network worker task!"));
+  }
+}
+
+void FirebaseClientManager::workerTaskTrampoline(void* arg) {
+  auto* self = static_cast<FirebaseClientManager*>(arg);
+  if (self) {
+    self->workerLoop();
+  }
+  vTaskDelete(nullptr);
 }
 
 uint64_t FirebaseClientManager::currentEpochMs() const {
@@ -42,28 +98,401 @@ String FirebaseClientManager::buildRtdbUrl(const String& path) const {
   return url;
 }
 
-void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
-                                                  DiagnosticsMetrics& ioDiag,
-                                                  BuzzerManager& buzzer) {
-  if (!provisioning_ || !provisioning_->hasWifiCredentials()) {
+// ============================================================================
+// CORE 1 <-> CORE 0 NON-BLOCKING MAILBOX METHODS
+// ============================================================================
+
+void FirebaseClientManager::pushCore1Snapshot(const Core1ToCore0Snapshot& snap,
+                                              bool forceImmediateTelemetry) {
+  if (!mailboxMutex_) return;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    latestSnap_ = snap;
+    if (forceImmediateTelemetry) {
+      forceTelemetryFlag_ = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
+  }
+}
+
+void FirebaseClientManager::stageOutboundQueues(EventNotificationManager& events,
+                                                IrrigationController& irrigation,
+                                                DiagnosticsMetrics& ioDiag) {
+  if (!mailboxMutex_) return;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) != pdTRUE) {
     return;
   }
 
-  // CRITICAL: Do not run STA reconnect/channel-hopping scans while the SPC-SETUP-* SoftAP
-  // or live Wi-Fi password verification test is active.
-  if (provisioning_->isSetupApActive() || provisioning_->isWifiTestInProgress()) {
-    resetRtdbConnection();
+  // 1. Sync Core 0 counters into Core 1 diagnostics
+  if (syncSuccessDelta_ > 0) {
+    ioDiag.firebaseSyncSuccessCnt += syncSuccessDelta_;
+    syncSuccessDelta_ = 0;
+  }
+  if (syncFailDelta_ > 0) {
+    ioDiag.firebaseSyncFailCnt += syncFailDelta_;
+    syncFailDelta_ = 0;
+  }
+  ioDiag.wifiReconnectCount = wifiReconnectCountShared_;
+  ioDiag.wifiRssiDbm        = wifiRssiShared_;
+
+  // 2. Harvest completed Core 0 flushes and advance Core 1 queues safely
+  if (stagedReportStatus_ == StagedStatus::SENT_OK ||
+      stagedReportStatus_ == StagedStatus::FAILED_PERMANENT) {
+    CommandExecutionReport headRep;
+    if (irrigation.peekPendingCommandReport(headRep) &&
+        strcmp(headRep.commandId, stagedReport_.commandId) == 0 &&
+        strcmp(headRep.state, stagedReport_.state) == 0) {
+      irrigation.popOldestCommandReport();
+    }
+    stagedReportStatus_ = StagedStatus::EMPTY;
+  } else if (stagedReportStatus_ == StagedStatus::FAILED_TRANSIENT) {
+    stagedReportStatus_ = StagedStatus::EMPTY;  // Keep in irrigation queue to retry
+  }
+
+  if (stagedEventStatus_ == StagedStatus::SENT_OK ||
+      stagedEventStatus_ == StagedStatus::FAILED_PERMANENT) {
+    DeviceEventRecord headEv;
+    if (events.peekNextPending(headEv) &&
+        strcmp(headEv.eventId, stagedEvent_.eventId) == 0) {
+      events.popOldestPending();
+    }
+    stagedEventStatus_ = StagedStatus::EMPTY;
+  } else if (stagedEventStatus_ == StagedStatus::FAILED_TRANSIENT) {
+    stagedEventStatus_ = StagedStatus::EMPTY;  // Keep in events queue (still purgeable offline!)
+  }
+
+  if (stagedHistoryStatus_ == StagedStatus::SENT_OK ||
+      stagedHistoryStatus_ == StagedStatus::FAILED_PERMANENT) {
+    IrrigationHistoryRecord headHist;
+    if (irrigation.peekPendingIrrigationHistory(headHist) &&
+        headHist.startedAtUptimeMs == stagedHistory_.startedAtUptimeMs &&
+        strcmp(headHist.crop, stagedHistory_.crop) == 0) {
+      irrigation.popOldestIrrigationHistory();
+    }
+    stagedHistoryStatus_ = StagedStatus::EMPTY;
+  } else if (stagedHistoryStatus_ == StagedStatus::FAILED_TRANSIENT) {
+    stagedHistoryStatus_ = StagedStatus::EMPTY;
+  }
+
+  // 3. Stage next outbound items ONLY when cloud is online & authenticated so offline items
+  //    remain inside Core 1 queues (preserving ReservoirManager offline reminder purging!)
+  const bool cloudReady =
+      wifiConnectedFlag_ && authReadyFlag_ &&
+      (latestSnap_.ownershipState == OwnershipState::OWNED) &&
+      !latestSnap_.portalOrWifiTestBusy;
+
+  if (cloudReady) {
+    if (stagedReportStatus_ == StagedStatus::EMPTY) {
+      CommandExecutionReport nextRep;
+      if (irrigation.peekPendingCommandReport(nextRep) && nextRep.hasReport) {
+        stagedReport_       = nextRep;
+        stagedReportStatus_ = StagedStatus::READY_FOR_CORE0;
+      }
+    }
+    if (stagedEventStatus_ == StagedStatus::EMPTY) {
+      DeviceEventRecord nextEv;
+      if (events.peekNextPending(nextEv)) {
+        stagedEvent_       = nextEv;
+        stagedEventStatus_ = StagedStatus::READY_FOR_CORE0;
+      }
+    }
+    if (stagedHistoryStatus_ == StagedStatus::EMPTY &&
+        !latestSnap_.actuatorBusy &&
+        currentEpochMs() > 1700000000000ULL) {
+      IrrigationHistoryRecord nextHist;
+      if (irrigation.peekPendingIrrigationHistory(nextHist)) {
+        stagedHistory_       = nextHist;
+        stagedHistoryStatus_ = StagedStatus::READY_FOR_CORE0;
+      }
+    }
+  }
+
+  xSemaphoreGive(mailboxMutex_);
+}
+
+bool FirebaseClientManager::popInboundCommand(CommandRequest& outCmd) {
+  if (!mailboxMutex_) return false;
+  bool got = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    if (inboundCount_ > 0) {
+      outCmd        = inboundCmds_[inboundHead_];
+      inboundHead_  = (inboundHead_ + 1) % Config::INBOUND_CMD_QUEUE_CAPACITY;
+      inboundCount_--;
+      got = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return got;
+}
+
+bool FirebaseClientManager::enqueueInboundCommandFromCore0(const CommandRequest& cmd) {
+  if (!mailboxMutex_) return false;
+  bool queued = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+    // Prevent duplicate commandId already sitting in inboundCmds_
+    bool alreadyQueued = false;
+    for (size_t i = 0; i < inboundCount_; ++i) {
+      const size_t idx = (inboundHead_ + i) % Config::INBOUND_CMD_QUEUE_CAPACITY;
+      if (strcmp(inboundCmds_[idx].commandId, cmd.commandId) == 0) {
+        alreadyQueued = true;
+        break;
+      }
+    }
+    if (alreadyQueued) {
+      queued = true;
+    } else if (inboundCount_ < Config::INBOUND_CMD_QUEUE_CAPACITY) {
+      inboundCmds_[inboundTail_] = cmd;
+      inboundTail_               = (inboundTail_ + 1) % Config::INBOUND_CMD_QUEUE_CAPACITY;
+      inboundCount_++;
+      queued = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return queued;
+}
+
+bool FirebaseClientManager::popCloudMetaUpdate(CloudMetaUpdate& outMeta) {
+  if (!mailboxMutex_) return false;
+  bool got = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    if (pendingMetaUpdate_.pending) {
+      outMeta                    = pendingMetaUpdate_;
+      pendingMetaUpdate_.pending = false;
+      got                        = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return got;
+}
+
+bool FirebaseClientManager::popCloudConfigUpdate(CloudConfigUpdate& outCfg) {
+  if (!mailboxMutex_) return false;
+  bool got = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    if (pendingConfigUpdate_.pending) {
+      outCfg                       = pendingConfigUpdate_;
+      pendingConfigUpdate_.pending = false;
+      got                          = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return got;
+}
+
+bool FirebaseClientManager::popCloudWeatherUpdate(CloudWeatherUpdate& outWeather) {
+  if (!mailboxMutex_) return false;
+  bool got = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    if (pendingWeatherUpdate_.pending) {
+      outWeather                    = pendingWeatherUpdate_;
+      pendingWeatherUpdate_.pending = false;
+      got                           = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return got;
+}
+
+bool FirebaseClientManager::consumeWifiConnectedBeep() {
+  if (!mailboxMutex_) return false;
+  bool val = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    val                       = wifiConnectedBeepPending_;
+    wifiConnectedBeepPending_ = false;
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return val;
+}
+
+bool FirebaseClientManager::consumeWifiVerifiedMarkerSent() {
+  if (!mailboxMutex_) return false;
+  bool val = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    val                          = wifiVerifiedMarkerSentEvent_;
+    wifiVerifiedMarkerSentEvent_ = false;
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return val;
+}
+
+bool FirebaseClientManager::consumeResetAckCompleted() {
+  if (!mailboxMutex_) return false;
+  bool val = false;
+  if (xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    val                     = resetAckCompletedEvent_;
+    resetAckCompletedEvent_ = false;
+    xSemaphoreGive(mailboxMutex_);
+  }
+  return val;
+}
+
+// ============================================================================
+// CORE 0 BACKGROUND WORKER LOOP
+// ============================================================================
+
+void FirebaseClientManager::workerLoop() {
+  for (;;) {
+    Core1ToCore0Snapshot snap;
+    bool forceTelemetry = false;
+    bool hasStagedReportOrEvent = false;
+    bool hasStagedHistory = false;
+
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+      snap           = latestSnap_;
+      forceTelemetry = forceTelemetryFlag_;
+      hasStagedReportOrEvent =
+          (stagedReportStatus_ == StagedStatus::READY_FOR_CORE0) ||
+          (stagedEventStatus_ == StagedStatus::READY_FOR_CORE0);
+      hasStagedHistory =
+          (stagedHistoryStatus_ == StagedStatus::READY_FOR_CORE0);
+      xSemaphoreGive(mailboxMutex_);
+    }
+
+    if (!snap.initialized) {
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+
+    // Yield completely whenever Owner Setup SoftAP or live Wi-Fi password test is active on Core 1
+    if (snap.portalOrWifiTestBusy) {
+      abortAsyncScanIfActive();
+      resetRtdbConnection();
+      wifiConnectedFlag_ = (WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] != 0);
+      vTaskDelay(pdMS_TO_TICKS(80));
+      continue;
+    }
+
+    const uint32_t nowMs = millis();
+    serviceNetworkAndTimeCore0(nowMs, snap);
+
+    if (!wifiConnectedFlag_) {
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+
+    if (!ensureValidAuth(nowMs, snap)) {
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+
+    const bool isOwnedNow = (snap.ownershipState == OwnershipState::OWNED);
+    const bool urgentMeta =
+        (!isOwnedNow) || (!cloudMetaVerifiedThisBoot_) || urgentMetaCheck_ || snap.resetAckPendingToCloud;
+    const uint32_t metaIntervalMs = urgentMeta ? 1800UL : Config::INTERVAL_META_POLL_MS;
+
+    // 1. Urgent /meta sync (boot check, CLAIM_PENDING, RESET_PENDING, or post-401/403)
+    if (urgentMeta && (lastMetaPollAtMs_ == 0 || uint32_t(nowMs - lastMetaPollAtMs_) >= metaIntervalMs)) {
+      lastMetaPollAtMs_ = nowMs;
+      urgentMetaCheck_  = false;
+      syncMetaNodeCore0(nowMs, snap);
+      if (snap.resetAckPendingToCloud) {
+        if (sendResetAckToBackend(nowMs, snap)) {
+          resetRtdbConnection();
+          if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+            resetAckCompletedEvent_ = true;
+            xSemaphoreGive(mailboxMutex_);
+          }
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(15));
+      continue;
+    }
+
+    if (!isOwnedNow) {
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+
+    // 2. Flush pending CommandExecutionReport & DeviceEventRecord immediately
+    if (hasStagedReportOrEvent) {
+      flushStagedReportAndEventCore0(nowMs, snap);
+    }
+
+    // 3. Fast /commandRequests poll (1.0s while watering so Stop arrives immediately; 1.8s idle)
+    const uint32_t cmdIntervalMs = snap.actuatorBusy ? 1000UL : Config::INTERVAL_COMMAND_POLL_MS;
+    if (lastCommandPollAtMs_ == 0 || uint32_t(nowMs - lastCommandPollAtMs_) >= cmdIntervalMs) {
+      lastCommandPollAtMs_ = millis();
+      syncPendingCommandsCore0(lastCommandPollAtMs_, snap);
+    }
+
+    // 4. Live /status & /telemetry snapshot (immediate on state transitions, 2.5s watering, 4.0s idle)
+    const uint32_t telIntervalMs =
+        (lastSuccessfulSyncMs_ == 0) ? 2500UL
+        : (snap.actuatorBusy ? 2500UL : Config::INTERVAL_TELEMETRY_MS);
+    if (forceTelemetry || lastTelemetryAtMs_ == 0 || uint32_t(millis() - lastTelemetryAtMs_) >= telIntervalMs) {
+      if (forceTelemetry && mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
+        forceTelemetryFlag_ = false;
+        snap = latestSnap_;  // Refresh latest snapshot right before publishing
+        xSemaphoreGive(mailboxMutex_);
+      }
+      const uint32_t pubNow = millis();
+      lastTelemetryAtMs_ = pubNow;
+      if (publishStatusAndTelemetryCore0(pubNow, snap)) {
+        recordLiveSampleForHistoryCore0(pubNow, snap);
+      }
+    }
+
+    // Defer non-urgent background polls while actuator is busy so the RTDB Keep-Alive socket
+    // stays 100% dedicated to fast manual Stop commands and live watering status updates!
+    if (!snap.actuatorBusy && cloudMetaVerifiedThisBoot_) {
+      const uint32_t bgNow = millis();
+      if (uint32_t(bgNow - lastMetaPollAtMs_) >= Config::INTERVAL_META_POLL_MS) {
+        lastMetaPollAtMs_ = bgNow;
+        syncMetaNodeCore0(bgNow, snap);
+      } else if (hasStagedHistory ||
+                 uint32_t(bgNow - lastHistoryServiceAtMs_) >= Config::INTERVAL_HISTORY_SERVICE_MS) {
+        lastHistoryServiceAtMs_ = bgNow;
+        serviceHistorySyncAndRetentionCore0(bgNow, snap);
+      } else if (lastConfigPollAtMs_ == 0 ||
+                 uint32_t(bgNow - lastConfigPollAtMs_) >= Config::INTERVAL_CONFIG_POLL_MS) {
+        lastConfigPollAtMs_ = bgNow;
+        syncConfigNodeCore0(snap);
+      } else if (weatherRefreshRequested_ ||
+                 (!snap.weather.valid && uint32_t(bgNow - lastWeatherPollAtMs_) >= 5000UL) ||
+                 lastWeatherPollAtMs_ == 0 ||
+                 uint32_t(bgNow - lastWeatherPollAtMs_) >= Config::INTERVAL_WEATHER_POLL_MS) {
+        weatherRefreshRequested_ = false;
+        lastWeatherPollAtMs_     = bgNow;
+        syncWeatherNodeCore0(bgNow, snap);
+      }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(25));
+  }
+}
+
+// ============================================================================
+// NON-BLOCKING WI-FI RECONNECTION WITH ASYNC SCAN & PROGRESSIVE BACKOFF
+// ============================================================================
+
+void FirebaseClientManager::abortAsyncScanIfActive() {
+  if (wifiAsyncScanActive_) {
+    WiFi.scanDelete();
+    wifiAsyncScanActive_ = false;
+  }
+}
+
+void FirebaseClientManager::serviceNetworkAndTimeCore0(uint32_t nowMs,
+                                                       const Core1ToCore0Snapshot& snap) {
+  if (!snap.hasWifiCredentials || snap.wifiSsid[0] == '\0') {
+    wifiConnectedFlag_ = false;
     return;
   }
 
   if (WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] != 0) {
+    abortAsyncScanIfActive();
+    wifiConnectedFlag_     = true;
     wifiAttemptActive_     = false;
     wifiConnectAttemptNum_ = 0;
     wifiDhcpWaitStartMs_   = 0;
-    wifiBackoffMs_         = 12000UL;
-    ioDiag.wifiRssiDbm     = static_cast<int8_t>(WiFi.RSSI());
+    wifiBackoffMs_         = Config::WIFI_RECONNECT_MIN_MS;  // Reset progressive backoff on success!
 
-    // Self-heal zombie Wi-Fi sessions (router dropped ARP/NAT while ESP32 still thinks WL_CONNECTED)
+    const int8_t rssi = static_cast<int8_t>(WiFi.RSSI());
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+      wifiRssiShared_ = rssi;
+      xSemaphoreGive(mailboxMutex_);
+    }
+
+    // Self-heal zombie Wi-Fi sessions (router dropped ARP/NAT while ESP32 still reports WL_CONNECTED)
     if (consecutiveTransportFailures_ >= 6 &&
         firstTransportFailureAtMs_ != 0 &&
         uint32_t(nowMs - firstTransportFailureAtMs_) >= 25000UL) {
@@ -73,7 +502,8 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
       consecutiveTransportFailures_ = 0;
       firstTransportFailureAtMs_    = 0;
       wifiConnectedAtMs_            = 0;
-      lastWifiAttemptAtMs_          = 0;  // Reconnect immediately on next tick
+      wifiConnectedFlag_            = false;
+      lastWifiAttemptAtMs_          = 0;
       resetRtdbConnection();
       esp_wifi_disconnect();
       return;
@@ -86,18 +516,16 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
       Serial.printf("[NET] Wi-Fi connected (IP=%s, ch=%ld, RSSI=%d dBm). Settling network stack...\n",
                     WiFi.localIP().toString().c_str(),
                     static_cast<long>(WiFi.channel()),
-                    static_cast<int>(ioDiag.wifiRssiDbm));
-      // Sound confirmation beep on GPIO18 when ESP32 connects to Wi-Fi (avoid double-beep right after setup)
-      const uint32_t pairedAt = provisioning_->lastPairedAtMs();
-      const bool justBeepedForPairing = (pairedAt > 0) && (uint32_t(nowMs - pairedAt) < 12000UL);
-      if (!justBeepedForPairing) {
-        buzzer.clearEventLatch(BuzzerEventId::WIFI_CONNECTED_SUCCESS);
-        buzzer.triggerEventTransition(BuzzerEventId::WIFI_CONNECTED_SUCCESS);
+                    static_cast<int>(rssi));
+      const bool justBeepedForPairing =
+          (snap.lastPairedAtMs > 0) && (uint32_t(nowMs - snap.lastPairedAtMs) < 12000UL);
+      if (!justBeepedForPairing && mailboxMutex_ &&
+          xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
+        wifiConnectedBeepPending_ = true;
+        xSemaphoreGive(mailboxMutex_);
       }
     }
 
-    // Delay SNTP start by 2s after DHCP and use numeric NTP IPs (Google Time / NIST)
-    // to prevent LwIP udp_new_ip_type TCPIP core-lock assert on Arduino-ESP32 3.x.
     if (!ntpConfigured_ && (nowMs - wifiConnectedAtMs_ >= 2000UL)) {
       configTime(0, 0, "216.239.35.0", "129.6.15.28");
       ntpConfigured_ = true;
@@ -106,8 +534,9 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
     return;
   }
 
-  // If STA already associated with the router and is only waiting for DHCP IP, give DHCP up to 12s
-  // instead of interrupting the handshake mid-lease!
+  wifiConnectedFlag_ = false;
+
+  // Give DHCP up to 12s if STA already associated with AP
   if (WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] == 0) {
     if (wifiDhcpWaitStartMs_ == 0) {
       wifiDhcpWaitStartMs_ = (nowMs == 0) ? 1UL : nowMs;
@@ -123,36 +552,90 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
   }
 
   wifiConnectedAtMs_ = 0;
-  ioDiag.wifiRssiDbm = -127;
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    wifiRssiShared_ = -127;
+    xSemaphoreGive(mailboxMutex_);
+  }
   resetRtdbConnection();
-  // Connect IMMEDIATELY on boot (lastWifiAttemptAtMs_ == 0), then retry every 12s..20s
-  // using alternating standard & compatibility profiles so post-reboot reconnect ALWAYS succeeds!
-  if (lastWifiAttemptAtMs_ == 0 || (nowMs - lastWifiAttemptAtMs_ >= wifiBackoffMs_)) {
+
+  // Handle completion of non-blocking async scan for Profile 2
+  if (wifiAsyncScanActive_) {
+    const int scanRes = WiFi.scanComplete();
+    if (scanRes == WIFI_SCAN_RUNNING && uint32_t(nowMs - wifiAsyncScanStartedMs_) < 6000UL) {
+      return;  // Still scanning asynchronously without blocking!
+    }
+    wifiAsyncScanActive_ = false;
+    const bool hasPass = (strlen(snap.wifiPassword) > 0);
+    int32_t targetCh = 0;
+    uint8_t targetBssid[6] = {0};
+    bool    foundTarget = false;
+    int     bestRssi = -1000;
+    if (scanRes > 0) {
+      for (int i = 0; i < scanRes; ++i) {
+        if (WiFi.SSID(i) == snap.wifiSsid && WiFi.RSSI(i) > bestRssi) {
+          bestRssi = WiFi.RSSI(i);
+          targetCh = WiFi.channel(i);
+          const uint8_t* b = WiFi.BSSID(i);
+          if (b) {
+            memcpy(targetBssid, b, 6);
+            foundTarget = true;
+          }
+        }
+      }
+    }
+    WiFi.scanDelete();
+    WiFi.setTxPower(WIFI_POWER_17dBm);
+    if (foundTarget && targetCh >= 1 && targetCh <= 13) {
+      Serial.printf("[NET] Async scan locked '%s' ch=%ld rssi=%d dBm\n",
+                    snap.wifiSsid, static_cast<long>(targetCh), bestRssi);
+      WiFi.begin(snap.wifiSsid, hasPass ? snap.wifiPassword : nullptr, targetCh, targetBssid, true);
+    } else if (hasPass) {
+      WiFi.begin(snap.wifiSsid, snap.wifiPassword);
+    } else {
+      WiFi.begin(snap.wifiSsid);
+    }
+    return;
+  }
+
+  // Connect immediately on boot (lastWifiAttemptAtMs_ == 0), then progressive backoff 5s -> 10s -> 20s -> 40s -> 60s
+  if (lastWifiAttemptAtMs_ == 0 || uint32_t(nowMs - lastWifiAttemptAtMs_) >= wifiBackoffMs_) {
+    const bool isInitialAttempt = (lastWifiAttemptAtMs_ == 0);
     lastWifiAttemptAtMs_ = (nowMs == 0) ? 1UL : nowMs;
     wifiAttemptActive_   = true;
-    ioDiag.wifiReconnectCount++;
+
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+      wifiReconnectCountShared_++;
+      xSemaphoreGive(mailboxMutex_);
+    }
 
     const uint8_t profileIdx = wifiConnectAttemptNum_ % 3;
     wifiConnectAttemptNum_++;
 
-    Serial.printf("[NET] Connecting to Wi-Fi SSID '%s' (attempt #%u, profile=%u, nextRetry=%lu ms)...\n",
-                  provisioning_->wifiSsid(),
+    // Update progressive backoff for subsequent retry
+    if (isInitialAttempt) {
+      wifiBackoffMs_ = Config::WIFI_RECONNECT_MIN_MS;
+    } else {
+      const uint32_t doubled = wifiBackoffMs_ * 2UL;
+      wifiBackoffMs_ = (doubled > Config::WIFI_RECONNECT_MAX_MS)
+                           ? Config::WIFI_RECONNECT_MAX_MS
+                           : doubled;
+    }
+
+    Serial.printf("[NET] Connecting to Wi-Fi SSID '%s' (attempt #%u, profile=%u, nextBackoff=%lu ms)...\n",
+                  snap.wifiSsid,
                   static_cast<unsigned int>(wifiConnectAttemptNum_),
                   static_cast<unsigned int>(profileIdx),
                   static_cast<unsigned long>(wifiBackoffMs_));
 
-    const char* ssidStr = provisioning_->wifiSsid();
-    const char* passStr = provisioning_->wifiPassword();
-    const bool  hasPass = (passStr && strlen(passStr) > 0);
-
+    const bool hasPass = (strlen(snap.wifiPassword) > 0);
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
     if (WiFi.getMode() != WIFI_STA) {
       WiFi.mode(WIFI_STA);
-      delay(100);
+      vTaskDelay(pdMS_TO_TICKS(40));
     }
     esp_wifi_disconnect();
-    delay(120);
+    vTaskDelay(pdMS_TO_TICKS(40));
 
     wifi_country_t country;
     memset(&country, 0, sizeof(country));
@@ -170,20 +653,17 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
     WiFi.setMinSecurity(minAuth);
 
     if (profileIdx == 0) {
-      // Profile 0 (Immediate on boot): Direct native 2-arg WiFi.begin(ssid, pass)
-      // Use 17 dBm (stable RF without 19.5 dBm USB brownout spikes)
       WiFi.setTxPower(WIFI_POWER_17dBm);
       if (hasPass) {
-        WiFi.begin(ssidStr, passStr);
+        WiFi.begin(snap.wifiSsid, snap.wifiPassword);
       } else {
-        WiFi.begin(ssidStr);
+        WiFi.begin(snap.wifiSsid);
       }
     } else if (profileIdx == 1) {
-      // Profile 1 (12s fallback): Explicit compatibility wifi_config_t (PMF=off, HT20, 15dBm)
       esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
       WiFi.setTxPower(WIFI_POWER_15dBm);
-      const char* passArg = hasPass ? passStr : static_cast<const char*>(nullptr);
-      WiFi.begin(ssidStr, passArg, static_cast<int32_t>(0), static_cast<const uint8_t*>(nullptr), false);
+      const char* passArg = hasPass ? snap.wifiPassword : static_cast<const char*>(nullptr);
+      WiFi.begin(snap.wifiSsid, passArg, static_cast<int32_t>(0), static_cast<const uint8_t*>(nullptr), false);
 
       wifi_config_t conf;
       memset(&conf, 0, sizeof(conf));
@@ -196,105 +676,88 @@ void FirebaseClientManager::serviceNetworkAndTime(uint32_t nowMs,
         conf.sta.threshold.authmode = minAuth;
         conf.sta.pmf_cfg.capable    = false;
         conf.sta.pmf_cfg.required   = false;
-        esp_err_t setErr = esp_wifi_set_config(WIFI_IF_STA, &conf);
-        if (setErr == ESP_ERR_WIFI_STATE) {
+        if (esp_wifi_set_config(WIFI_IF_STA, &conf) == ESP_ERR_WIFI_STATE) {
           esp_wifi_disconnect();
-          delay(200);
+          vTaskDelay(pdMS_TO_TICKS(60));
           esp_wifi_set_config(WIFI_IF_STA, &conf);
         }
       }
-      wl_status_t ret = WiFi.begin();
-      if (ret == WL_CONNECT_FAILED) {
+      if (WiFi.begin() == WL_CONNECT_FAILED) {
         esp_wifi_connect();
       }
     } else {
-      // Profile 2 (24s fallback): Active 2.4 GHz scan for target SSID -> direct BSSID + channel lock!
-      WiFi.setTxPower(WIFI_POWER_17dBm);
-      int32_t targetCh = 0;
-      uint8_t targetBssid[6] = {0};
-      bool    foundTarget = false;
-      int     n = WiFi.scanNetworks(false, false);
-      int     bestRssi = -1000;
-      for (int i = 0; i < n; ++i) {
-        if (WiFi.SSID(i) == ssidStr && WiFi.RSSI(i) > bestRssi) {
-          bestRssi = WiFi.RSSI(i);
-          targetCh = WiFi.channel(i);
-          const uint8_t* b = WiFi.BSSID(i);
-          if (b) {
-            memcpy(targetBssid, b, 6);
-            foundTarget = true;
-          }
-        }
-      }
+      // Profile 2: Non-blocking async 2.4 GHz scan!
       WiFi.scanDelete();
-      if (foundTarget && targetCh >= 1 && targetCh <= 13) {
-        Serial.printf("[NET] Profile 2 locking onto '%s' ch=%ld rssi=%d dBm\n",
-                      ssidStr, static_cast<long>(targetCh), bestRssi);
-        WiFi.begin(ssidStr, hasPass ? passStr : nullptr, targetCh, targetBssid, true);
+      int started = WiFi.scanNetworks(true, false);
+      if (started == WIFI_SCAN_RUNNING || started >= 0) {
+        wifiAsyncScanActive_    = true;
+        wifiAsyncScanStartedMs_ = nowMs;
       } else if (hasPass) {
-        WiFi.begin(ssidStr, passStr);
+        WiFi.begin(snap.wifiSsid, snap.wifiPassword);
       } else {
-        WiFi.begin(ssidStr);
+        WiFi.begin(snap.wifiSsid);
       }
     }
-
-    // Keep retries steady (12s -> 15s) so ESP32 recovers fast after router/power cycle
-    wifiBackoffMs_ = (wifiBackoffMs_ < 15000UL) ? 12000UL : 15000UL;
   }
 }
 
-bool FirebaseClientManager::ensureValidAuth(uint32_t nowMs) {
-  if (!isWifiConnected() || !provisioning_) {
+// ============================================================================
+// FIREBASE AUTHENTICATION (BLAZE CUSTOM TOKEN + SPARK SCOPED IDENTITY)
+// ============================================================================
+
+bool FirebaseClientManager::ensureValidAuth(uint32_t nowMs, const Core1ToCore0Snapshot& snap) {
+  if (!wifiConnectedFlag_ || !provisioning_) {
+    authReadyFlag_ = false;
     return false;
   }
-  // Wait 3.5s after Wi-Fi link-up so DHCP + SNTP settle cleanly before TLS/DNS calls
-  if (wifiConnectedAtMs_ == 0 || (nowMs - wifiConnectedAtMs_ < 3500UL)) {
+  if (wifiConnectedAtMs_ == 0 || uint32_t(nowMs - wifiConnectedAtMs_) < 3000UL) {
     return false;
   }
   if (strncmp(Secrets::FIREBASE_RTDB_BASE_URL, "https://YOUR_", 13) == 0) {
+    authReadyFlag_ = false;
     return false;
   }
 
-  if (idTokenValid_ && (nowMs - idTokenObtainedAtMs_ < ID_TOKEN_REFRESH_INTERVAL_MS)) {
-    return true;
-  }
-  if (sparkDirectMode_ && (nowMs - idTokenObtainedAtMs_ < ID_TOKEN_REFRESH_INTERVAL_MS)) {
+  if ((idTokenValid_ || sparkDirectMode_) &&
+      uint32_t(nowMs - idTokenObtainedAtMs_) < ID_TOKEN_REFRESH_INTERVAL_MS) {
+    authReadyFlag_ = true;
     return true;
   }
 
-  if (nowMs - lastAuthAttemptAtMs_ < AUTH_RETRY_BACKOFF_MS && lastAuthAttemptAtMs_ != 0) {
-    return idTokenValid_ || sparkDirectMode_;
+  if (lastAuthAttemptAtMs_ != 0 && uint32_t(nowMs - lastAuthAttemptAtMs_) < AUTH_RETRY_BACKOFF_MS) {
+    authReadyFlag_ = (idTokenValid_ || sparkDirectMode_);
+    return authReadyFlag_;
   }
   lastAuthAttemptAtMs_ = nowMs;
 
-  // If Cloud Functions URL is configured (Blaze Plan), try Custom Token auth first
-  bool functionsConfigured =
+  const bool functionsConfigured =
       (strlen(Secrets::BACKEND_FUNCTIONS_BASE_URL) > 0) &&
       (strstr(Secrets::BACKEND_FUNCTIONS_BASE_URL, "YOUR_REGION") == nullptr) &&
       (strstr(Secrets::BACKEND_FUNCTIONS_BASE_URL, "YOUR_PROJECT_ID") == nullptr);
 
-  if (functionsConfigured && requestCustomTokenAndSignIn(nowMs)) {
+  if (functionsConfigured && requestCustomTokenAndSignIn(nowMs, snap)) {
     sparkDirectMode_ = false;
+    authReadyFlag_   = true;
     return true;
   }
 
-  // Fallback for Free Spark Plan (no Cloud Functions needed)
-  return requestAnonymousOrSparkAuth(nowMs);
+  const bool ok = requestAnonymousOrSparkAuth(nowMs, snap);
+  authReadyFlag_ = ok;
+  return ok;
 }
 
-bool FirebaseClientManager::requestCustomTokenAndSignIn(uint32_t nowMs) {
+bool FirebaseClientManager::requestCustomTokenAndSignIn(uint32_t nowMs,
+                                                        const Core1ToCore0Snapshot& snap) {
   String mintUrl = String(Secrets::BACKEND_FUNCTIONS_BASE_URL) + "/mintDeviceCustomToken";
   JsonDocument reqDoc;
-  reqDoc["deviceId"]         = provisioning_->deviceId();
-  reqDoc["deviceAuthSecret"] = provisioning_->deviceAuthSecret();
-  reqDoc["bootId"]           = provisioning_->bootId();
+  reqDoc["deviceId"]         = snap.deviceId;
+  reqDoc["deviceAuthSecret"] = snap.deviceAuthSecret;
+  reqDoc["bootId"]           = snap.bootId;
   reqDoc["firmwareVersion"]  = Config::FIRMWARE_VERSION;
 
-  String reqBody;
+  String reqBody, mintResp;
   serializeJson(reqDoc, reqBody);
-
-  String mintResp;
-  if (!httpRequestJson("POST", mintUrl, reqBody, mintResp)) {
+  if (!httpRequestJson("POST", mintUrl, reqBody, mintResp, snap.actuatorBusy)) {
     return false;
   }
 
@@ -302,7 +765,6 @@ bool FirebaseClientManager::requestCustomTokenAndSignIn(uint32_t nowMs) {
   if (deserializeJson(mintDoc, mintResp) != DeserializationError::Ok) {
     return false;
   }
-
   const char* customToken = mintDoc["customToken"] | "";
   if (strlen(customToken) == 0) {
     return false;
@@ -311,15 +773,13 @@ bool FirebaseClientManager::requestCustomTokenAndSignIn(uint32_t nowMs) {
   String signInUrl =
       String("https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=") +
       Secrets::FIREBASE_WEB_API_KEY;
-
   JsonDocument signInReq;
   signInReq["token"]             = customToken;
   signInReq["returnSecureToken"] = true;
-  String signInBody;
+  String signInBody, signInResp;
   serializeJson(signInReq, signInBody);
 
-  String signInResp;
-  if (!httpRequestJson("POST", signInUrl, signInBody, signInResp)) {
+  if (!httpRequestJson("POST", signInUrl, signInBody, signInResp, snap.actuatorBusy)) {
     return false;
   }
 
@@ -327,7 +787,6 @@ bool FirebaseClientManager::requestCustomTokenAndSignIn(uint32_t nowMs) {
   if (deserializeJson(signInDoc, signInResp) != DeserializationError::Ok) {
     return false;
   }
-
   const char* tokenStr = signInDoc["idToken"] | "";
   if (strlen(tokenStr) == 0) {
     return false;
@@ -340,9 +799,9 @@ bool FirebaseClientManager::requestCustomTokenAndSignIn(uint32_t nowMs) {
   return true;
 }
 
-bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs) {
+bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs,
+                                                        const Core1ToCore0Snapshot& snap) {
   if (strncmp(Secrets::FIREBASE_WEB_API_KEY, "YOUR_", 5) != 0 && provisioning_) {
-    // 1. Renew cached per-device Email/Password refresh token if already provisioned (mode == 2)
     char savedRefreshToken[512] = {0};
     const uint8_t savedAuthMode = provisioning_->loadSparkAuthMode();
     if (savedAuthMode == 2) {
@@ -358,10 +817,10 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs) {
       refReq["refresh_token"] = savedRefreshToken;
       String refBody, refResp;
       serializeJson(refReq, refBody);
-      if (httpRequestJson("POST", refreshUrl, refBody, refResp)) {
+      if (httpRequestJson("POST", refreshUrl, refBody, refResp, snap.actuatorBusy)) {
         JsonDocument refDoc;
         if (deserializeJson(refDoc, refResp) == DeserializationError::Ok) {
-          const char* tok = refDoc["id_token"] | "";
+          const char* tok     = refDoc["id_token"] | "";
           const char* nextRef = refDoc["refresh_token"] | "";
           if (strlen(tok) > 0) {
             idToken_             = tok;
@@ -378,10 +837,8 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs) {
       }
     }
 
-    // 2. Scoped Per-Device Firebase Email/Password Auth (works 100% on Free Spark Plan without Cloud Functions!)
-    //    Matches `auth.token.email === ('esp32.' + $deviceId + '@device.smartplantcare.local')` in database.rules.json.
-    String devEmail = String("esp32.") + String(provisioning_->deviceId()) + "@device.smartplantcare.local";
-    String devPass  = String(provisioning_->deviceAuthSecret());
+    String devEmail = String("esp32.") + String(snap.deviceId) + "@device.smartplantcare.local";
+    String devPass  = String(snap.deviceAuthSecret);
     if (devPass.length() < 6) {
       devPass = String(Secrets::DEFAULT_DEVICE_AUTH_SECRET);
     }
@@ -390,26 +847,24 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs) {
     credDoc["email"]             = devEmail;
     credDoc["password"]          = devPass;
     credDoc["returnSecureToken"] = true;
-    String credBody;
+    String credBody, authResp;
     serializeJson(credDoc, credBody);
 
     String signInUrl =
         String("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=") +
         Secrets::FIREBASE_WEB_API_KEY;
-    String authResp;
-    bool signedIn = httpRequestJson("POST", signInUrl, credBody, authResp);
+    bool signedIn = httpRequestJson("POST", signInUrl, credBody, authResp, snap.actuatorBusy);
     if (!signedIn && WiFi.status() == WL_CONNECTED) {
-      // Auto-register this ESP32's scoped device identity on very first connect to the Firebase project
       String signUpDevUrl =
           String("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=") +
           Secrets::FIREBASE_WEB_API_KEY;
-      signedIn = httpRequestJson("POST", signUpDevUrl, credBody, authResp);
+      signedIn = httpRequestJson("POST", signUpDevUrl, credBody, authResp, snap.actuatorBusy);
     }
 
     if (signedIn) {
       JsonDocument doc;
       if (deserializeJson(doc, authResp) == DeserializationError::Ok) {
-        const char* tok = doc["idToken"] | "";
+        const char* tok    = doc["idToken"] | "";
         const char* refTok = doc["refreshToken"] | "";
         if (strlen(tok) > 0) {
           idToken_             = tok;
@@ -426,16 +881,15 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs) {
       }
     }
 
-    // 3. Secondary fallback: Anonymous Auth if enabled in Firebase Console
     if (!anonAuthUnsupported_) {
       String signUpUrl =
           String("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=") +
           Secrets::FIREBASE_WEB_API_KEY;
       String resp;
-      if (httpRequestJson("POST", signUpUrl, "{\"returnSecureToken\":true}", resp)) {
+      if (httpRequestJson("POST", signUpUrl, "{\"returnSecureToken\":true}", resp, snap.actuatorBusy)) {
         JsonDocument doc;
         if (deserializeJson(doc, resp) == DeserializationError::Ok) {
-          const char* tok = doc["idToken"] | "";
+          const char* tok    = doc["idToken"] | "";
           const char* refTok = doc["refreshToken"] | "";
           if (strlen(tok) > 0) {
             idToken_             = tok;
@@ -456,7 +910,6 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs) {
     }
   }
 
-  // Direct Spark RTDB mode fallback
   idToken_             = "";
   idTokenValid_        = false;
   sparkDirectMode_     = true;
@@ -465,88 +918,86 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs) {
   return true;
 }
 
-bool FirebaseClientManager::publishStatusAndTelemetry(
+// ============================================================================
+// STATUS, TELEMETRY, EVENTS, COMMANDS, CONFIG, META & WEATHER SYNC (CORE 0)
+// ============================================================================
+
+bool FirebaseClientManager::publishStatusAndTelemetryCore0(
     uint32_t nowMs,
-    const RuntimeConfig& cfg,
-    const EnvironmentReading& env,
-    const SoilZoneStatus soil[3],
-    const ReservoirReading& reservoir,
-    const RainGateStatus& rain,
-    const RelayController& relays,
-    const IrrigationController& irrigation,
-    uint8_t lcdAddr,
-    DiagnosticsMetrics& ioDiag) {
-  if (!ensureValidAuth(nowMs) || !provisioning_) {
-    return false;
-  }
-  if (provisioning_->ownershipState() != OwnershipState::OWNED) {
+    const Core1ToCore0Snapshot& snap) {
+  if (snap.ownershipState != OwnershipState::OWNED || !cloudMetaVerifiedThisBoot_) {
     return false;
   }
 
   JsonDocument root;
-
-  // Use Firebase server timestamp {".sv":"timestamp"} so lastSeenAt & updatedAt are ALWAYS
-  // exact UTC Unix epoch ms immediately after reboot — even before NTP finishes syncing!
   JsonObject st = root["status"].to<JsonObject>();
-  st["online"]                  = true;
-  st["lastSeenAt"][".sv"]       = "timestamp";
-  st["bootId"]                  = provisioning_->bootId();
-  st["firmwareVersion"]         = Config::FIRMWARE_VERSION;
-  st["ipAddress"]               = WiFi.localIP().toString();
-  st["wifiRssi"]                = static_cast<int>(ioDiag.wifiRssiDbm);
-  st["mode"]                    = (cfg.mode == DeviceMode::OUTDOOR) ? "OUTDOOR" : "INDOOR";
-  st["autoIrrigationEnabled"]   = cfg.autoIrrigationEnabled;
-  st["rainSuspensionActive"]    = rain.rainSuspensionLatched;
-  st["weatherAdvisoryActive"]   = rain.forecastAdvisoryActive;
-  st["weatherUnavailableFault"] = rain.weatherUnavailableFault;
-  st["emergencyStop"]           = irrigation.isEmergencyStopped();
-  st["faultLockout"]            = irrigation.isFaultLocked();
-  const CropZoneId reportedZone = (relays.activeValveZone() != CropZoneId::NONE)
-                                      ? relays.activeValveZone()
-                                      : irrigation.activeZone();
-  st["activeValve"]             = cropZoneSlug(reportedZone);
-  st["pumpState"]               = relays.isPumpOn() ? "ON" : "OFF";
-  st["irrigationState"]         = irrigationStateString(irrigation.state());
-  st["activePumpElapsedSec"]    = irrigation.activePumpElapsedSec(nowMs);
-  st["activeTargetDurationSec"] = irrigation.activeTargetDurationSec();
-  st["lastAbortReason"]         = irrigation.lastAbortReason();
-  st["physicalLoadsEnabled"]    = relays.isPhysicalLoadsEnabled();
-  st["lcdAddress"]              = lcdAddr;
-  st["freeHeap"]                = ioDiag.freeHeapBytes;
-  st["ownershipEpoch"]          = provisioning_->ownershipEpoch();
+  st["online"]                   = true;
+  st["lastSeenAt"][".sv"]        = "timestamp";
+  st["bootId"]                   = snap.bootId;
+  st["firmwareVersion"]          = Config::FIRMWARE_VERSION;
+  st["ipAddress"]                = WiFi.localIP().toString();
+  st["wifiRssi"]                 = static_cast<int>(wifiRssiShared_);
+  st["mode"]                     = (snap.cfg.mode == DeviceMode::OUTDOOR) ? "OUTDOOR" : "INDOOR";
+  st["autoIrrigationEnabled"]    = snap.cfg.autoIrrigationEnabled;
+  st["rainSuspensionActive"]     = snap.rain.rainSuspensionLatched;
+  st["rainIntegrationState"]     = rainIntegrationStateString(snap.rain.integrationState);
+  st["rainRecoveryRemainingSec"] = snap.rain.recoveryRemainingSec;
+  st["weatherAdvisoryActive"]    = snap.rain.forecastAdvisoryActive;
+  st["weatherUnavailableFault"]  = snap.rain.weatherUnavailableFault;
+  st["reservoirSysState"]        = reservoirSysStateString(snap.reservoir.sysState);
+  st["waitingForRefill"]         = snap.reservoir.waitingForRefill;
+  st["emptyEpisodeId"]           = snap.reservoir.emptyEpisodeId;
+  st["emergencyStop"]            = snap.emergencyStop;
+  st["faultLockout"]             = snap.faultLockout;
+  st["activeValve"]              = cropZoneSlug(snap.reportedZone);
+  st["pumpState"]                = snap.pumpOn ? "ON" : "OFF";
+  st["irrigationState"]          = irrigationStateString(snap.irrState);
+  st["activePumpElapsedSec"]     = snap.activePumpElapsedSec;
+  st["activePumpRemainingSec"]   = snap.activePumpRemainingSec;
+  st["activeTargetDurationSec"]  = snap.activeTargetDurationSec;
+  st["activeRunIsManual"]        = snap.activeRunIsManual;
+  st["activeCommandId"]          = snap.activeCommandId;
+  st["lastAbortReason"]          = snap.lastAbortReason;
+  st["lastResetReason"]          = snap.diag.resetReasonStr;
+  st["bootInterruptedWatering"]  = snap.diag.bootInterruptedWatering;
+  st["physicalLoadsEnabled"]     = snap.physicalLoadsEnabled;
+  st["lcdAddress"]               = snap.lcdAddr;
+  st["freeHeap"]                 = snap.diag.freeHeapBytes;
+  st["ownershipEpoch"]           = snap.ownershipEpoch;
 
   JsonObject tel = root["telemetry"].to<JsonObject>();
   tel["updatedAt"][".sv"] = "timestamp";
-  tel["dhtValid"]         = env.dhtValid;
-  if (env.dhtValid) {
-    tel["temperatureC"] = serialized(String(env.temperatureC, 1));
-    tel["humidityPct"]  = serialized(String(env.humidityRh, 1));
+  tel["dhtValid"]         = snap.env.dhtValid;
+  if (snap.env.dhtValid) {
+    tel["temperatureC"] = serialized(String(snap.env.temperatureC, 1));
+    tel["humidityPct"]  = serialized(String(snap.env.humidityRh, 1));
   } else {
     tel["temperatureC"] = nullptr;
     tel["humidityPct"]  = nullptr;
   }
-  tel["tempBand"]      = envBandShort(env.tempBand);
-  tel["humidityBand"]  = envBandShort(env.humidityBand);
+  tel["tempBand"]     = envBandShort(snap.env.tempBand);
+  tel["humidityBand"] = envBandShort(snap.env.humidityBand);
 
-  tel["lightRaw"]      = env.ldrRaw;
-  tel["lightValid"]    = env.lightValid;
-  if (env.lightValid) {
-    tel["lightBrightnessPct"] = serialized(String(env.brightnessPct, 1));
+  tel["lightRaw"]   = snap.env.ldrRaw;
+  tel["lightValid"] = snap.env.lightValid;
+  if (snap.env.lightValid) {
+    tel["lightBrightnessPct"] = serialized(String(snap.env.brightnessPct, 1));
   } else {
     tel["lightBrightnessPct"] = nullptr;
   }
-  tel["lightBand"]     = envBandShort(env.lightBand);
+  tel["lightBand"] = envBandShort(snap.env.lightBand);
 
-  tel["rainRawWet"]        = rain.rawWet;
-  tel["rainWetConfirmed"]  = rain.wetConfirmed;
-  tel["rainAccidentalWet"] = rain.accidentalWet;
-  tel["rainValid"]         = rain.sensorValid;
+  tel["rainRawWet"]        = snap.rain.rawWet;
+  tel["rainWetConfirmed"]  = snap.rain.wetConfirmed;
+  tel["rainAccidentalWet"] = snap.rain.accidentalWet;
+  tel["rainValid"]         = snap.rain.sensorValid;
 
-  tel["reservoirValid"] = reservoir.valid;
-  tel["reservoirState"] = reservoirStateString(reservoir.state);
-  if (reservoir.valid) {
-    tel["reservoirAirGapInches"] = serialized(String(reservoir.airGapInches, 2));
-    tel["reservoirPct"]          = serialized(String(reservoir.waterLevelPct, 1));
+  tel["reservoirValid"]    = snap.reservoir.valid;
+  tel["reservoirState"]    = reservoirStateString(snap.reservoir.state);
+  tel["reservoirSysState"] = reservoirSysStateString(snap.reservoir.sysState);
+  if (snap.reservoir.valid) {
+    tel["reservoirAirGapInches"] = serialized(String(snap.reservoir.airGapInches, 2));
+    tel["reservoirPct"]          = serialized(String(snap.reservoir.waterLevelPct, 1));
   } else {
     tel["reservoirAirGapInches"] = nullptr;
     tel["reservoirPct"]          = nullptr;
@@ -556,11 +1007,11 @@ bool FirebaseClientManager::publishStatusAndTelemetry(
   const CropZoneId zones[3] = {CropZoneId::TOMATO, CropZoneId::CHILI, CropZoneId::EGGPLANT};
   for (int i = 0; i < 3; ++i) {
     JsonObject z = soilObj[cropZoneSlug(zones[i])].to<JsonObject>();
-    z["raw"]        = soil[i].rawAdc;
-    z["valid"]      = soil[i].valid;
-    z["needsWater"] = soil[i].needsWater;
-    if (soil[i].valid) {
-      z["pct"] = serialized(String(soil[i].moisturePct, 1));
+    z["raw"]        = snap.soil[i].rawAdc;
+    z["valid"]      = snap.soil[i].valid;
+    z["needsWater"] = snap.soil[i].needsWater;
+    if (snap.soil[i].valid) {
+      z["pct"] = serialized(String(snap.soil[i].moisturePct, 1));
     } else {
       z["pct"] = nullptr;
     }
@@ -569,17 +1020,17 @@ bool FirebaseClientManager::publishStatusAndTelemetry(
   String body;
   serializeJson(root, body);
 
-  // Use ?print=silent once UTC wall-clock is synced so Firebase returns instant HTTP 204
-  // instead of echoing ~1.2 KB of JSON back over TLS every 4 seconds!
   const bool needClockBootstrap = (time(nullptr) <= 1700000000L);
-  String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
+  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) +
                             (needClockBootstrap ? ".json" : ".json?print=silent"));
   String resp;
-  if (httpRequestJson("PATCH", url, body, resp)) {
+  if (httpRequestJson("PATCH", url, body, resp, snap.actuatorBusy)) {
     lastSuccessfulSyncMs_ = nowMs;
-    ioDiag.firebaseSyncSuccessCnt++;
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+      syncSuccessDelta_++;
+      xSemaphoreGive(mailboxMutex_);
+    }
 
-    // Bootstrap wall-clock UTC time from Firebase's resolved server timestamp if SNTP hasn't synced yet
     if (needClockBootstrap && resp.length() > 16) {
       JsonDocument respDoc;
       if (deserializeJson(respDoc, resp) == DeserializationError::Ok) {
@@ -595,71 +1046,76 @@ bool FirebaseClientManager::publishStatusAndTelemetry(
 
     if (!firstTelemetryPublished_) {
       firstTelemetryPublished_ = true;
-      Serial.printf("[SYNC] Live status & telemetry synced to Firebase (bootId=%s, epoch=%lu)!\n",
-                    provisioning_->bootId(),
-                    static_cast<unsigned long>(provisioning_->ownershipEpoch()));
+      Serial.printf("[SYNC] Live status & telemetry synced on Core 0 (bootId=%s, epoch=%lu)!\n",
+                    snap.bootId,
+                    static_cast<unsigned long>(snap.ownershipEpoch));
     }
     return true;
   }
 
-  ioDiag.firebaseSyncFailCnt++;
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    syncFailDelta_++;
+    xSemaphoreGive(mailboxMutex_);
+  }
   return false;
 }
 
-void FirebaseClientManager::flushPendingEventsAndReports(
+void FirebaseClientManager::flushStagedReportAndEventCore0(
     uint32_t nowMs,
-    EventNotificationManager& events,
-    IrrigationController& irrigation,
-    DiagnosticsMetrics& ioDiag) {
-  if (!ensureValidAuth(nowMs) || !provisioning_) {
-    return;
-  }
-  if (provisioning_->ownershipState() != OwnershipState::OWNED) {
-    return;
-  }
+    const Core1ToCore0Snapshot& snap) {
+  CommandExecutionReport report;
+  bool hasReport = false;
+  DeviceEventRecord ev;
+  bool hasEvent = false;
 
-  for (int r = 0; r < 2; ++r) {
-    CommandExecutionReport report;
-    if (!irrigation.peekPendingCommandReport(report) || !report.hasReport) {
-      break;
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+    if (stagedReportStatus_ == StagedStatus::READY_FOR_CORE0) {
+      report    = stagedReport_;
+      hasReport = true;
     }
+    if (stagedEventStatus_ == StagedStatus::READY_FOR_CORE0) {
+      ev       = stagedEvent_;
+      hasEvent = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
+  }
 
+  if (hasReport && report.hasReport) {
     JsonDocument doc;
     doc["commandId"]        = report.commandId;
     doc["state"]            = report.state;
     doc["reason"]           = report.reason;
     doc["updatedAt"][".sv"] = "timestamp";
-    doc["ownershipEpoch"]   = provisioning_->ownershipEpoch();
+    doc["ownershipEpoch"]   = snap.ownershipEpoch;
 
-    String body;
+    String body, resp;
     serializeJson(doc, body);
-    String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
+    String url = buildRtdbUrl("/devices/" + String(snap.deviceId) +
                               "/commandResults/" + String(report.commandId) + ".json?print=silent");
-    String resp;
-    if (httpRequestJson("PUT", url, body, resp)) {
-      irrigation.popOldestCommandReport();
+    int httpCode = 0;
+    const bool ok = httpRequestJson("PUT", url, body, resp, snap.actuatorBusy, &httpCode);
+    if (ok && report.isTerminal()) {
+      String delUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
+                                   "/commandRequests/" + String(report.commandId) + ".json?print=silent");
+      String delResp;
+      httpRequestJson("DELETE", delUrl, "", delResp, snap.actuatorBusy);
+    }
+    if (ok) {
       lastSuccessfulSyncMs_ = nowMs;
-      ioDiag.firebaseSyncSuccessCnt++;
-
-      // Delete processed commandRequest ONLY AFTER terminal result (DONE/REJECTED/ABORTED) is safely stored!
-      if (report.isTerminal()) {
-        String delUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                                     "/commandRequests/" + String(report.commandId) + ".json?print=silent");
-        String delResp;
-        httpRequestJson("DELETE", delUrl, "", delResp);
+    }
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+      if (ok) {
+        stagedReportStatus_ = StagedStatus::SENT_OK;
+        syncSuccessDelta_++;
+      } else {
+        stagedReportStatus_ = StagedStatus::FAILED_TRANSIENT;
+        syncFailDelta_++;
       }
-    } else {
-      ioDiag.firebaseSyncFailCnt++;
-      break;  // Retain report in queue so terminal state is never lost
+      xSemaphoreGive(mailboxMutex_);
     }
   }
 
-  for (int i = 0; i < 2; ++i) {
-    DeviceEventRecord ev;
-    if (!events.peekNextPending(ev)) {
-      break;
-    }
-
+  if (hasEvent) {
     JsonDocument evDoc;
     evDoc["eventId"]          = ev.eventId;
     evDoc["type"]             = ev.type;
@@ -669,171 +1125,101 @@ void FirebaseClientManager::flushPendingEventsAndReports(
     evDoc["crop"]             = strlen(ev.crop) > 0 ? ev.crop : nullptr;
     evDoc["dedupeKey"]        = ev.dedupeKey;
     evDoc["createdAt"][".sv"] = "timestamp";
-    // Always use current live ownershipEpoch so events queued during early boot match /meta!
-    evDoc["ownershipEpoch"]   = provisioning_->ownershipEpoch();
+    evDoc["ownershipEpoch"]   = snap.ownershipEpoch;
     if (!isnan(ev.primaryValue)) {
       evDoc["value"] = serialized(String(ev.primaryValue, 1));
     }
 
-    String evBody;
+    String evBody, evResp;
     serializeJson(evDoc, evBody);
-
-    String evUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
+    String evUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
                                 "/events/" + String(ev.eventId) + ".json?print=silent");
-    String evResp;
-    if (httpRequestJson("PUT", evUrl, evBody, evResp)) {
-      events.popOldestPending();
+    int httpCode = 0;
+    const bool ok = httpRequestJson("PUT", evUrl, evBody, evResp, snap.actuatorBusy, &httpCode);
+    if (ok) {
       lastSuccessfulSyncMs_ = nowMs;
-      ioDiag.firebaseSyncSuccessCnt++;
-    } else {
-      ioDiag.firebaseSyncFailCnt++;
-      // Drop unaccepted/duplicate event so it never blocks the queue or loops 401 forever
-      events.popOldestPending();
-      break;
+    }
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+      if (ok) {
+        stagedEventStatus_ = StagedStatus::SENT_OK;
+        syncSuccessDelta_++;
+      } else if (httpCode >= 400 && httpCode < 500) {
+        // Duplicate/rule-rejected event: drop so it never blocks later alerts
+        stagedEventStatus_ = StagedStatus::FAILED_PERMANENT;
+        syncFailDelta_++;
+      } else {
+        // Transport drop: retain in Core 1 queue (still purgeable if refilled before reconnect!)
+        stagedEventStatus_ = StagedStatus::FAILED_TRANSIENT;
+        syncFailDelta_++;
+      }
+      xSemaphoreGive(mailboxMutex_);
     }
   }
 }
 
-void FirebaseClientManager::pollPendingCommandsOnly(
-    uint32_t nowMs,
-    const RuntimeConfig& cfg,
-    IrrigationController& irrigation,
-    BuzzerManager& buzzer) {
-  if (!ensureValidAuth(nowMs) || !provisioning_) {
-    return;
-  }
-  if (provisioning_->ownershipState() != OwnershipState::OWNED) {
-    return;
-  }
-  syncPendingCommands(nowMs, cfg, irrigation, buzzer);
-}
+void FirebaseClientManager::syncMetaNodeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap) {
+  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/meta.json");
 
-void FirebaseClientManager::pollConfigOnly(
-    uint32_t nowMs,
-    RuntimeConfig& ioConfig,
-    RelayController& relays,
-    BuzzerManager& buzzer) {
-  if (!ensureValidAuth(nowMs) || !provisioning_) {
-    return;
-  }
-  if (provisioning_->ownershipState() != OwnershipState::OWNED) {
-    return;
-  }
-  syncConfigNode(ioConfig, relays, buzzer);
-}
-
-void FirebaseClientManager::pollMetaOnly(
-    uint32_t nowMs,
-    RuntimeConfig& ioConfig,
-    RelayController& relays,
-    IrrigationController& irrigation,
-    BuzzerManager& buzzer,
-    EventNotificationManager& events,
-    LcdManager& lcd) {
-  if (!ensureValidAuth(nowMs) || !provisioning_) {
-    return;
-  }
-  syncMetaNode(nowMs, ioConfig, relays, irrigation, buzzer, events, lcd);
-
-  if (provisioning_->isResetAckPendingToCloud()) {
-    if (sendResetAckToBackend(nowMs)) {
-      resetRtdbConnection();
-      provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
-    }
-  }
-}
-
-void FirebaseClientManager::pollWeatherOnly(uint32_t nowMs, RainWeatherManager& rainWeather) {
-  if (!ensureValidAuth(nowMs) || !provisioning_) {
-    return;
-  }
-  if (provisioning_->ownershipState() != OwnershipState::OWNED) {
-    return;
-  }
-  syncWeatherNode(nowMs, rainWeather);
-}
-
-void FirebaseClientManager::pollCloudControlAndWeather(
-    uint32_t nowMs,
-    RuntimeConfig& ioConfig,
-    RelayController& relays,
-    IrrigationController& irrigation,
-    RainWeatherManager& rainWeather,
-    BuzzerManager& buzzer,
-    EventNotificationManager& events,
-    LcdManager& lcd,
-    DiagnosticsMetrics& ioDiag) {
-  (void)ioDiag;
-  pollMetaOnly(nowMs, ioConfig, relays, irrigation, buzzer, events, lcd);
-  if (!provisioning_ || provisioning_->ownershipState() != OwnershipState::OWNED) {
-    return;
-  }
-  pollWeatherOnly(nowMs, rainWeather);
-  pollConfigOnly(nowMs, ioConfig, relays, buzzer);
-  pollPendingCommandsOnly(nowMs, ioConfig, irrigation, buzzer);
-}
-
-void FirebaseClientManager::syncMetaNode(
-    uint32_t nowMs,
-    RuntimeConfig& ioConfig,
-    RelayController& relays,
-    IrrigationController& irrigation,
-    BuzzerManager& buzzer,
-    EventNotificationManager& events,
-    LcdManager& lcd) {
-  String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) + "/meta.json");
-
-  // While in CLAIM_PENDING (Wi-Fi verified, awaiting Android completeDeviceClaim), publish ONLY a
-  // non-owning wifiVerifiedEpoch stamp so Android's fast REST check immediately confirms ESP32 is
-  // online via the router — WITHOUT setting ownershipState="OWNED" or claiming an owner!
-  if (provisioning_->isWifiVerifiedMarkerPending()) {
+  if (snap.wifiVerifiedMarkerPending) {
     JsonDocument verifyDoc;
-    verifyDoc["deviceId"]           = provisioning_->deviceId();
-    verifyDoc["wifiVerifiedEpoch"]  = provisioning_->ownershipEpoch();
-    verifyDoc["wifiVerifiedBootId"] = provisioning_->bootId();
+    verifyDoc["deviceId"]              = snap.deviceId;
+    verifyDoc["wifiVerifiedEpoch"]     = snap.ownershipEpoch;
+    verifyDoc["wifiVerifiedBootId"]    = snap.bootId;
     verifyDoc["wifiVerifiedAt"][".sv"] = "timestamp";
     String verifyBody, verifyResp;
     serializeJson(verifyDoc, verifyBody);
-    if (httpRequestJson("PATCH", url, verifyBody, verifyResp)) {
-      provisioning_->markWifiVerifiedMarkerSent();
+    if (httpRequestJson("PATCH", url, verifyBody, verifyResp, snap.actuatorBusy)) {
+      if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+        wifiVerifiedMarkerSentEvent_ = true;
+        xSemaphoreGive(mailboxMutex_);
+      }
       Serial.printf("[PROV] Published non-owning wifiVerifiedEpoch=%lu stamp to Firebase /meta.\n",
-                    static_cast<unsigned long>(provisioning_->ownershipEpoch()));
+                    static_cast<unsigned long>(snap.ownershipEpoch));
     }
   }
 
   String resp;
-  if (!httpRequestJson("GET", url, "", resp)) {
+  if (!httpRequestJson("GET", url, "", resp, snap.actuatorBusy)) {
     return;
   }
 
-  cloudMetaVerifiedThisBoot_ = true;
-  JsonDocument doc;
-  const bool metaMissing = (deserializeJson(doc, resp) != DeserializationError::Ok || doc.isNull());
-  if (metaMissing) {
-    // If Firebase /meta does not exist at all while ESP32 locally thought it was OWNED,
-    // there is NO owner in Firebase — release local ownership & re-open SPC-SETUP!
-    if (provisioning_->ownershipState() == OwnershipState::OWNED) {
-      Serial.println(F("[PROV] Cloud /meta missing while local state=OWNED — releasing to UNCLAIMED & re-opening SPC-SETUP!"));
-      provisioning_->initiateResetPendingLifecycle(
-          provisioning_->ownershipEpoch(), relays, irrigation, buzzer, events);
-      resetRtdbConnection();
-      provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
+  String trimmed = resp;
+  trimmed.trim();
+
+  // Captive-portal safety: ONLY treat /meta as deleted when Firebase returns exact literal "null"
+  // across 2 consecutive checks — NEVER when deserializeJson fails on captive-portal HTML!
+  if (trimmed == "null") {
+    cloudMetaVerifiedThisBoot_ = true;
+    if (consecutiveNullMetaCount_ < 10) {
+      consecutiveNullMetaCount_++;
+    }
+    if (consecutiveNullMetaCount_ >= 2 && snap.ownershipState == OwnershipState::OWNED) {
+      CloudMetaUpdate upd;
+      upd.pending              = true;
+      upd.metaMissingConfirmed = true;
+      upd.ownershipEpoch       = snap.ownershipEpoch;
+      if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        pendingMetaUpdate_ = upd;
+        xSemaphoreGive(mailboxMutex_);
+      }
     }
     return;
   }
 
-  const char* stateStr      = doc["ownershipState"] | "UNCLAIMED";
-  const char* ownerUidStr   = doc["ownerUid"] | "";
-  const bool  hasRealOwner  = (strlen(ownerUidStr) > 0);
-  uint32_t    epoch         = doc["ownershipEpoch"] | 0;
-  bool        resetReq      = doc["resetRequired"] | false;
-  const char* cloudDispName = doc["displayName"] | "";
+  JsonDocument doc;
+  if (deserializeJson(doc, trimmed) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    Serial.println(F("[PROV] WARNING: Ignoring non-JSON /meta response (captive portal / proxy)."));
+    return;
+  }
+
+  consecutiveNullMetaCount_  = 0;
+  cloudMetaVerifiedThisBoot_ = true;
 
   if (!doc["location"]["lat"].isNull() && !doc["location"]["lon"].isNull()) {
-    const float newLat = doc["location"]["lat"].as<float>();
-    const float newLon = doc["location"]["lon"].as<float>();
+    const float newLat       = doc["location"]["lat"].as<float>();
+    const float newLon       = doc["location"]["lon"].as<float>();
     const char* cloudLocName = doc["location"]["name"] | "";
-    const bool validCoords = (fabsf(newLat) > 0.0001f || fabsf(newLon) > 0.0001f);
+    const bool validCoords   = (fabsf(newLat) > 0.0001f || fabsf(newLon) > 0.0001f);
     if (validCoords) {
       const bool coordsChanged = !ownerLocationLoaded_ ||
                                  fabsf(newLat - deviceLat_) > 0.0005f ||
@@ -845,7 +1231,6 @@ void FirebaseClientManager::syncMetaNode(
         snprintf(deviceLocationName_, sizeof(deviceLocationName_), "%s", cloudLocName);
       }
       if (coordsChanged) {
-        // Force immediate weather refresh for the Owner's updated mobile GPS location
         lastDirectWeatherAtMs_   = 0;
         weatherRefreshRequested_ = true;
         Serial.printf("[WEATHER] Adopted Owner GPS location: '%s' (lat=%.4f, lon=%.4f)\n",
@@ -855,64 +1240,30 @@ void FirebaseClientManager::syncMetaNode(
     }
   }
 
-  // 1. Explicit Factory Reset / Unclaim requested by Owner
-  if (resetReq || strcmp(stateStr, "RESET_PENDING") == 0) {
-    provisioning_->handleCloudMetaSnapshot(
-        "RESET_PENDING", epoch, true, ioConfig, relays, irrigation, buzzer, events, lcd);
-    lastSuccessfulSyncMs_ = nowMs;
-    return;
-  }
+  CloudMetaUpdate upd;
+  upd.pending              = true;
+  upd.metaMissingConfirmed = false;
+  snprintf(upd.ownershipState, sizeof(upd.ownershipState), "%s", doc["ownershipState"] | "UNCLAIMED");
+  snprintf(upd.ownerUid, sizeof(upd.ownerUid), "%s", doc["ownerUid"] | "");
+  upd.hasRealOwner         = (strlen(upd.ownerUid) > 0);
+  upd.ownershipEpoch       = doc["ownershipEpoch"] | 0;
+  upd.resetRequired        = doc["resetRequired"] | false;
+  snprintf(upd.displayName, sizeof(upd.displayName), "%s", doc["displayName"] | "");
 
-  // 2. Verified Active Owner in Firebase (`ownershipState == "OWNED"` AND non-empty `ownerUid`)
-  if (strcmp(stateStr, "OWNED") == 0 && hasRealOwner) {
-    if (strlen(cloudDispName) > 0 && strcmp(cloudDispName, provisioning_->displayName()) != 0) {
-      provisioning_->saveDisplayName(cloudDispName);
-    }
-    const uint32_t adoptEpoch = (epoch > 0) ? epoch : provisioning_->ownershipEpoch();
-    provisioning_->handleCloudMetaSnapshot(
-        "OWNED", adoptEpoch, false, ioConfig, relays, irrigation, buzzer, events, lcd);
-    lastSuccessfulSyncMs_ = nowMs;
-    return;
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+    pendingMetaUpdate_ = upd;
+    xSemaphoreGive(mailboxMutex_);
   }
-
-  // 3. If currently in CLAIM_PENDING (waiting for Android app to write ownerUid + OWNED),
-  //    keep waiting cleanly (up to the 75s CLAIM_PENDING_TIMEOUT_MS rollback watchdog).
-  if (provisioning_->ownershipState() == OwnershipState::CLAIM_PENDING) {
-    lastSuccessfulSyncMs_ = nowMs;
-    return;
-  }
-
-  // 4. Orphan / Unowned Recovery:
-  //    If ESP32 locally thinks it is OWNED, yet Firebase /meta is UNCLAIMED, CLAIM_PENDING,
-  //    or OWNED WITHOUT an ownerUid, immediately release local ownership and re-open SPC-SETUP!
-  if (provisioning_->ownershipState() == OwnershipState::OWNED) {
-    Serial.printf("[PROV] Cloud /meta has NO owner (state=%s, ownerUid='%s') — releasing local OWNED state and re-opening SPC-SETUP!\n",
-                  stateStr, ownerUidStr);
-    const uint32_t targetEp = (epoch > provisioning_->ownershipEpoch()) ? epoch : provisioning_->ownershipEpoch();
-    provisioning_->initiateResetPendingLifecycle(targetEp, relays, irrigation, buzzer, events);
-    if (strcmp(stateStr, "OWNED") == 0 && !hasRealOwner) {
-      sendResetAckToBackend(nowMs);
-    }
-    resetRtdbConnection();
-    provisioning_->finalizeLocalUnclaimAndEnterSetup(ioConfig, true, &irrigation, &lcd);
-    lastSuccessfulSyncMs_ = nowMs;
-    return;
-  }
-
-  provisioning_->handleCloudMetaSnapshot(
-      stateStr, epoch, resetReq, ioConfig, relays, irrigation, buzzer, events, lcd);
   lastSuccessfulSyncMs_ = nowMs;
 }
 
-void FirebaseClientManager::syncWeatherNode(uint32_t nowMs, RainWeatherManager& rainWeather) {
-  // Weather coordinates come strictly from the Owner's mobile GPS saved in /meta/location
-  // (never from ESP32 Wi-Fi IP geolocation).
-  // 1. Check RTDB /weather cache (written by Owner's app, ESP32, or Cloud Function)
-  String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) + "/weather.json");
+void FirebaseClientManager::syncWeatherNodeCore0(uint32_t nowMs,
+                                                 const Core1ToCore0Snapshot& snap) {
+  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/weather.json");
   String resp;
   bool needDirectFetch = false;
 
-  if (httpRequestJson("GET", url, "", resp)) {
+  if (httpRequestJson("GET", url, "", resp, snap.actuatorBusy)) {
     JsonDocument doc;
     if (deserializeJson(doc, resp) == DeserializationError::Ok && !doc.isNull()) {
       bool        valid      = doc["valid"] | false;
@@ -933,24 +1284,33 @@ void FirebaseClientManager::syncWeatherNode(uint32_t nowMs, RainWeatherManager& 
         snprintf(deviceLocationName_, sizeof(deviceLocationName_), "%s", locName);
       }
 
-      uint64_t nowEpoch = currentEpochMs();
+      const uint64_t nowEpoch = currentEpochMs();
       if (validUntil == 0 ||
           (nowEpoch > 1700000000000ULL && validUntil > 1700000000000ULL && nowEpoch > validUntil)) {
-        valid = false;
+        valid           = false;
         needDirectFetch = true;
       }
 
       if (!valid || probPct < 0) {
         needDirectFetch = true;
       } else {
-        // Only refresh uptime timestamp when RTDB actually contains a NEWER snapshot (avoid masking stale data!)
-        if (fetchedAt != lastCloudWeatherFetched_ || !rainWeather.weather().valid) {
+        if (fetchedAt != lastCloudWeatherFetched_ || !snap.weather.valid) {
           lastCloudWeatherFetched_ = fetchedAt;
-          rainWeather.updateWeatherSnapshot(
-              valid, probPct, fetchedAt, validUntil, nowMs, winLabel,
-              strlen(locName) > 0 ? locName : deviceLocationName_);
+          CloudWeatherUpdate wUpd;
+          wUpd.pending           = true;
+          wUpd.valid             = valid;
+          wUpd.probabilityPct    = probPct;
+          wUpd.fetchedAtEpochMs  = fetchedAt;
+          wUpd.validUntilEpochMs = validUntil;
+          wUpd.receivedAtMs      = nowMs;
+          snprintf(wUpd.windowLabel, sizeof(wUpd.windowLabel), "%s", winLabel);
+          snprintf(wUpd.locationName, sizeof(wUpd.locationName), "%s",
+                   strlen(locName) > 0 ? locName : deviceLocationName_);
+          if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+            pendingWeatherUpdate_ = wUpd;
+            xSemaphoreGive(mailboxMutex_);
+          }
         }
-        // Still schedule periodic 15-min direct Open-Meteo refresh using Owner's exact coordinates
         if (lastDirectWeatherAtMs_ == 0 ||
             uint32_t(nowMs - lastDirectWeatherAtMs_) >= DIRECT_WEATHER_FETCH_PERIOD_MS) {
           needDirectFetch = true;
@@ -963,27 +1323,26 @@ void FirebaseClientManager::syncWeatherNode(uint32_t nowMs, RainWeatherManager& 
     needDirectFetch = true;
   }
 
-  // 2. Fetch live 3-hour rain probability directly from Open-Meteo using Owner's saved GPS coordinates
   const bool retryReady = (lastDirectWeatherRetryMs_ == 0) ||
                           (uint32_t(nowMs - lastDirectWeatherRetryMs_) >= DIRECT_WEATHER_RETRY_MS);
   const bool periodicDue = (lastDirectWeatherAtMs_ == 0) ||
                            (uint32_t(nowMs - lastDirectWeatherAtMs_) >= DIRECT_WEATHER_FETCH_PERIOD_MS);
-  if (needDirectFetch && retryReady && (periodicDue || !rainWeather.weather().valid)) {
+  if (needDirectFetch && retryReady && (periodicDue || !snap.weather.valid)) {
     lastDirectWeatherRetryMs_ = nowMs;
-    if (fetchOpenMeteoDirectAndCache(nowMs, rainWeather)) {
+    if (fetchOpenMeteoDirectAndCache(nowMs, snap)) {
       lastDirectWeatherAtMs_ = nowMs;
     }
   }
 }
 
 bool FirebaseClientManager::fetchOpenMeteoDirectAndCache(uint32_t nowMs,
-                                                         RainWeatherManager& rainWeather) {
+                                                         const Core1ToCore0Snapshot& snap) {
   String omUrl = String("https://api.open-meteo.com/v1/forecast?latitude=") +
                  String(deviceLat_, 4) + "&longitude=" + String(deviceLon_, 4) +
                  "&hourly=precipitation_probability&forecast_hours=3&timezone=auto";
 
   String omResp;
-  if (!httpRequestJson("GET", omUrl, "", omResp)) {
+  if (!httpRequestJson("GET", omUrl, "", omResp, snap.actuatorBusy)) {
     Serial.println(F("[WEATHER] Direct Open-Meteo fetch failed (will retry in 30s)."));
     return false;
   }
@@ -1006,16 +1365,29 @@ bool FirebaseClientManager::fetchOpenMeteoDirectAndCache(uint32_t nowMs,
   }
   maxProb = constrain(maxProb, 0, 100);
 
-  uint64_t nowEpoch   = currentEpochMs();
-  uint64_t validUntil = nowEpoch + Config::DEFAULT_WEATHER_MAX_AGE_MS;
-  const char* locStr  = (deviceLocationName_[0] != '\0') ? deviceLocationName_ : "Manila, PH";
+  const uint64_t nowEpoch   = currentEpochMs();
+  const uint64_t validUntil = nowEpoch + Config::DEFAULT_WEATHER_MAX_AGE_MS;
+  const char* locStr        = (deviceLocationName_[0] != '\0') ? deviceLocationName_ : "Manila, PH";
 
   lastCloudWeatherFetched_ = nowEpoch;
-  rainWeather.updateWeatherSnapshot(true, maxProb, nowEpoch, validUntil, nowMs, "NEXT 3 H", locStr);
+
+  CloudWeatherUpdate wUpd;
+  wUpd.pending           = true;
+  wUpd.valid             = true;
+  wUpd.probabilityPct    = maxProb;
+  wUpd.fetchedAtEpochMs  = nowEpoch;
+  wUpd.validUntilEpochMs = validUntil;
+  wUpd.receivedAtMs      = nowMs;
+  snprintf(wUpd.windowLabel, sizeof(wUpd.windowLabel), "%s", "NEXT 3 H");
+  snprintf(wUpd.locationName, sizeof(wUpd.locationName), "%s", locStr);
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+    pendingWeatherUpdate_ = wUpd;
+    xSemaphoreGive(mailboxMutex_);
+  }
+
   Serial.printf("[WEATHER] Open-Meteo (%s, %.4f, %.4f): 3h max rainProbabilityPct=%d%%\n",
                 locStr, deviceLat_, deviceLon_, maxProb);
 
-  // Cache snapshot + Wi-Fi location back to RTDB /devices/{deviceId}/weather so Android Dashboard shows it
   JsonDocument cacheDoc;
   cacheDoc["provider"]           = "open-meteo-esp32";
   cacheDoc["valid"]              = true;
@@ -1028,59 +1400,47 @@ bool FirebaseClientManager::fetchOpenMeteoDirectAndCache(uint32_t nowMs,
   cacheDoc["fetchedAt"]          = nowEpoch;
   cacheDoc["validUntil"]         = validUntil;
 
-  String cacheBody;
+  String cacheBody, rtdbResp;
   serializeJson(cacheDoc, cacheBody);
-  String rtdbUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) + "/weather.json");
-  String rtdbResp;
-  httpRequestJson("PUT", rtdbUrl, cacheBody, rtdbResp);
+  String rtdbUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/weather.json");
+  httpRequestJson("PUT", rtdbUrl, cacheBody, rtdbResp, snap.actuatorBusy);
   return true;
 }
 
-void FirebaseClientManager::syncConfigNode(RuntimeConfig& ioConfig,
-                                           RelayController& relays,
-                                           BuzzerManager& buzzer) {
-  String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) + "/config.json");
+void FirebaseClientManager::syncConfigNodeCore0(const Core1ToCore0Snapshot& snap) {
+  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/config.json");
   String resp;
-  if (!httpRequestJson("GET", url, "", resp)) {
+  if (!httpRequestJson("GET", url, "", resp, snap.actuatorBusy)) {
     return;
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, resp) != DeserializationError::Ok || doc.isNull()) {
+  if (deserializeJson(doc, resp) != DeserializationError::Ok || !doc.is<JsonObject>()) {
     return;
   }
 
-  const float prevResFull  = ioConfig.reservoirFullGapIn;
-  const float prevResEmpty = ioConfig.reservoirEmptyGapIn;
-
+  RuntimeConfig nextCfg = snap.cfg;
   const char* modeStr = doc["mode"] | "OUTDOOR";
-  ioConfig.mode = (strcmp(modeStr, "INDOOR") == 0) ? DeviceMode::INDOOR : DeviceMode::OUTDOOR;
-  ioConfig.autoIrrigationEnabled = doc["autoIrrigationEnabled"] | ioConfig.autoIrrigationEnabled;
-  ioConfig.rainThresholdPct     = doc["rainThresholdPct"] | ioConfig.rainThresholdPct;
-  ioConfig.wetConfirmMs         = doc["wetConfirmMs"] | ioConfig.wetConfirmMs;
-  ioConfig.dryRecoverMs         = doc["dryRecoverMs"] | ioConfig.dryRecoverMs;
-  ioConfig.reservoirFullGapIn   = doc["reservoirFullGapIn"] | ioConfig.reservoirFullGapIn;
-  ioConfig.reservoirEmptyGapIn  = doc["reservoirEmptyGapIn"] | ioConfig.reservoirEmptyGapIn;
-  ioConfig.reservoirLowPct      = doc["reservoirLowPct"] | ioConfig.reservoirLowPct;
-  ioConfig.reservoirCriticalPct = doc["reservoirCriticalPct"] | ioConfig.reservoirCriticalPct;
-  ioConfig.tempHighC            = doc["tempHighC"] | ioConfig.tempHighC;
-  ioConfig.humLowRh             = doc["humLowRh"] | ioConfig.humLowRh;
-  ioConfig.lightHighPct         = doc["lightHighPct"] | ioConfig.lightHighPct;
-  ioConfig.lightLowPct          = doc["lightLowPct"] | ioConfig.lightLowPct;
-  ioConfig.buzzerMuted          = doc["buzzerMuted"] | ioConfig.buzzerMuted;
-  buzzer.setMuted(ioConfig.buzzerMuted);
+  nextCfg.mode = (strcmp(modeStr, "INDOOR") == 0) ? DeviceMode::INDOOR : DeviceMode::OUTDOOR;
+  nextCfg.autoIrrigationEnabled = doc["autoIrrigationEnabled"] | nextCfg.autoIrrigationEnabled;
+  nextCfg.rainThresholdPct      = constrain(doc["rainThresholdPct"] | nextCfg.rainThresholdPct, 10, 100);
+  nextCfg.rainWetIsLow          = doc["rainWetIsLow"] | nextCfg.rainWetIsLow;
+  nextCfg.wetConfirmMs          = constrain(doc["wetConfirmMs"] | nextCfg.wetConfirmMs, 5000UL, 300000UL);
+  nextCfg.dryRecoverMs          = constrain(doc["dryRecoverMs"] | nextCfg.dryRecoverMs, 30000UL, 3600000UL);
+  nextCfg.reservoirFullGapIn    = doc["reservoirFullGapIn"] | nextCfg.reservoirFullGapIn;
+  nextCfg.reservoirEmptyGapIn   = doc["reservoirEmptyGapIn"] | nextCfg.reservoirEmptyGapIn;
+  nextCfg.reservoirLowPct       = doc["reservoirLowPct"] | nextCfg.reservoirLowPct;
+  nextCfg.reservoirCriticalPct  = doc["reservoirCriticalPct"] | nextCfg.reservoirCriticalPct;
+  nextCfg.reservoirRecoverPct   = constrain(doc["reservoirRecoverPct"] | nextCfg.reservoirRecoverPct, 15.0f, 80.0f);
+  nextCfg.tempHighC             = doc["tempHighC"] | nextCfg.tempHighC;
+  nextCfg.humLowRh              = doc["humLowRh"] | nextCfg.humLowRh;
+  nextCfg.lightHighPct          = doc["lightHighPct"] | nextCfg.lightHighPct;
+  nextCfg.lightLowPct           = doc["lightLowPct"] | nextCfg.lightLowPct;
+  nextCfg.buzzerMuted           = doc["buzzerMuted"] | nextCfg.buzzerMuted;
 
-  bool calibrationChanged =
-      (fabsf(ioConfig.reservoirFullGapIn - prevResFull) > 0.001f) ||
-      (fabsf(ioConfig.reservoirEmptyGapIn - prevResEmpty) > 0.001f);
-
-  // Always keep physical 4-channel relay outputs ENABLED so an older cloud /config
-  // with "physicalLoadsEnabled": false never silently turns off valves & pump.
-  ioConfig.physicalLoadsEnabled = true;
-  relays.setPhysicalLoadsEnabled(true);
-  if (!doc["physicalLoadsEnabled"].isNull() && !doc["physicalLoadsEnabled"].as<bool>()) {
-    String fixResp;
-    httpRequestJson("PATCH", url, "{\"physicalLoadsEnabled\":true}", fixResp);
+  const bool hasLoadsField = !doc["physicalLoadsEnabled"].isNull();
+  if (hasLoadsField) {
+    nextCfg.physicalLoadsEnabled = doc["physicalLoadsEnabled"].as<bool>();
   }
 
   JsonObject crops = doc["crops"];
@@ -1089,41 +1449,70 @@ void FirebaseClientManager::syncConfigNode(RuntimeConfig& ioConfig,
     for (int i = 0; i < 3; ++i) {
       JsonObject c = crops[slugs[i]];
       if (!c.isNull()) {
-        const int prevDry = ioConfig.zones[i].dryRaw;
-        const int prevWet = ioConfig.zones[i].wetRaw;
-        ioConfig.zones[i].enabled           = c["enabled"] | ioConfig.zones[i].enabled;
-        ioConfig.zones[i].dryRaw            = c["dryRaw"] | ioConfig.zones[i].dryRaw;
-        ioConfig.zones[i].wetRaw            = c["wetRaw"] | ioConfig.zones[i].wetRaw;
-        ioConfig.zones[i].startThresholdPct = c["startPct"] | ioConfig.zones[i].startThresholdPct;
-        ioConfig.zones[i].stopThresholdPct  = c["stopPct"] | ioConfig.zones[i].stopThresholdPct;
-        ioConfig.zones[i].pulseDurationMs   = c["pulseMs"] | ioConfig.zones[i].pulseDurationMs;
-        ioConfig.zones[i].maxPumpOnMs       = c["maxRuntimeMs"] | ioConfig.zones[i].maxPumpOnMs;
-        ioConfig.zones[i].cooldownMs        = c["cooldownMs"] | ioConfig.zones[i].cooldownMs;
-        if (ioConfig.zones[i].dryRaw != prevDry || ioConfig.zones[i].wetRaw != prevWet) {
-          calibrationChanged = true;
+        nextCfg.zones[i].enabled           = c["enabled"] | nextCfg.zones[i].enabled;
+        nextCfg.zones[i].dryRaw            = c["dryRaw"] | nextCfg.zones[i].dryRaw;
+        nextCfg.zones[i].wetRaw            = c["wetRaw"] | nextCfg.zones[i].wetRaw;
+        nextCfg.zones[i].startThresholdPct = c["startPct"] | nextCfg.zones[i].startThresholdPct;
+        nextCfg.zones[i].stopThresholdPct  = c["stopPct"] | nextCfg.zones[i].stopThresholdPct;
+        nextCfg.zones[i].maxPumpOnMs       = constrain(c["maxRuntimeMs"] | nextCfg.zones[i].maxPumpOnMs,
+                                                       Config::MIN_VALID_PULSE_MS,
+                                                       Config::GLOBAL_HARD_MAX_PUMP_ON_MS);
+        nextCfg.zones[i].cooldownMs        = constrain(c["cooldownMs"] | nextCfg.zones[i].cooldownMs,
+                                                       10000UL, 3600000UL);
+
+        // STRICT MILLISECOND VALIDATION: NEVER interpret 1..60 as seconds!
+        if (!c["pulseMs"].isNull()) {
+          const int64_t rawPulse = c["pulseMs"].as<int64_t>();
+          if (rawPulse >= static_cast<int64_t>(Config::MIN_VALID_PULSE_MS) &&
+              rawPulse <= static_cast<int64_t>(nextCfg.zones[i].maxPumpOnMs)) {
+            nextCfg.zones[i].pulseDurationMs = static_cast<uint32_t>(rawPulse);
+          } else {
+            Serial.printf("[CONFIG] WARNING: Zone %s rejected invalid pulseMs=%lld (expected %lu..%lu ms; raw seconds never auto-converted). Keeping %lu ms.\n",
+                          slugs[i],
+                          static_cast<long long>(rawPulse),
+                          static_cast<unsigned long>(Config::MIN_VALID_PULSE_MS),
+                          static_cast<unsigned long>(nextCfg.zones[i].maxPumpOnMs),
+                          static_cast<unsigned long>(nextCfg.zones[i].pulseDurationMs));
+          }
         }
       }
     }
   }
-  // CRITICAL: Only commit to SPI NVS Flash when calibration actually changed!
-  // Unconditional flash writes mask Wi-Fi interrupts and cause random packet drops & disconnects.
-  if (calibrationChanged) {
-    provisioning_->saveHardwareCalibration(ioConfig);
+
+  CloudConfigUpdate cfgUpd;
+  cfgUpd.pending               = true;
+  cfgUpd.cfg                   = nextCfg;
+  cfgUpd.hasPhysicalLoadsField = hasLoadsField;
+  cfgUpd.physicalLoadsEnabled  = nextCfg.physicalLoadsEnabled;
+
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+    pendingConfigUpdate_ = cfgUpd;
+    xSemaphoreGive(mailboxMutex_);
   }
 }
 
-void FirebaseClientManager::syncPendingCommands(
-    uint32_t nowMs,
-    const RuntimeConfig& cfg,
-    IrrigationController& irrigation,
-    BuzzerManager& buzzer) {
-  String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) + "/commandRequests.json");
+bool FirebaseClientManager::isCmdInSnapshotProcessed(const Core1ToCore0Snapshot& snap,
+                                                     const char* cmdId) const {
+  if (!cmdId || cmdId[0] == '\0') return false;
+  if (strcmp(snap.activeCommandId, cmdId) == 0) return true;
+  for (size_t i = 0; i < Config::PROCESSED_CMD_RING_SIZE; ++i) {
+    if (snap.processedCmdIds[i][0] != '\0' &&
+        strcmp(snap.processedCmdIds[i], cmdId) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void FirebaseClientManager::syncPendingCommandsCore0(uint32_t nowMs,
+                                                     const Core1ToCore0Snapshot& snap) {
+  (void)nowMs;
+  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/commandRequests.json");
   String resp;
-  if (!httpRequestJson("GET", url, "", resp)) {
+  if (!httpRequestJson("GET", url, "", resp, snap.actuatorBusy)) {
     return;
   }
 
-  // Fast exit on empty queue ("null" / "{}") — zero JSON allocator overhead on idle polls!
   if (resp.length() <= 4 || resp == "null" || resp == "{}") {
     return;
   }
@@ -1136,25 +1525,26 @@ void FirebaseClientManager::syncPendingCommands(
   const uint64_t nowEpoch = currentEpochMs();
   bool cleanedOneLegacy = false;
 
+  CommandRequest parsedBatch[Config::INBOUND_CMD_QUEUE_CAPACITY];
+  size_t parsedCount = 0;
+
   for (JsonPair kv : doc.as<JsonObject>()) {
     const char* cmdKey = kv.key().c_str();
-    if (!cmdKey || cmdKey[0] == '\0') {
-      continue;
-    }
+    if (!cmdKey || cmdKey[0] == '\0') continue;
+
     JsonObject cmdObj = kv.value().as<JsonObject>();
     const char* state = cmdObj["state"] | "PENDING";
 
     if (strcmp(state, "PROCESSED") == 0) {
-      // Safely prune stale PROCESSED entries left by older firmware only after confirming commandResults exists
       const uint64_t expMs = cmdObj["expiresAt"] | 0ULL;
-      const bool isActiveCmd = (strcmp(irrigation.activeCommandId(), cmdKey) == 0);
-      if (!actuatorBusy_ && !cleanedOneLegacy && !isActiveCmd && !irrigation.hasPendingCommandReports() &&
+      const bool isActiveCmd = (strcmp(snap.activeCommandId, cmdKey) == 0);
+      if (!snap.actuatorBusy && !cleanedOneLegacy && !isActiveCmd && !snap.hasPendingReports &&
           nowEpoch > 1700000000000ULL && (expMs == 0ULL || nowEpoch > expMs + 60000ULL)) {
         cleanedOneLegacy = true;
-        String resUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
+        String resUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
                                      "/commandResults/" + String(cmdKey) + ".json");
         String existingRes;
-        bool resultRecorded = httpRequestJson("GET", resUrl, "", existingRes) &&
+        bool resultRecorded = httpRequestJson("GET", resUrl, "", existingRes, false) &&
                               existingRes.length() > 4 && existingRes != "null";
         if (!resultRecorded) {
           JsonDocument archDoc;
@@ -1162,16 +1552,16 @@ void FirebaseClientManager::syncPendingCommands(
           archDoc["state"]            = "DONE";
           archDoc["reason"]           = "Archived completed command";
           archDoc["updatedAt"][".sv"] = "timestamp";
-          archDoc["ownershipEpoch"]   = provisioning_->ownershipEpoch();
+          archDoc["ownershipEpoch"]   = snap.ownershipEpoch;
           String archBody, archResp;
           serializeJson(archDoc, archBody);
-          resultRecorded = httpRequestJson("PUT", resUrl, archBody, archResp);
+          resultRecorded = httpRequestJson("PUT", resUrl, archBody, archResp, false);
         }
         if (resultRecorded) {
-          String delUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
+          String delUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
                                        "/commandRequests/" + String(cmdKey) + ".json");
           String delResp;
-          httpRequestJson("DELETE", delUrl, "", delResp);
+          httpRequestJson("DELETE", delUrl, "", delResp, false);
         }
       }
       continue;
@@ -1181,43 +1571,22 @@ void FirebaseClientManager::syncPendingCommands(
       continue;
     }
 
+    // Duplicate replay guard against Core 1's processed command ring
+    if (isCmdInSnapshotProcessed(snap, cmdKey)) {
+      String ackUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
+                                   "/commandRequests/" + String(cmdKey) + "/state.json");
+      String ackResp;
+      httpRequestJson("PUT", ackUrl, "\"PROCESSED\"", ackResp, snap.actuatorBusy);
+      continue;
+    }
+
+    if (parsedCount >= Config::INBOUND_CMD_QUEUE_CAPACITY) {
+      break;
+    }
+
     CommandRequest req;
     req.valid = true;
     snprintf(req.commandId, sizeof(req.commandId), "%s", cmdKey);
-
-    // NVS + RAM duplicate execution guard (survives ESP32 restarts!)
-    if (irrigation.hasProcessedCommand(req.commandId)) {
-      String ackUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                                   "/commandRequests/" + String(req.commandId) + "/state.json");
-      String ackResp;
-      httpRequestJson("PUT", ackUrl, "\"PROCESSED\"", ackResp);
-
-      if (strcmp(irrigation.activeCommandId(), req.commandId) != 0) {
-        String resUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                                     "/commandResults/" + String(req.commandId) + ".json");
-        String existingRes;
-        bool hasRes = httpRequestJson("GET", resUrl, "", existingRes) &&
-                      existingRes.length() > 4 && existingRes != "null";
-        if (!hasRes) {
-          JsonDocument dupDoc;
-          dupDoc["commandId"]        = req.commandId;
-          dupDoc["state"]            = "REJECTED";
-          dupDoc["reason"]           = "Duplicate command replay prevented";
-          dupDoc["updatedAt"][".sv"] = "timestamp";
-          dupDoc["ownershipEpoch"]   = provisioning_->ownershipEpoch();
-          String dupBody, dupResp;
-          serializeJson(dupDoc, dupBody);
-          hasRes = httpRequestJson("PUT", resUrl, dupBody, dupResp);
-        }
-        if (hasRes) {
-          String delUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                                       "/commandRequests/" + String(req.commandId) + ".json");
-          String delResp;
-          httpRequestJson("DELETE", delUrl, "", delResp);
-        }
-      }
-      continue;
-    }
 
     const char* typeStr = cmdObj["type"] | "";
     if (strcmp(typeStr, "WATER_CROP") == 0) {
@@ -1228,68 +1597,70 @@ void FirebaseClientManager::syncPendingCommands(
       req.type = CommandType::CLEAR_EMERGENCY;
     } else if (strcmp(typeStr, "MUTE_BUZZER") == 0) {
       req.type = CommandType::MUTE_BUZZER;
-      buzzer.setMuted(true);
     } else {
       req.type = CommandType::NONE;
     }
 
     const char* cropStr = cmdObj["crop"] | "none";
-    if (strcmp(cropStr, "tomato") == 0) {
-      req.crop = CropZoneId::TOMATO;
-    } else if (strcmp(cropStr, "chili") == 0) {
-      req.crop = CropZoneId::CHILI;
-    } else if (strcmp(cropStr, "eggplant") == 0) {
-      req.crop = CropZoneId::EGGPLANT;
-    } else {
-      req.crop = CropZoneId::NONE;
-    }
+    if (strcmp(cropStr, "tomato") == 0) req.crop = CropZoneId::TOMATO;
+    else if (strcmp(cropStr, "chili") == 0) req.crop = CropZoneId::CHILI;
+    else if (strcmp(cropStr, "eggplant") == 0) req.crop = CropZoneId::EGGPLANT;
+    else req.crop = CropZoneId::NONE;
 
     req.durationMs     = cmdObj["durationMs"] | Config::DEFAULT_WATER_PULSE_MS;
     req.ownershipEpoch = cmdObj["ownershipEpoch"] | 0;
     req.createdAtMs    = cmdObj["createdAt"] | 0ULL;
     req.expiresAtMs    = cmdObj["expiresAt"] | 0ULL;
 
-    irrigation.handleCommand(req,
-                             nowMs,
-                             nowEpoch,
-                             provisioning_->ownershipEpoch(),
-                             cfg,
-                             provisioning_->ownershipState());
+    parsedBatch[parsedCount++] = req;
+  }
 
-    String ackUrl = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) +
-                                 "/commandRequests/" + String(req.commandId) + "/state.json");
-    String ackResp;
-    httpRequestJson("PUT", ackUrl, "\"PROCESSED\"", ackResp);
+  // Deterministic ordering: ALWAYS dispatch STOP_WATERING commands BEFORE any WATER_CROP!
+  for (size_t pass = 0; pass < 2; ++pass) {
+    for (size_t i = 0; i < parsedCount; ++i) {
+      const bool isStop = (parsedBatch[i].type == CommandType::STOP_WATERING);
+      if ((pass == 0 && !isStop) || (pass == 1 && isStop)) {
+        continue;
+      }
+      if (enqueueInboundCommandFromCore0(parsedBatch[i])) {
+        String ackUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
+                                     "/commandRequests/" + String(parsedBatch[i].commandId) + "/state.json");
+        String ackResp;
+        httpRequestJson("PUT", ackUrl, "\"PROCESSED\"", ackResp, snap.actuatorBusy);
+      }
+    }
   }
 }
 
-bool FirebaseClientManager::sendResetAckToBackend(uint32_t nowMs) {
+bool FirebaseClientManager::sendResetAckToBackend(uint32_t nowMs,
+                                                  const Core1ToCore0Snapshot& snap) {
   (void)nowMs;
   if (sparkDirectMode_) {
-    // On Free Spark Plan, transition /meta directly in RTDB
-    String url = buildRtdbUrl("/devices/" + String(provisioning_->deviceId()) + "/meta.json");
+    String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/meta.json");
     JsonDocument doc;
     doc["ownershipState"]    = "UNCLAIMED";
     doc["ownerUid"]          = nullptr;
     doc["resetRequired"]     = false;
-    doc["lastResetAckEpoch"] = provisioning_->pendingResetTargetEpoch();
-    String body;
+    doc["lastResetAckEpoch"] = snap.pendingResetTargetEpoch;
+    String body, resp;
     serializeJson(doc, body);
-    String resp;
-    return httpRequestJson("PATCH", url, body, resp);
+    return httpRequestJson("PATCH", url, body, resp, false);
   }
 
   String url = String(Secrets::BACKEND_FUNCTIONS_BASE_URL) + "/acknowledgeDeviceReset";
   JsonDocument doc;
-  doc["deviceId"]          = provisioning_->deviceId();
-  doc["deviceAuthSecret"]  = provisioning_->deviceAuthSecret();
-  doc["acknowledgedEpoch"] = provisioning_->pendingResetTargetEpoch();
+  doc["deviceId"]          = snap.deviceId;
+  doc["deviceAuthSecret"]  = snap.deviceAuthSecret;
+  doc["acknowledgedEpoch"] = snap.pendingResetTargetEpoch;
 
-  String body;
+  String body, resp;
   serializeJson(doc, body);
-  String resp;
-  return httpRequestJson("POST", url, body, resp);
+  return httpRequestJson("POST", url, body, resp, false);
 }
+
+// ============================================================================
+// PERSISTENT RTDB HTTPS KEEP-ALIVE & CREDENTIAL-REDACTED LOGGING
+// ============================================================================
 
 void FirebaseClientManager::resetRtdbConnection() {
   if (rtdbHttpActive_) {
@@ -1303,7 +1674,10 @@ void FirebaseClientManager::resetRtdbConnection() {
 bool FirebaseClientManager::httpRequestJson(const char* method,
                                             const String& url,
                                             const String& payload,
-                                            String& outResponse) {
+                                            String& outResponse,
+                                            bool actuatorBusy,
+                                            int* outHttpCode) {
+  if (outHttpCode) *outHttpCode = -1;
   if (WiFi.status() != WL_CONNECTED) {
     resetRtdbConnection();
     return false;
@@ -1314,13 +1688,10 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
       isHttps && url.startsWith(Secrets::FIREBASE_RTDB_BASE_URL);
 
   const uint32_t effectiveTimeoutMs =
-      actuatorBusy_ ? Config::HTTP_ACTIVE_WATERING_TIMEOUT_MS : Config::HTTP_TIMEOUT_MS;
-  const int maxRtdbAttempts = actuatorBusy_ ? 1 : 2;
+      actuatorBusy ? Config::HTTP_ACTIVE_WATERING_TIMEOUT_MS : Config::HTTP_TIMEOUT_MS;
+  const int maxRtdbAttempts = actuatorBusy ? 1 : 2;
 
-  // Fast Path: Persistent HTTPS Keep-Alive socket dedicated to Firebase RTDB
-  // Preserves open mbedTLS session across requests (~150-300ms vs 2.0s TLS handshakes!)
   if (isRtdbHttps) {
-    // Proactively recycle keep-alive socket if idle >= 40s (before residential NAT drops it silently)
     const uint32_t nowReqMs = millis();
     if (rtdbHttpActive_ && lastRtdbActivityAtMs_ != 0 &&
         uint32_t(nowReqMs - lastRtdbActivityAtMs_) >= 40000UL) {
@@ -1346,36 +1717,25 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
       rtdbHttp_.addHeader("Connection", "keep-alive");
 
       int statusCode = -1;
-      if (strcmp(method, "GET") == 0) {
-        statusCode = rtdbHttp_.GET();
-      } else if (strcmp(method, "POST") == 0) {
-        statusCode = rtdbHttp_.POST(payload);
-      } else if (strcmp(method, "PUT") == 0) {
-        statusCode = rtdbHttp_.PUT(payload);
-      } else if (strcmp(method, "PATCH") == 0) {
-        statusCode = rtdbHttp_.PATCH(payload);
-      } else if (strcmp(method, "DELETE") == 0) {
-        statusCode = rtdbHttp_.sendRequest("DELETE");
-      }
+      if (strcmp(method, "GET") == 0) statusCode = rtdbHttp_.GET();
+      else if (strcmp(method, "POST") == 0) statusCode = rtdbHttp_.POST(payload);
+      else if (strcmp(method, "PUT") == 0) statusCode = rtdbHttp_.PUT(payload);
+      else if (strcmp(method, "PATCH") == 0) statusCode = rtdbHttp_.PATCH(payload);
+      else if (strcmp(method, "DELETE") == 0) statusCode = rtdbHttp_.sendRequest("DELETE");
+
+      if (outHttpCode) *outHttpCode = statusCode;
 
       if (statusCode >= 200 && statusCode < 300) {
-        if (statusCode == 204) {
-          outResponse = "";
-        } else {
-          outResponse = rtdbHttp_.getString();
-        }
+        outResponse = (statusCode == 204) ? "" : rtdbHttp_.getString();
         lastRtdbActivityAtMs_         = millis();
         consecutiveTransportFailures_ = 0;
         firstTransportFailureAtMs_    = 0;
-        // Do NOT call rtdbHttp_.end() here: Arduino-ESP32 end() calls disconnect(false),
-        // closing rtdbClient_! getString() already drains the body while keeping TLS open.
         if (!rtdbClient_.connected()) {
           rtdbHttpActive_ = false;
         }
         return true;
       }
 
-      // Transport/idle-close error (<=0): tear down stale socket and retry once when idle
       if (statusCode <= 0) {
         resetRtdbConnection();
         if (attempt + 1 < maxRtdbAttempts) {
@@ -1388,22 +1748,19 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
           const uint32_t failNow = millis();
           firstTransportFailureAtMs_ = (failNow == 0) ? 1UL : failNow;
         }
+        String safeUrl = redactUrlForLog(url);
         Serial.printf("[HTTP] %s transport error (code=%d, streak=%u) for %s\n",
                       method, statusCode,
                       static_cast<unsigned int>(consecutiveTransportFailures_),
-                      url.c_str());
+                      safeUrl.c_str());
         return false;
       }
 
-      // Any real HTTP response proves Wi-Fi/internet transport is alive
       lastRtdbActivityAtMs_         = millis();
       consecutiveTransportFailures_ = 0;
       firstTransportFailureAtMs_    = 0;
 
       if (statusCode == 401 || statusCode == 403) {
-        // Trigger immediate /meta check (e.g. device was unclaimed or still CLAIM_PENDING).
-        // Only invalidate cached ID token if /meta itself was denied or token is >=40m old
-        // so path-level rule denials never cause an endless re-auth loop!
         urgentMetaCheck_ = true;
         if (url.indexOf("/meta.json") >= 0 ||
             (idTokenObtainedAtMs_ != 0 && uint32_t(millis() - idTokenObtainedAtMs_) >= 2400000UL)) {
@@ -1413,13 +1770,12 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
         }
       }
       String errSnippet = rtdbHttp_.getString();
-      if (errSnippet.length() > 100) {
-        errSnippet = errSnippet.substring(0, 100);
-      }
+      if (errSnippet.length() > 100) errSnippet = errSnippet.substring(0, 100);
       errSnippet.replace("\n", " ");
       errSnippet.replace("\r", " ");
+      String safeUrl = redactUrlForLog(url);
       Serial.printf("[HTTP] %s failed (code=%d) for %s %s\n",
-                    method, statusCode, url.c_str(), errSnippet.c_str());
+                    method, statusCode, safeUrl.c_str(), errSnippet.c_str());
       if (!rtdbClient_.connected()) {
         resetRtdbConnection();
       }
@@ -1428,13 +1784,10 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
     return false;
   }
 
-  // Non-RTDB hosts (Open-Meteo, Firebase Auth): free persistent RTDB TLS buffer (~40 KB)
-  // FIRST so two simultaneous mbedTLS sessions never exhaust ESP32 SRAM!
   if (isHttps) {
     resetRtdbConnection();
   }
 
-  // Non-RTDB hosts (Open-Meteo, Custom Token Cloud Functions): isolated temporary client
   WiFiClient       plainClient;
   WiFiClientSecure secureClient;
   HTTPClient       http;
@@ -1456,17 +1809,13 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
 
   http.addHeader("Content-Type", "application/json");
   int statusCode = -1;
-  if (strcmp(method, "GET") == 0) {
-    statusCode = http.GET();
-  } else if (strcmp(method, "POST") == 0) {
-    statusCode = http.POST(payload);
-  } else if (strcmp(method, "PUT") == 0) {
-    statusCode = http.PUT(payload);
-  } else if (strcmp(method, "PATCH") == 0) {
-    statusCode = http.PATCH(payload);
-  } else if (strcmp(method, "DELETE") == 0) {
-    statusCode = http.sendRequest("DELETE");
-  }
+  if (strcmp(method, "GET") == 0) statusCode = http.GET();
+  else if (strcmp(method, "POST") == 0) statusCode = http.POST(payload);
+  else if (strcmp(method, "PUT") == 0) statusCode = http.PUT(payload);
+  else if (strcmp(method, "PATCH") == 0) statusCode = http.PATCH(payload);
+  else if (strcmp(method, "DELETE") == 0) statusCode = http.sendRequest("DELETE");
+
+  if (outHttpCode) *outHttpCode = statusCode;
 
   if (statusCode >= 200 && statusCode < 300) {
     outResponse = http.getString();
@@ -1480,19 +1829,18 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
     lastAuthAttemptAtMs_ = 0;
   }
   String errSnippet = (statusCode > 0) ? http.getString() : String();
-  if (errSnippet.length() > 100) {
-    errSnippet = errSnippet.substring(0, 100);
-  }
+  if (errSnippet.length() > 100) errSnippet = errSnippet.substring(0, 100);
   errSnippet.replace("\n", " ");
   errSnippet.replace("\r", " ");
+  String safeUrl = redactUrlForLog(url);
   Serial.printf("[HTTP] %s failed (code=%d) for %s %s\n",
-                method, statusCode, url.c_str(), errSnippet.c_str());
+                method, statusCode, safeUrl.c_str(), errSnippet.c_str());
   http.end();
   return false;
 }
 
 // ============================================================================
-// 7-DAY HOURLY HISTORICAL MONITORING, IRRIGATION RECORDS & PHT RETENTION
+// 7-DAY HOURLY & MINUTE HISTORICAL MONITORING & PHT RETENTION (CORE 0)
 // ============================================================================
 
 void FirebaseClientManager::syncClockFromServerTimestamp(uint64_t serverEpochMs) {
@@ -1568,45 +1916,16 @@ void FirebaseClientManager::addSampleToAccumulator(HourlySensorAccumulator& acc,
   if (nowEpochMs > acc.lastSeenAtEpochMs) {
     acc.lastSeenAtEpochMs = nowEpochMs;
   }
-  if (acc.sampleCount < 65000) {
-    ++acc.sampleCount;
-  }
-  if (rain.rawWet || rain.wetConfirmed) {
-    if (acc.rainWetSamples < 65000) {
-      ++acc.rainWetSamples;
-    }
-  }
-  if (rain.rainSuspensionLatched) {
-    if (acc.rainSuspendedSamples < 65000) {
-      ++acc.rainSuspendedSamples;
-    }
-  }
+  if (acc.sampleCount < 65000) ++acc.sampleCount;
+  if ((rain.rawWet || rain.wetConfirmed) && acc.rainWetSamples < 65000) ++acc.rainWetSamples;
+  if (rain.rainSuspensionLatched && acc.rainSuspendedSamples < 65000) ++acc.rainSuspendedSamples;
 
-  // Strictly accumulate ONLY valid readings; never insert 0 for invalid/faulted sensors!
-  if (soil[0].valid && isfinite(soil[0].moisturePct)) {
-    acc.tomatoSum += soil[0].moisturePct;
-    ++acc.tomatoCnt;
-  }
-  if (soil[1].valid && isfinite(soil[1].moisturePct)) {
-    acc.chiliSum += soil[1].moisturePct;
-    ++acc.chiliCnt;
-  }
-  if (soil[2].valid && isfinite(soil[2].moisturePct)) {
-    acc.eggplantSum += soil[2].moisturePct;
-    ++acc.eggplantCnt;
-  }
-  if (env.dhtValid && isfinite(env.temperatureC)) {
-    acc.tempSum += env.temperatureC;
-    ++acc.tempCnt;
-  }
-  if (env.dhtValid && isfinite(env.humidityRh)) {
-    acc.humSum += env.humidityRh;
-    ++acc.humCnt;
-  }
-  if (env.lightValid && isfinite(env.brightnessPct)) {
-    acc.lightSum += env.brightnessPct;
-    ++acc.lightCnt;
-  }
+  if (soil[0].valid && isfinite(soil[0].moisturePct)) { acc.tomatoSum += soil[0].moisturePct; ++acc.tomatoCnt; }
+  if (soil[1].valid && isfinite(soil[1].moisturePct)) { acc.chiliSum += soil[1].moisturePct; ++acc.chiliCnt; }
+  if (soil[2].valid && isfinite(soil[2].moisturePct)) { acc.eggplantSum += soil[2].moisturePct; ++acc.eggplantCnt; }
+  if (env.dhtValid && isfinite(env.temperatureC)) { acc.tempSum += env.temperatureC; ++acc.tempCnt; }
+  if (env.dhtValid && isfinite(env.humidityRh)) { acc.humSum += env.humidityRh; ++acc.humCnt; }
+  if (env.lightValid && isfinite(env.brightnessPct)) { acc.lightSum += env.brightnessPct; ++acc.lightCnt; }
   if (reservoir.valid && isfinite(reservoir.waterLevelPct) && isfinite(reservoir.airGapInches)) {
     acc.reservoirPctSum += reservoir.waterLevelPct;
     acc.reservoirGapSum += reservoir.airGapInches;
@@ -1631,56 +1950,27 @@ void FirebaseClientManager::addSampleToMinuteAccumulator(MinuteSensorAccumulator
   if (nowEpochMs > acc.lastSeenAtEpochMs) {
     acc.lastSeenAtEpochMs = nowEpochMs;
   }
-  if (acc.sampleCount < 65000) {
-    ++acc.sampleCount;
-  }
+  if (acc.sampleCount < 65000) ++acc.sampleCount;
   if (rain.rawWet) {
     acc.rainRawWetAny = true;
-    if (acc.rainWetSamples < 250) {
-      ++acc.rainWetSamples;
-    }
+    if (acc.rainWetSamples < 250) ++acc.rainWetSamples;
   }
-  if (rain.wetConfirmed) {
-    acc.rainWetConfirmedAny = true;
-  }
-  if (rain.rainSuspensionLatched) {
-    acc.rainSuspendedAny = true;
-  }
+  if (rain.wetConfirmed) acc.rainWetConfirmedAny = true;
+  if (rain.rainSuspensionLatched) acc.rainSuspendedAny = true;
   acc.reservoirState = reservoir.state;
 
-  // Strictly accumulate ONLY valid finite readings; never substitute 0 for faulted sensors
-  if (soil[0].valid && isfinite(soil[0].moisturePct) && acc.tomatoCnt < 250) {
-    acc.tomatoSum += soil[0].moisturePct;
-    ++acc.tomatoCnt;
-  }
-  if (soil[1].valid && isfinite(soil[1].moisturePct) && acc.chiliCnt < 250) {
-    acc.chiliSum += soil[1].moisturePct;
-    ++acc.chiliCnt;
-  }
-  if (soil[2].valid && isfinite(soil[2].moisturePct) && acc.eggplantCnt < 250) {
-    acc.eggplantSum += soil[2].moisturePct;
-    ++acc.eggplantCnt;
-  }
-  if (env.dhtValid && isfinite(env.temperatureC) && acc.tempCnt < 250) {
-    acc.tempSum += env.temperatureC;
-    ++acc.tempCnt;
-  }
-  if (env.dhtValid && isfinite(env.humidityRh) && acc.humCnt < 250) {
-    acc.humSum += env.humidityRh;
-    ++acc.humCnt;
-  }
-  if (env.lightValid && isfinite(env.brightnessPct) && acc.lightCnt < 250) {
-    acc.lightSum += env.brightnessPct;
-    ++acc.lightCnt;
-  }
-  if (reservoir.valid && isfinite(reservoir.waterLevelPct) && isfinite(reservoir.airGapInches) &&
-      acc.reservoirCnt < 250) {
+  if (soil[0].valid && isfinite(soil[0].moisturePct) && acc.tomatoCnt < 250) { acc.tomatoSum += soil[0].moisturePct; ++acc.tomatoCnt; }
+  if (soil[1].valid && isfinite(soil[1].moisturePct) && acc.chiliCnt < 250) { acc.chiliSum += soil[1].moisturePct; ++acc.chiliCnt; }
+  if (soil[2].valid && isfinite(soil[2].moisturePct) && acc.eggplantCnt < 250) { acc.eggplantSum += soil[2].moisturePct; ++acc.eggplantCnt; }
+  if (env.dhtValid && isfinite(env.temperatureC) && acc.tempCnt < 250) { acc.tempSum += env.temperatureC; ++acc.tempCnt; }
+  if (env.dhtValid && isfinite(env.humidityRh) && acc.humCnt < 250) { acc.humSum += env.humidityRh; ++acc.humCnt; }
+  if (env.lightValid && isfinite(env.brightnessPct) && acc.lightCnt < 250) { acc.lightSum += env.brightnessPct; ++acc.lightCnt; }
+  if (reservoir.valid && isfinite(reservoir.waterLevelPct) && isfinite(reservoir.airGapInches) && acc.reservoirCnt < 250) {
     acc.reservoirPctSum += reservoir.waterLevelPct;
     acc.reservoirGapSum += reservoir.airGapInches;
     ++acc.reservoirCnt;
   }
-  if (weather.valid && weather.probabilityPct >= 0 && weather.probabilityPct <= 100 &&
-      acc.rainProbCnt < 250) {
+  if (weather.valid && weather.probabilityPct >= 0 && weather.probabilityPct <= 100 && acc.rainProbCnt < 250) {
     acc.rainProbSum += static_cast<uint32_t>(weather.probabilityPct);
     ++acc.rainProbCnt;
   }
@@ -1700,19 +1990,14 @@ void FirebaseClientManager::populateMinuteJson(JsonObject minObj,
 
   if (acc.tomatoCnt > 0) minObj["tomatoPct"] = serialized(String(acc.tomatoSum / acc.tomatoCnt, 1));
   else minObj["tomatoPct"] = nullptr;
-
   if (acc.chiliCnt > 0) minObj["chiliPct"] = serialized(String(acc.chiliSum / acc.chiliCnt, 1));
   else minObj["chiliPct"] = nullptr;
-
   if (acc.eggplantCnt > 0) minObj["eggplantPct"] = serialized(String(acc.eggplantSum / acc.eggplantCnt, 1));
   else minObj["eggplantPct"] = nullptr;
-
   if (acc.tempCnt > 0) minObj["temperatureC"] = serialized(String(acc.tempSum / acc.tempCnt, 1));
   else minObj["temperatureC"] = nullptr;
-
   if (acc.humCnt > 0) minObj["humidityPct"] = serialized(String(acc.humSum / acc.humCnt, 1));
   else minObj["humidityPct"] = nullptr;
-
   if (acc.lightCnt > 0) minObj["lightPct"] = serialized(String(acc.lightSum / acc.lightCnt, 1));
   else minObj["lightPct"] = nullptr;
 
@@ -1725,8 +2010,7 @@ void FirebaseClientManager::populateMinuteJson(JsonObject minObj,
   }
 
   if (acc.rainProbCnt > 0) {
-    minObj["rainProbPct"] = static_cast<int>(
-        (acc.rainProbSum + acc.rainProbCnt / 2U) / acc.rainProbCnt);
+    minObj["rainProbPct"] = static_cast<int>((acc.rainProbSum + acc.rainProbCnt / 2U) / acc.rainProbCnt);
   } else {
     minObj["rainProbPct"] = nullptr;
   }
@@ -1734,16 +2018,17 @@ void FirebaseClientManager::populateMinuteJson(JsonObject minObj,
 
 void FirebaseClientManager::inspectExistingCloudHourOnReconnect(const char* dateKey,
                                                                 uint8_t hour,
-                                                                uint64_t nowEpochMs) {
+                                                                uint64_t nowEpochMs,
+                                                                const char* deviceId) {
   cloudHourInspectedForBoot_ = true;
-  if (!provisioning_) return;
+  if (!deviceId || deviceId[0] == '\0') return;
 
   char hourKey[4];
   snprintf(hourKey, sizeof(hourKey), "%02u", static_cast<unsigned int>(hour));
-  String url = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) +
+  String url = buildRtdbUrl("/deviceHistory/" + String(deviceId) +
                             "/days/" + String(dateKey) + "/hours/" + String(hourKey) + ".json");
   String resp;
-  if (!httpRequestJson("GET", url, "", resp) || resp.length() < 4 || resp == "null") {
+  if (!httpRequestJson("GET", url, "", resp, false) || resp.length() < 4 || resp == "null") {
     return;
   }
 
@@ -1763,9 +2048,7 @@ void FirebaseClientManager::inspectExistingCloudHourOnReconnect(const char* date
       const char* k = kv.key().c_str();
       if (k && k[0] == 's' && k[1] >= '0' && k[1] <= '9') {
         uint8_t idx = static_cast<uint8_t>(atoi(k + 1));
-        if (idx + 1 > maxSegIdxPlusOne) {
-          maxSegIdxPlusOne = static_cast<uint8_t>(idx + 1);
-        }
+        if (idx + 1 > maxSegIdxPlusOne) maxSegIdxPlusOne = static_cast<uint8_t>(idx + 1);
       }
     }
   } else if (existingLast > 1700000000000ULL) {
@@ -1779,16 +2062,10 @@ void FirebaseClientManager::inspectExistingCloudHourOnReconnect(const char* date
   if (existingLast > 1700000000000ULL && nowEpochMs > existingLast) {
     const uint64_t gapMs = nowEpochMs - existingLast;
     if (gapMs >= Config::HISTORY_INTRA_HOUR_GAP_MS) {
-      // Confirmed offline gap (>=5 min) within the same hour: preserve old segments & start a new one!
       activeHourGapCount_ = static_cast<uint8_t>(existingGaps + 1);
       activeSegIdx_       = (maxSegIdxPlusOne < Config::HISTORY_MAX_SEGMENTS_PER_HOUR)
                                 ? maxSegIdxPlusOne
                                 : static_cast<uint8_t>(Config::HISTORY_MAX_SEGMENTS_PER_HOUR - 1);
-      Serial.printf("[HIST] Detected %lu s intra-hour offline gap on %s %02u:00 -> starting segment s%u.\n",
-                    static_cast<unsigned long>(gapMs / 1000ULL),
-                    dateKey,
-                    static_cast<unsigned int>(hour),
-                    static_cast<unsigned int>(activeSegIdx_));
     } else {
       activeHourGapCount_ = existingGaps;
       activeSegIdx_       = (maxSegIdxPlusOne < Config::HISTORY_MAX_SEGMENTS_PER_HOUR)
@@ -1798,29 +2075,21 @@ void FirebaseClientManager::inspectExistingCloudHourOnReconnect(const char* date
   }
 }
 
-void FirebaseClientManager::recordLiveSampleForHistory(uint32_t nowMs,
-                                                       const EnvironmentReading& env,
-                                                       const SoilZoneStatus soil[3],
-                                                       const ReservoirReading& reservoir,
-                                                       const RainGateStatus& rain,
-                                                       const WeatherSnapshot& weather) {
+void FirebaseClientManager::recordLiveSampleForHistoryCore0(uint32_t nowMs,
+                                                            const Core1ToCore0Snapshot& snap) {
   (void)nowMs;
-  if (!provisioning_ || provisioning_->ownershipState() != OwnershipState::OWNED) {
-    return;
-  }
-  const uint64_t nowEpochMs = currentEpochMs();
-  if (nowEpochMs < 1700000000000ULL) {
-    return;  // Wait for valid UTC wall-clock time before bucketing into PHT date/hour/minute
-  }
+  if (snap.ownershipState != OwnershipState::OWNED) return;
 
-  char dateKey[12]       = {0};
-  uint8_t hour           = 0;
-  uint16_t minuteOfDay   = 0;
+  const uint64_t nowEpochMs = currentEpochMs();
+  if (nowEpochMs < 1700000000000ULL) return;
+
+  char dateKey[12]     = {0};
+  uint8_t hour         = 0;
+  uint16_t minuteOfDay = 0;
   if (!formatPhDateHourAndMinute(nowEpochMs, dateKey, sizeof(dateKey), hour, minuteOfDay)) {
     return;
   }
 
-  // ─── 1. Authoritative 1-Minute PHT Bucket (0..1439) ───────────────────────
   const bool minuteChanged =
       !activeMinuteValid_ ||
       (strcmp(activeMinuteDateKey_, dateKey) != 0) ||
@@ -1828,7 +2097,6 @@ void FirebaseClientManager::recordLiveSampleForHistory(uint32_t nowMs,
 
   if (minuteChanged) {
     if (activeMinuteValid_ && activeMinuteDirty_ && minuteAcc_.sampleCount > 0) {
-      // Stage completed minute in RAM so serviceHistorySyncAndRetention flushes on its own loop tick!
       completedMinuteAcc_ = minuteAcc_;
       snprintf(completedMinuteDateKey_, sizeof(completedMinuteDateKey_), "%s", activeMinuteDateKey_);
       completedMinutePending_ = true;
@@ -1838,19 +2106,19 @@ void FirebaseClientManager::recordLiveSampleForHistory(uint32_t nowMs,
     minuteAcc_.reset(minuteOfDay);
     activeMinuteValid_ = true;
   }
-  addSampleToMinuteAccumulator(minuteAcc_, nowEpochMs, env, soil, reservoir, rain, weather);
+  addSampleToMinuteAccumulator(
+      minuteAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain, snap.weather);
   activeMinuteDirty_ = true;
 
-  // ─── 2. Authoritative 1-Hour PHT Bucket (0..23) ───────────────────────────
   const bool slotChanged =
       !activeHistValid_ ||
       (strcmp(activeHistDateKey_, dateKey) != 0) ||
       (activeHistHour_ != hour);
 
   if (slotChanged) {
-    // Flush previous hour cleanly if still dirty
-    if (activeHistValid_ && activeHistDirty_ && segAcc_.sampleCount > 0 && !actuatorBusy_) {
-      flushHourlyAccumulatorToRtdb(activeHistDateKey_,
+    if (activeHistValid_ && activeHistDirty_ && segAcc_.sampleCount > 0 && !snap.actuatorBusy) {
+      flushHourlyAccumulatorToRtdb(snap.deviceId,
+                                   activeHistDateKey_,
                                    activeHistHour_,
                                    activeSegIdx_,
                                    activeHourGapCount_,
@@ -1869,31 +2137,32 @@ void FirebaseClientManager::recordLiveSampleForHistory(uint32_t nowMs,
   } else if (segAcc_.lastSeenAtEpochMs > 1700000000000ULL &&
              nowEpochMs > segAcc_.lastSeenAtEpochMs &&
              (nowEpochMs - segAcc_.lastSeenAtEpochMs) >= Config::HISTORY_INTRA_HOUR_GAP_MS) {
-    // Reconnected within the same hour after a >=5 min Wi-Fi/internet outage
-    if (activeHistDirty_ && segAcc_.sampleCount > 0 && !actuatorBusy_) {
-      flushHourlyAccumulatorToRtdb(activeHistDateKey_,
+    if (activeHistDirty_ && segAcc_.sampleCount > 0 && !snap.actuatorBusy) {
+      flushHourlyAccumulatorToRtdb(snap.deviceId,
+                                   activeHistDateKey_,
                                    activeHistHour_,
                                    activeSegIdx_,
                                    activeHourGapCount_,
                                    segAcc_,
                                    hourAcc_);
     }
-    if (activeSegIdx_ + 1 < Config::HISTORY_MAX_SEGMENTS_PER_HOUR) {
-      ++activeSegIdx_;
-    }
+    if (activeSegIdx_ + 1 < Config::HISTORY_MAX_SEGMENTS_PER_HOUR) ++activeSegIdx_;
     ++activeHourGapCount_;
     segAcc_.reset();
     activeSegNeedsImmediateFlush_ = true;
   }
 
-  addSampleToAccumulator(hourAcc_, nowEpochMs, env, soil, reservoir, rain, weather);
-  addSampleToAccumulator(segAcc_, nowEpochMs, env, soil, reservoir, rain, weather);
+  addSampleToAccumulator(
+      hourAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain, snap.weather);
+  addSampleToAccumulator(
+      segAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain, snap.weather);
   activeHistDirty_ = true;
 }
 
-bool FirebaseClientManager::flushSingleMinuteToRtdb(const char* dateKey,
+bool FirebaseClientManager::flushSingleMinuteToRtdb(const char* deviceId,
+                                                    const char* dateKey,
                                                     const MinuteSensorAccumulator& minAcc) {
-  if (!provisioning_ || !dateKey || dateKey[0] == '\0' || minAcc.sampleCount == 0) {
+  if (!deviceId || deviceId[0] == '\0' || !dateKey || dateKey[0] == '\0' || minAcc.sampleCount == 0) {
     return false;
   }
   const uint16_t hr = minAcc.minuteOfDay / 60;
@@ -1907,12 +2176,13 @@ bool FirebaseClientManager::flushSingleMinuteToRtdb(const char* dateKey,
   String body, resp;
   serializeJson(doc, body);
 
-  String url = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) +
+  String url = buildRtdbUrl("/deviceHistory/" + String(deviceId) +
                             "/minuteDays/" + String(dateKey) + "/" + String(minKey) + ".json?print=silent");
-  return httpRequestJson("PUT", url, body, resp);
+  return httpRequestJson("PUT", url, body, resp, false);
 }
 
 bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
+    const char* deviceId,
     const char* dateKey,
     uint8_t hour,
     uint8_t segIdx,
@@ -1921,7 +2191,7 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
     const HourlySensorAccumulator& hourAcc,
     const char* optMinDateKey,
     const MinuteSensorAccumulator* optMinAcc) {
-  if (!provisioning_ || !dateKey || dateKey[0] == '\0' || segAcc.sampleCount == 0) {
+  if (!deviceId || deviceId[0] == '\0' || !dateKey || dateKey[0] == '\0' || segAcc.sampleCount == 0) {
     return false;
   }
 
@@ -1930,15 +2200,13 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
   char segKey[8];
   snprintf(segKey, sizeof(segKey), "s%u", static_cast<unsigned int>(segIdx));
 
-  // Coalesce Day metadata + Hour summary + Segment + optional Minute record into ONE atomic PATCH!
   JsonDocument patchDoc;
   String dayPrefix  = "days/" + String(dateKey);
   String hourPrefix = dayPrefix + "/hours/" + String(hourKey);
 
-  patchDoc[dayPrefix + "/dateKey"]           = dateKey;
-  patchDoc[dayPrefix + "/updatedAt"][".sv"]  = "timestamp";
+  patchDoc[dayPrefix + "/dateKey"]          = dateKey;
+  patchDoc[dayPrefix + "/updatedAt"][".sv"] = "timestamp";
 
-  // 1. Segment object (replaces s{idx} while preserving sibling s0..sN)
   JsonObject segObj = patchDoc[hourPrefix + "/segments/" + String(segKey)].to<JsonObject>();
   segObj["startAt"] = segAcc.firstSeenAtEpochMs;
   segObj["endAt"]   = segAcc.lastSeenAtEpochMs;
@@ -1969,7 +2237,6 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
     segObj["rainProbPct"] = nullptr;
   }
 
-  // 2. Hour summary scalar paths (preserves all sibling segments/s0..sN)
   patchDoc[hourPrefix + "/hour"]                 = hour;
   patchDoc[hourPrefix + "/firstSeenAt"]          = hourAcc.firstSeenAtEpochMs;
   patchDoc[hourPrefix + "/lastSeenAt"]           = hourAcc.lastSeenAtEpochMs;
@@ -2003,7 +2270,6 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
     patchDoc[hourPrefix + "/rainProbPct"] = nullptr;
   }
 
-  // 3. Optional 1-minute bucket bundled into the exact same HTTP PATCH
   if (optMinAcc != nullptr && optMinAcc->sampleCount > 0 && optMinDateKey && optMinDateKey[0] != '\0') {
     const uint16_t mHr = optMinAcc->minuteOfDay / 60;
     const uint16_t mMn = optMinAcc->minuteOfDay % 60;
@@ -2016,112 +2282,110 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
 
   String body, resp;
   serializeJson(patchDoc, body);
-  String url = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) + ".json?print=silent");
-  return httpRequestJson("PATCH", url, body, resp);
+  String url = buildRtdbUrl("/deviceHistory/" + String(deviceId) + ".json?print=silent");
+  return httpRequestJson("PATCH", url, body, resp, false);
 }
 
-void FirebaseClientManager::flushPendingIrrigationHistory(uint32_t nowMs,
-                                                          IrrigationController& irrigation,
-                                                          DiagnosticsMetrics& ioDiag) {
+void FirebaseClientManager::flushStagedIrrigationHistoryCore0(
+    uint32_t nowMs,
+    const Core1ToCore0Snapshot& snap) {
   const uint64_t nowEpochMs = currentEpochMs();
-  if (nowEpochMs < 1700000000000ULL) {
-    return;  // Keep queued in RAM until real wall-clock epoch is synced
+  if (nowEpochMs < 1700000000000ULL) return;
+
+  IrrigationHistoryRecord rec;
+  bool hasRec = false;
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+    if (stagedHistoryStatus_ == StagedStatus::READY_FOR_CORE0) {
+      rec    = stagedHistory_;
+      hasRec = true;
+    }
+    xSemaphoreGive(mailboxMutex_);
   }
+  if (!hasRec) return;
 
   char cutoffKey[12] = {0};
   formatPhCutoffDate(nowEpochMs, Config::HISTORY_RETENTION_DAYS, cutoffKey, sizeof(cutoffKey));
 
-  for (int i = 0; i < 2; ++i) {
-    IrrigationHistoryRecord rec;
-    if (!irrigation.peekPendingIrrigationHistory(rec)) {
-      break;
-    }
+  uint64_t resolvedEndEpoch = rec.endedAtEpochMs;
+  if (resolvedEndEpoch < 1700000000000ULL) {
+    const uint32_t ageMs = uint32_t(nowMs - rec.endedAtUptimeMs);
+    resolvedEndEpoch = (nowEpochMs > ageMs) ? (nowEpochMs - ageMs) : nowEpochMs;
+  }
+  uint64_t resolvedStartEpoch = rec.startedAtEpochMs;
+  if (resolvedStartEpoch < 1700000000000ULL) {
+    resolvedStartEpoch = (resolvedEndEpoch > rec.durationMs)
+                             ? (resolvedEndEpoch - rec.durationMs)
+                             : resolvedEndEpoch;
+  }
 
-    // Reconstruct exact real timestamp from monotonic uptime delta if cycle ran offline pre-NTP
-    uint64_t resolvedEndEpoch = rec.endedAtEpochMs;
-    if (resolvedEndEpoch < 1700000000000ULL) {
-      const uint32_t ageMs = uint32_t(nowMs - rec.endedAtUptimeMs);
-      resolvedEndEpoch = (nowEpochMs > ageMs) ? (nowEpochMs - ageMs) : nowEpochMs;
+  char dateKey[12]     = {0};
+  uint8_t hour         = 0;
+  uint16_t minuteOfDay = 0;
+  if (!formatPhDateHourAndMinute(resolvedStartEpoch, dateKey, sizeof(dateKey), hour, minuteOfDay) ||
+      (cutoffKey[0] != '\0' && strcmp(dateKey, cutoffKey) < 0)) {
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+      stagedHistoryStatus_ = StagedStatus::FAILED_PERMANENT;
+      xSemaphoreGive(mailboxMutex_);
     }
-    uint64_t resolvedStartEpoch = rec.startedAtEpochMs;
-    if (resolvedStartEpoch < 1700000000000ULL) {
-      resolvedStartEpoch = (resolvedEndEpoch > rec.durationMs)
-                               ? (resolvedEndEpoch - rec.durationMs)
-                               : resolvedEndEpoch;
-    }
+    return;
+  }
 
-    char dateKey[12]     = {0};
-    uint8_t hour         = 0;
-    uint16_t minuteOfDay = 0;
-    if (!formatPhDateHourAndMinute(resolvedStartEpoch, dateKey, sizeof(dateKey), hour, minuteOfDay)) {
-      irrigation.popOldestIrrigationHistory();
-      continue;
-    }
+  char stableId[56];
+  snprintf(stableId, sizeof(stableId), "irr_%llu_%s",
+           static_cast<unsigned long long>(resolvedStartEpoch),
+           rec.crop);
 
-    // Never upload expired records older than 7-day retention window
-    if (cutoffKey[0] != '\0' && strcmp(dateKey, cutoffKey) < 0) {
-      irrigation.popOldestIrrigationHistory();
-      continue;
-    }
+  JsonDocument doc;
+  doc["irrigationId"]    = stableId;
+  doc["crop"]            = rec.crop;
+  doc["trigger"]         = rec.isManual ? "MANUAL" : "AUTO";
+  doc["status"]          = rec.completed ? "COMPLETED" : "ABORTED";
+  doc["reason"]          = rec.reason;
+  doc["startedAt"]       = resolvedStartEpoch;
+  doc["endedAt"]         = resolvedEndEpoch;
+  doc["hour"]            = hour;
+  doc["minuteOfDay"]     = minuteOfDay;
+  doc["durationMs"]      = rec.durationMs;
+  doc["recordedOffline"] = rec.recordedOffline;
+  doc["ownershipEpoch"]  = snap.ownershipEpoch;
+  if (isfinite(rec.startMoisturePct)) doc["startMoisturePct"] = serialized(String(rec.startMoisturePct, 1));
+  else doc["startMoisturePct"] = nullptr;
+  if (isfinite(rec.endMoisturePct)) doc["endMoisturePct"] = serialized(String(rec.endMoisturePct, 1));
+  else doc["endMoisturePct"] = nullptr;
 
-    char stableId[56];
-    snprintf(stableId, sizeof(stableId), "irr_%llu_%s",
-             static_cast<unsigned long long>(resolvedStartEpoch),
-             rec.crop);
+  String body, resp;
+  serializeJson(doc, body);
+  String url = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
+                            "/days/" + String(dateKey) +
+                            "/irrigations/" + String(stableId) + ".json");
+  const bool ok = httpRequestJson("PUT", url, body, resp, false);
+  if (ok) {
+    JsonDocument dayMeta;
+    dayMeta["dateKey"]          = dateKey;
+    dayMeta["updatedAt"][".sv"] = "timestamp";
+    String metaBody, metaResp;
+    serializeJson(dayMeta, metaBody);
+    String metaUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
+                                  "/days/" + String(dateKey) + ".json");
+    httpRequestJson("PATCH", metaUrl, metaBody, metaResp, false);
+  }
 
-    JsonDocument doc;
-    doc["irrigationId"]    = stableId;
-    doc["crop"]            = rec.crop;
-    doc["trigger"]         = rec.isManual ? "MANUAL" : "AUTO";
-    doc["status"]          = rec.completed ? "COMPLETED" : "ABORTED";
-    doc["reason"]          = rec.reason;
-    doc["startedAt"]       = resolvedStartEpoch;
-    doc["endedAt"]         = resolvedEndEpoch;
-    doc["hour"]            = hour;
-    doc["minuteOfDay"]     = minuteOfDay;
-    doc["durationMs"]      = rec.durationMs;
-    doc["recordedOffline"] = rec.recordedOffline;
-    doc["ownershipEpoch"]  = provisioning_->ownershipEpoch();
-    if (isfinite(rec.startMoisturePct)) {
-      doc["startMoisturePct"] = serialized(String(rec.startMoisturePct, 1));
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+    if (ok) {
+      stagedHistoryStatus_ = StagedStatus::SENT_OK;
+      syncSuccessDelta_++;
     } else {
-      doc["startMoisturePct"] = nullptr;
+      stagedHistoryStatus_ = StagedStatus::FAILED_TRANSIENT;
+      syncFailDelta_++;
     }
-    if (isfinite(rec.endMoisturePct)) {
-      doc["endMoisturePct"] = serialized(String(rec.endMoisturePct, 1));
-    } else {
-      doc["endMoisturePct"] = nullptr;
-    }
-
-    String body;
-    serializeJson(doc, body);
-    String url = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) +
-                              "/days/" + String(dateKey) +
-                              "/irrigations/" + String(stableId) + ".json");
-    String resp;
-    if (httpRequestJson("PUT", url, body, resp)) {
-      irrigation.popOldestIrrigationHistory();
-      ioDiag.firebaseSyncSuccessCnt++;
-
-      // Ensure day metadata exists even if irrigation ran before the first hourly sensor flush
-      JsonDocument dayMeta;
-      dayMeta["dateKey"]          = dateKey;
-      dayMeta["updatedAt"][".sv"] = "timestamp";
-      String metaBody;
-      serializeJson(dayMeta, metaBody);
-      String metaUrl = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) +
-                                    "/days/" + String(dateKey) + ".json");
-      String metaResp;
-      httpRequestJson("PATCH", metaUrl, metaBody, metaResp);
-    } else {
-      ioDiag.firebaseSyncFailCnt++;
-      break;  // Keep in RAM queue to retry on next tick!
-    }
+    xSemaphoreGive(mailboxMutex_);
   }
 }
 
-void FirebaseClientManager::pruneExpiredHistoryDaysIfDue(uint32_t nowMs, uint64_t nowEpochMs) {
-  if (!provisioning_ || nowEpochMs < 1700000000000ULL) return;
+void FirebaseClientManager::pruneExpiredHistoryDaysIfDue(uint32_t nowMs,
+                                                         uint64_t nowEpochMs,
+                                                         const Core1ToCore0Snapshot& snap) {
+  if (nowEpochMs < 1700000000000ULL || snap.deviceId[0] == '\0') return;
 
   char todayKey[12]  = {0};
   char cutoffKey[12] = {0};
@@ -2131,24 +2395,16 @@ void FirebaseClientManager::pruneExpiredHistoryDaysIfDue(uint32_t nowMs, uint64_
     return;
   }
 
-  // Already pruned today in Philippine Local Time
-  if (strcmp(lastPrunedDateKey_, todayKey) == 0) {
-    return;
-  }
-  if (lastPruneAttemptAtMs_ != 0 && uint32_t(nowMs - lastPruneAttemptAtMs_) < 60000UL) {
-    return;
-  }
+  if (strcmp(lastPrunedDateKey_, todayKey) == 0) return;
+  if (lastPruneAttemptAtMs_ != 0 && uint32_t(nowMs - lastPruneAttemptAtMs_) < 60000UL) return;
   lastPruneAttemptAtMs_ = (nowMs == 0) ? 1UL : nowMs;
 
-  // Prune expired calendar days (< cutoffKey, strict 7-day PHT window) from BOTH /days and /minuteDays
   const char* buckets[2] = {"days", "minuteDays"};
   for (int b = 0; b < 2; ++b) {
-    String shallowUrl = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) +
+    String shallowUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
                                      "/" + String(buckets[b]) + ".json?shallow=true");
     String resp;
-    if (!httpRequestJson("GET", shallowUrl, "", resp)) {
-      return;
-    }
+    if (!httpRequestJson("GET", shallowUrl, "", resp, false)) return;
 
     if (resp.length() > 2 && resp != "null") {
       JsonDocument doc;
@@ -2156,10 +2412,10 @@ void FirebaseClientManager::pruneExpiredHistoryDaysIfDue(uint32_t nowMs, uint64_
         for (JsonPair kv : doc.as<JsonObject>()) {
           const char* dayKey = kv.key().c_str();
           if (dayKey && strlen(dayKey) == 10 && strcmp(dayKey, cutoffKey) < 0) {
-            String delUrl = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) +
+            String delUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
                                          "/" + String(buckets[b]) + "/" + String(dayKey) + ".json");
             String delResp;
-            if (httpRequestJson("DELETE", delUrl, "", delResp)) {
+            if (httpRequestJson("DELETE", delUrl, "", delResp, false)) {
               Serial.printf("[HIST] Pruned expired %s/%s (cutoff %s).\n", buckets[b], dayKey, cutoffKey);
             }
           }
@@ -2170,47 +2426,40 @@ void FirebaseClientManager::pruneExpiredHistoryDaysIfDue(uint32_t nowMs, uint64_
 
   snprintf(lastPrunedDateKey_, sizeof(lastPrunedDateKey_), "%s", todayKey);
   JsonDocument rootMeta;
-  rootMeta["ownershipEpoch"] = provisioning_->ownershipEpoch();
+  rootMeta["ownershipEpoch"] = snap.ownershipEpoch;
   rootMeta["lastPrunedDate"] = todayKey;
-  String rootBody;
+  String rootBody, rootResp;
   serializeJson(rootMeta, rootBody);
-  String rootUrl = buildRtdbUrl("/deviceHistory/" + String(provisioning_->deviceId()) + ".json");
-  String rootResp;
-  httpRequestJson("PATCH", rootUrl, rootBody, rootResp);
+  String rootUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) + ".json");
+  httpRequestJson("PATCH", rootUrl, rootBody, rootResp, false);
 }
 
-void FirebaseClientManager::serviceHistorySyncAndRetention(uint32_t nowMs,
-                                                           IrrigationController& irrigation,
-                                                           DiagnosticsMetrics& ioDiag) {
-  if (!ensureValidAuth(nowMs) || !provisioning_ || actuatorBusy_) {
-    return;
-  }
-  if (provisioning_->ownershipState() != OwnershipState::OWNED) {
-    return;
-  }
+void FirebaseClientManager::serviceHistorySyncAndRetentionCore0(
+    uint32_t nowMs,
+    const Core1ToCore0Snapshot& snap) {
+  if (snap.actuatorBusy || snap.ownershipState != OwnershipState::OWNED) return;
 
-  // STRICT SINGLE-STAGE BUDGET: Execute AT MOST ONE history cloud operation per tick
-  // so live telemetry heartbeats & manual watering polls are NEVER starved!
-
-  // 1. Upload at most one completed/aborted irrigation cycle immediately
-  IrrigationHistoryRecord pendingIrr;
-  if (irrigation.peekPendingIrrigationHistory(pendingIrr)) {
-    flushPendingIrrigationHistory(nowMs, irrigation, ioDiag);
+  bool hasStagedHist = false;
+  if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
+    hasStagedHist = (stagedHistoryStatus_ == StagedStatus::READY_FOR_CORE0);
+    xSemaphoreGive(mailboxMutex_);
+  }
+  if (hasStagedHist) {
+    flushStagedIrrigationHistoryCore0(nowMs, snap);
     return;
   }
 
-  // 2. Inspect existing cloud hour once per boot lazily before first history flush
   if (activeHistValid_ && !cloudHourInspectedForBoot_) {
     inspectExistingCloudHourOnReconnect(
-        activeHistDateKey_, activeHistHour_, segAcc_.firstSeenAtEpochMs);
+        activeHistDateKey_, activeHistHour_, segAcc_.firstSeenAtEpochMs, snap.deviceId);
     return;
   }
 
-  // 3. Flush finalized previous minute (and bundle running hour summary in the same atomic PATCH)
   if (completedMinutePending_ && completedMinuteAcc_.sampleCount > 0) {
     bool flushedOk = false;
     if (activeHistValid_ && activeHistDirty_ && segAcc_.sampleCount > 0) {
-      flushedOk = flushHourlyAccumulatorToRtdb(activeHistDateKey_,
+      flushedOk = flushHourlyAccumulatorToRtdb(snap.deviceId,
+                                               activeHistDateKey_,
                                                activeHistHour_,
                                                activeSegIdx_,
                                                activeHourGapCount_,
@@ -2224,18 +2473,20 @@ void FirebaseClientManager::serviceHistorySyncAndRetention(uint32_t nowMs,
         lastHistoryFlushAtMs_         = (nowMs == 0) ? 1UL : nowMs;
       }
     } else {
-      flushedOk = flushSingleMinuteToRtdb(completedMinuteDateKey_, completedMinuteAcc_);
+      flushedOk = flushSingleMinuteToRtdb(snap.deviceId, completedMinuteDateKey_, completedMinuteAcc_);
     }
-    if (flushedOk) {
-      completedMinutePending_ = false;
-      ioDiag.firebaseSyncSuccessCnt++;
-    } else {
-      ioDiag.firebaseSyncFailCnt++;
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
+      if (flushedOk) {
+        completedMinutePending_ = false;
+        syncSuccessDelta_++;
+      } else {
+        syncFailDelta_++;
+      }
+      xSemaphoreGive(mailboxMutex_);
     }
     return;
   }
 
-  // 4. Flush active hour + active minute on first sample of a new hour/segment, or every 60 seconds
   const bool periodicDue =
       (lastHistoryFlushAtMs_ == 0) ||
       (uint32_t(nowMs - lastHistoryFlushAtMs_) >= Config::INTERVAL_HISTORY_FLUSH_MS);
@@ -2246,7 +2497,8 @@ void FirebaseClientManager::serviceHistorySyncAndRetention(uint32_t nowMs,
         (activeMinuteValid_ && activeMinuteDirty_ && minuteAcc_.sampleCount > 0)
             ? &minuteAcc_
             : nullptr;
-    if (flushHourlyAccumulatorToRtdb(activeHistDateKey_,
+    if (flushHourlyAccumulatorToRtdb(snap.deviceId,
+                                     activeHistDateKey_,
                                      activeHistHour_,
                                      activeSegIdx_,
                                      activeHourGapCount_,
@@ -2254,17 +2506,17 @@ void FirebaseClientManager::serviceHistorySyncAndRetention(uint32_t nowMs,
                                      hourAcc_,
                                      activeMinuteDateKey_,
                                      liveMinPtr)) {
-      activeHistDirty_              = false;
-      if (liveMinPtr != nullptr) {
-        activeMinuteDirty_ = false;
-      }
+      activeHistDirty_ = false;
+      if (liveMinPtr != nullptr) activeMinuteDirty_ = false;
       activeSegNeedsImmediateFlush_ = false;
       lastHistoryFlushAtMs_         = (nowMs == 0) ? 1UL : nowMs;
-      ioDiag.firebaseSyncSuccessCnt++;
+      if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
+        syncSuccessDelta_++;
+        xSemaphoreGive(mailboxMutex_);
+      }
     }
     return;
   }
 
-  // 5. Enforce strict 7-day Philippine calendar retention once per day (runs on its own idle tick)
-  pruneExpiredHistoryDaysIfDue(nowMs, currentEpochMs());
+  pruneExpiredHistoryDaysIfDue(nowMs, currentEpochMs(), snap);
 }

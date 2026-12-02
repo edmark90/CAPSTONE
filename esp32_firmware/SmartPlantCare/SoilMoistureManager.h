@@ -3,11 +3,6 @@
  * @file SoilMoistureManager.h
  * @brief Independent 3-crop capacitive soil moisture sensing on ADC1
  *        (Tomato = GPIO34, Chili = GPIO35, Eggplant = GPIO33).
- *
- * SAFETY RULES:
- * - Each crop has independent dryRaw/wetRaw calibration and start/stop thresholds.
- * - Disconnected/saturated/jumping ADC readings mark only that crop valid=false.
- * - An invalid sensor NEVER reports 0% dry to trigger false automatic watering.
  */
 
 #include <Arduino.h>

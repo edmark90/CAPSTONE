@@ -162,18 +162,47 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
         if (FirebaseAuth.getInstance().currentUser == null) return
         val eventType = data["type"].orEmpty()
         if (!AlertPreferences.isEventAllowed(applicationContext, eventType)) return
+        val deviceId = data["deviceId"].orEmpty()
         val eventId = data["eventId"].orEmpty()
         val title = data["title"]?.takeIf { it.isNotBlank() } ?: "Smart Plant Care Alert"
         val body = data["body"].orEmpty()
         val severity = data["severity"].orEmpty()
+        val boxName = data["deviceName"]?.takeIf { it.isNotBlank() } ?: "SmartPlantCare Box"
         if (body.isBlank()) return
 
+        // Share deduplication ledger with foreground ViewModel & WorkManager so no duplicate fires
+        if (eventId.isNotBlank() &&
+            !ReservoirReminderCoordinator.tryMarkIotEventDispatched(applicationContext, deviceId, eventId)
+        ) {
+            return
+        }
+
+        if (eventType.uppercase() in setOf(
+                "RESERVOIR_EMPTY",
+                "RESERVOIR_CRITICAL",
+                "RESERVOIR_REFILL_REMINDER",
+                "RESERVOIR_REFILLED"
+            )
+        ) {
+            ReservoirReminderCoordinator.recordEspReservoirEventDelivered(
+                context = applicationContext,
+                deviceId = deviceId,
+                boxName = boxName,
+                eventType = eventType
+            )
+        }
+
+        val notifId = com.example.smartplantcare.iot.IotDomainLogic.stableNotificationId(
+            deviceId = deviceId,
+            eventType = eventType,
+            crop = data["crop"]
+        )
         NotificationHelper.showIotDeviceAlert(
             context = applicationContext,
-            notificationId = "fcm_iot_$eventId".hashCode(),
+            notificationId = notifId,
             title = title,
             message = body,
-            boxName = data["deviceName"].orEmpty(),
+            boxName = boxName,
             isCritical = severity.equals("critical", ignoreCase = true)
         )
     }

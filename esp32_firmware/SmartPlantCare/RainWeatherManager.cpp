@@ -1,29 +1,106 @@
 #include "RainWeatherManager.h"
+#include <esp_attr.h>
+#include <esp_system.h>
 #include <stdio.h>
 #include <string.h>
+
+namespace {
+constexpr const char* RAIN_NVS_NS    = "spc_rain";
+constexpr uint32_t    RAIN_RTC_MAGIC = 0x5241494EUL;
+
+struct RtcRainState {
+  uint32_t magic;
+  bool     suspended;
+  bool     offlineSuspended;
+};
+
+RTC_NOINIT_ATTR RtcRainState gRtcRainState;
+}  // namespace
 
 void RainWeatherManager::begin(bool wetIsLow) {
   wetIsLow_ = wetIsLow;
   pinMode(Pins::RAIN_DO, INPUT_PULLUP);
   lastSampleAtMs_ = millis();
+  status_         = RainGateStatus();
+  loadPersistedSuspension();
+}
+
+void RainWeatherManager::loadPersistedSuspension() {
+  bool restoredSusp    = false;
+  bool restoredOffline = false;
+
+  const esp_reset_reason_t rst = esp_reset_reason();
+  if (rst != ESP_RST_POWERON && gRtcRainState.magic == RAIN_RTC_MAGIC) {
+    restoredSusp    = gRtcRainState.suspended;
+    restoredOffline = gRtcRainState.offlineSuspended;
+  } else {
+    Preferences prefs;
+    if (prefs.begin(RAIN_NVS_NS, true)) {
+      restoredSusp    = prefs.getBool("susp", false);
+      restoredOffline = prefs.getBool("offSusp", false);
+      prefs.end();
+    }
+  }
+
+  if (restoredSusp) {
+    status_.rainSuspensionLatched = true;
+    status_.offlineRainSuspended  = restoredOffline;
+    status_.dryDurationMs         = 0;
+    status_.dryRecovered          = false;
+    status_.integrationState      = restoredOffline
+                                        ? RainIntegrationState::OFFLINE_RAIN_SUSPENDED
+                                        : RainIntegrationState::RAIN_SUSPENDED;
+    Serial.println(F("[RAIN] Restored active rain suspension across reboot — requiring full 5m dry recovery."));
+  }
+
+  gRtcRainState.magic            = RAIN_RTC_MAGIC;
+  gRtcRainState.suspended        = status_.rainSuspensionLatched;
+  gRtcRainState.offlineSuspended = status_.offlineRainSuspended;
+}
+
+void RainWeatherManager::savePersistedSuspension(bool suspended, bool offlineMode) {
+  gRtcRainState.magic            = RAIN_RTC_MAGIC;
+  gRtcRainState.suspended        = suspended;
+  gRtcRainState.offlineSuspended = offlineMode;
+
+  Preferences prefs;
+  if (prefs.begin(RAIN_NVS_NS, false)) {
+    if (prefs.getBool("susp", false) != suspended ||
+        prefs.getBool("offSusp", false) != offlineMode) {
+      prefs.putBool("susp", suspended);
+      prefs.putBool("offSusp", offlineMode);
+    }
+    prefs.end();
+  }
+}
+
+void RainWeatherManager::injectSimulatedRainWet(bool wet, bool enableSimulation) {
+  simEnabled_ = enableSimulation;
+  simWet_     = wet;
 }
 
 void RainWeatherManager::sampleRainSensor(uint32_t nowMs, const RuntimeConfig& cfg) {
+  wetIsLow_ = cfg.rainWetIsLow;
   const uint32_t dt = (lastSampleAtMs_ == 0) ? 0 : uint32_t(nowMs - lastSampleAtMs_);
   lastSampleAtMs_   = nowMs;
 
   const int rawLevel = digitalRead(Pins::RAIN_DO);
-  const bool isWet   = wetIsLow_ ? (rawLevel == LOW) : (rawLevel == HIGH);
+  const bool isWet   = simEnabled_ ? simWet_ : (wetIsLow_ ? (rawLevel == LOW) : (rawLevel == HIGH));
 
   status_.rawWet      = isWet;
   status_.sensorValid = true;
+
+  const uint32_t wetConfirmTarget =
+      (cfg.wetConfirmMs >= 3000UL) ? cfg.wetConfirmMs : Config::DEFAULT_RAIN_WET_CONFIRM_MS;
+  const uint32_t dryRecoverTarget =
+      (cfg.dryRecoverMs >= 15000UL) ? cfg.dryRecoverMs : Config::DEFAULT_RAIN_DRY_RECOVER_MS;
 
   if (isWet) {
     status_.wetDurationMs += dt;
     status_.dryDurationMs  = 0;
     status_.dryRecovered   = false;
 
-    if (status_.wetDurationMs >= cfg.wetConfirmMs) {
+    if (status_.wetDurationMs >= wetConfirmTarget) {
       status_.wetConfirmed = true;
       status_.sensorState  = RainSensorState::WET_CONFIRMED;
     } else {
@@ -35,10 +112,24 @@ void RainWeatherManager::sampleRainSensor(uint32_t nowMs, const RuntimeConfig& c
     status_.wetDurationMs  = 0;
     status_.wetConfirmed   = false;
     status_.sensorState    = RainSensorState::DRY;
+    splashWarningSent_     = false;
 
-    if (status_.dryDurationMs >= cfg.dryRecoverMs) {
+    if (status_.dryDurationMs >= dryRecoverTarget) {
       status_.dryRecovered = true;
     }
+  }
+
+  if (status_.rainSuspensionLatched) {
+    if (isWet) {
+      status_.recoveryRemainingSec = dryRecoverTarget / 1000UL;
+    } else if (status_.dryDurationMs >= dryRecoverTarget) {
+      status_.recoveryRemainingSec = 0;
+    } else {
+      status_.recoveryRemainingSec =
+          (dryRecoverTarget - status_.dryDurationMs + 999UL) / 1000UL;
+    }
+  } else {
+    status_.recoveryRemainingSec = 0;
   }
 }
 
@@ -69,7 +160,7 @@ bool RainWeatherManager::evaluateRainGate(uint32_t nowMs,
                                           const RuntimeConfig& cfg,
                                           BuzzerManager& buzzer,
                                           EventNotificationManager& events) {
-  // Check weather freshness TTL based on monotonic uptime age since snapshot receipt
+  // 1. Evaluate weather freshness (never treat missing/stale weather as 0%)
   if (weather_.valid) {
     const uint32_t ageMs = uint32_t(nowMs - weather_.receivedAtUptimeMs);
     weather_.fresh = (ageMs <= Config::DEFAULT_WEATHER_MAX_AGE_MS);
@@ -77,205 +168,234 @@ bool RainWeatherManager::evaluateRainGate(uint32_t nowMs,
     weather_.fresh = false;
   }
 
-  // Handle explicit mode switch to INDOOR
+  // 2. Indoor mode clears outdoor rain states cleanly
   if (cfg.mode == DeviceMode::INDOOR) {
     if (lastEvaluatedMode_ == DeviceMode::OUTDOOR && status_.rainSuspensionLatched) {
       status_.rainSuspensionLatched = false;
+      status_.offlineRainSuspended  = false;
+      status_.recoveryRemainingSec  = 0;
+      savePersistedSuspension(false, false);
       buzzer.clearEventLatch(BuzzerEventId::CONFIRMED_RAIN_SUSPEND);
       events.enqueueEvent("RAIN_SUSPENSION_CLEARED",
                           EventSeverity::INFO,
                           "Switched to Indoor Mode",
-                          "Outdoor rain suspension cleared after explicit transition to Indoor mode.");
+                          "Outdoor rain suspension cleared after switching to Indoor mode.");
     }
+    status_.integrationState        = RainIntegrationState::NORMAL;
     status_.forecastAdvisoryActive  = false;
     status_.weatherUnavailableFault = false;
     status_.weatherMetBeforeWet     = false;
     status_.accidentalWet           = false;
-    weatherMetBeforeWet_            = false;
-    accidentalWetLatched_           = false;
-    prevEvaluatedRawWet_            = status_.rawWet;
     lastEvaluatedMode_              = cfg.mode;
     return false;
   }
   lastEvaluatedMode_ = cfg.mode;
 
-  // ─── Exact Variables for the Weather-First Strict AND-Condition ────────────
-  const bool outdoorMode            = (cfg.mode == DeviceMode::OUTDOOR);
-  const bool weatherDataValid       = weather_.valid;
-  const bool weatherDataFresh       = weather_.fresh;
-  const int  rainProbability        = weather_.probabilityPct;
-  const bool rainSensorWetConfirmed = status_.wetConfirmed;
-  const bool weatherConditionMet    = outdoorMode &&
-                                      weatherDataValid &&
-                                      weatherDataFresh &&
-                                      (rainProbability >= cfg.rainThresholdPct);
+  const bool weatherAvailable = weather_.valid && weather_.fresh && (weather_.probabilityPct >= 0);
+  const int  rainProb         = weather_.probabilityPct;
+  const int  thresholdPct     = constrain(cfg.rainThresholdPct, 10, 100);
+  const bool forecastHigh     = weatherAvailable && (rainProb >= thresholdPct);
+  const bool wetConfirmed     = status_.wetConfirmed;
 
-  // ─── Weather-First Sequence Tracker ────────────────────────────────────────
-  // Rule: Weather condition MUST be true FIRST (while sensor is dry) BEFORE
-  // the rain sensor gets wet. If the rain sensor got wet FIRST while weather
-  // did not meet the threshold, latch accidentalWet until the sensor dries out.
-  if (!status_.rawWet) {
-    accidentalWetLatched_       = false;
-    weatherMetBeforeWet_        = weatherConditionMet;
-    status_.accidentalWet       = false;
-    status_.weatherMetBeforeWet = weatherMetBeforeWet_;
-    wetOnlyStatusSent_          = false;
-  } else {
-    if (!prevEvaluatedRawWet_) {
-      // Exact transition DRY -> WET: was weather condition ALREADY true before getting wet?
-      accidentalWetLatched_ = !weatherMetBeforeWet_;
-    }
-    status_.accidentalWet       = accidentalWetLatched_;
-    status_.weatherMetBeforeWet = weatherMetBeforeWet_;
-  }
-  prevEvaluatedRawWet_ = status_.rawWet;
-
-  // ─── 1. Separate Unavailable/Stale Weather Fault (NEVER fake rain!) ────────
-  if (outdoorMode && (!weatherDataValid || !weatherDataFresh)) {
+  // Track weather unavailability without faking 0% probability
+  if (!weatherAvailable) {
     status_.weatherUnavailableFault = true;
-    status_.forecastAdvisoryActive  = false;
     const bool faultCooldownReady = (lastWeatherFaultEventMs_ == 0) ||
-                                    (uint32_t(nowMs - lastWeatherFaultEventMs_) >= 600000UL);
+                                    (uint32_t(nowMs - lastWeatherFaultEventMs_) >= 900000UL);
     if (!weatherFaultSent_ && faultCooldownReady) {
       weatherFaultSent_        = true;
       lastWeatherFaultEventMs_ = (nowMs == 0) ? 1UL : nowMs;
-      events.enqueueEvent("WEATHER_UNAVAILABLE",
-                          EventSeverity::WARNING,
-                          "Weather Data Unavailable",
-                          "Open-Meteo forecast is missing or stale. Unattended outdoor auto-watering paused.");
+      Serial.println(F("[RAIN] Weather forecast unavailable/stale — running in safe local sensor fallback mode."));
     }
   } else {
     status_.weatherUnavailableFault = false;
     weatherFaultSent_               = false;
   }
 
-  // ─── 2. WEATHER-FIRST STRICT AND-CONDITION FOR AUTOMATIC RAIN SUSPENSION ───
-  const bool combinedRainTrigger =
-      weatherConditionMet
-      && rainSensorWetConfirmed
-      && weatherMetBeforeWet_
-      && !accidentalWetLatched_;
-
-  bool newlySuspended = false;
-
-  if (combinedRainTrigger && !status_.rainSuspensionLatched) {
-    status_.rainSuspensionLatched  = true;
-    status_.forecastAdvisoryActive = false;
-    newlySuspended                 = true;
-
-    // 2 short beeps once on confirmed combined rain suspension
-    buzzer.triggerEventTransition(BuzzerEventId::CONFIRMED_RAIN_SUSPEND);
-
-    char msg[112];
-    snprintf(msg, sizeof(msg),
-             "Weather (%d%% >= %d%%) met first and rain sensor wet. Raining - watering paused.",
-             rainProbability, cfg.rainThresholdPct);
-    events.enqueueEvent("RAIN_SUSPENSION_STARTED",
-                        EventSeverity::CRITICAL,
-                        "Raining - Irrigation Paused",
-                        msg,
-                        nullptr,
-                        static_cast<float>(rainProbability));
-  }
-
-  // ─── 3. Latched Recovery Rule (Dry >= 120s AND Fresh Forecast < threshold) ─
+  // ─── 3. Scenario D: Active Suspension Hold & 5-Minute Continuous Dry Recovery ─
+  // Once suspended, lower forecast NEVER prematurely clears suspension while sensor is wet or <5m dry.
   if (status_.rainSuspensionLatched) {
-    const bool canRecover =
-        status_.dryRecovered
-        && weatherDataValid
-        && weatherDataFresh
-        && rainProbability < cfg.rainThresholdPct;
+    status_.accidentalWet          = false;
+    status_.forecastAdvisoryActive = false;
 
-    if (canRecover) {
+    // Upgrade offline suspension to weather-confirmed suspension if forecast arrives >= threshold
+    if (status_.offlineRainSuspended && forecastHigh) {
+      status_.offlineRainSuspended = false;
+      savePersistedSuspension(true, false);
+    }
+    status_.integrationState = status_.offlineRainSuspended
+                                   ? RainIntegrationState::OFFLINE_RAIN_SUSPENDED
+                                   : RainIntegrationState::RAIN_SUSPENDED;
+
+    if (status_.dryRecovered) {
+      // Continuously dry for full cfg.dryRecoverMs (default 5 minutes)!
       status_.rainSuspensionLatched = false;
-      forecastAdvisorySent_         = false;
+      status_.offlineRainSuspended  = false;
+      status_.recoveryRemainingSec  = 0;
+      savePersistedSuspension(false, false);
       buzzer.clearEventLatch(BuzzerEventId::CONFIRMED_RAIN_SUSPEND);
 
-      char msg[112];
-      snprintf(msg, sizeof(msg),
-               "Rain sensor dry for %lu s and forecast dropped to %d%%. Auto-irrigation resumed.",
-               static_cast<unsigned long>(cfg.dryRecoverMs / 1000),
-               rainProbability);
+      // Determine post-recovery state: return to RAIN_MONITORING if forecast remains >= threshold!
+      if (forecastHigh) {
+        status_.integrationState       = RainIntegrationState::RAIN_MONITORING;
+        status_.forecastAdvisoryActive = true;
+        forecastAdvisorySent_          = true;  // Avoid immediate duplicate Scenario B toast right after clear
+      } else if (!weatherAvailable) {
+        status_.integrationState       = RainIntegrationState::OFFLINE_FALLBACK;
+        status_.forecastAdvisoryActive = false;
+      } else {
+        status_.integrationState       = RainIntegrationState::NORMAL;
+        status_.forecastAdvisoryActive = false;
+        forecastAdvisorySent_          = false;
+      }
+
+      Serial.printf("[RAIN] Suspension LIFTED after %lu s continuous dry -> state=%s\n",
+                    static_cast<unsigned long>(cfg.dryRecoverMs / 1000UL),
+                    rainIntegrationStateString(status_.integrationState));
+
       events.enqueueEvent("RAIN_SUSPENSION_CLEARED",
                           EventSeverity::INFO,
-                          "Rain Suspension Cleared",
-                          msg,
+                          "Rain Suspension Lifted",
+                          "Rain is no longer detected. Irrigation suspension has been lifted.",
                           nullptr,
-                          static_cast<float>(rainProbability));
+                          weatherAvailable ? static_cast<float>(rainProb) : NAN);
     }
-    return newlySuspended;
+    return false;
   }
 
-  // ─── 4. Forecast >= threshold WITHOUT Confirmed Wet Sensor (Advisory Only, Silent)
-  if (weatherConditionMet && !rainSensorWetConfirmed && !accidentalWetLatched_) {
-    status_.forecastAdvisoryActive = true;
-    const bool advCooldownReady = (lastAdvisoryEventMs_ == 0) ||
-                                  (uint32_t(nowMs - lastAdvisoryEventMs_) >= 600000UL);
-    if (!forecastAdvisorySent_ && advCooldownReady) {
-      forecastAdvisorySent_ = true;
-      lastAdvisoryEventMs_  = (nowMs == 0) ? 1UL : nowMs;
-      char msg[112];
-      snprintf(msg, sizeof(msg),
-               "Rain chance is %d%% in %s. Irrigation is NOT suspended yet; rain sensor is dry.",
-               rainProbability, weather_.windowLabel);
-      events.enqueueEvent("FORECAST_RAIN_RISK",
-                          EventSeverity::INFO,
-                          "Rain Risk Advisory",
-                          msg,
-                          nullptr,
-                          static_cast<float>(rainProbability));
-    }
-  } else if (weatherDataValid && weatherDataFresh && rainProbability < cfg.rainThresholdPct) {
+  // ─── 4. Scenario C: Forecast >= Threshold AND Sensor Wet Confirmed (Any Order!) ─
+  if (forecastHigh && wetConfirmed) {
+    status_.rainSuspensionLatched  = true;
+    status_.offlineRainSuspended   = false;
+    status_.accidentalWet          = false;
     status_.forecastAdvisoryActive = false;
-    forecastAdvisorySent_          = false;
+    status_.weatherMetBeforeWet    = true;
+    status_.integrationState       = RainIntegrationState::RAIN_SUSPENDED;
+    status_.recoveryRemainingSec   = cfg.dryRecoverMs / 1000UL;
+    savePersistedSuspension(true, false);
+
+    buzzer.triggerEventTransition(BuzzerEventId::CONFIRMED_RAIN_SUSPEND);
+
+    Serial.printf("[RAIN] Scenario C CONFIRMED RAIN SUSPENSION (forecast=%d%% >= %d%%, sensor wet >= %lu s)\n",
+                  rainProb, thresholdPct,
+                  static_cast<unsigned long>(cfg.wetConfirmMs / 1000UL));
+
+    events.enqueueEvent("RAIN_SUSPENSION_STARTED",
+                        EventSeverity::CRITICAL,
+                        "Rain Confirmed - Irrigation Paused",
+                        "Rain confirmed. Irrigation has been temporarily suspended to prevent overwatering.",
+                        nullptr,
+                        static_cast<float>(rainProb));
+    return true;
   }
 
-  // ─── 5. Accidental Wet Notice (Sensor Wet FIRST or Forecast < threshold) ───
-  // Trigger after 3s continuous wet (filters tiny spikes) so user sees immediate
-  // notification explaining weather % was not met and it's treated as accidental wet.
-  const uint32_t accidentalWetDebounceMs = (cfg.wetConfirmMs < 3000UL) ? cfg.wetConfirmMs : 3000UL;
-  const bool sustainedWetForNotice       = status_.rawWet && (status_.wetDurationMs >= accidentalWetDebounceMs);
-  if (outdoorMode && sustainedWetForNotice && (accidentalWetLatched_ || !weatherConditionMet)) {
-    if (!wetOnlyStatusSent_) {
-      wetOnlyStatusSent_ = true;
-      char msg[112];
-      if (weatherDataValid && weatherDataFresh && rainProbability < cfg.rainThresholdPct) {
-        snprintf(msg, sizeof(msg),
-                 "Rain sensor wet, weather %d%% < %d%% threshold (not met). Accidentally wet - watering continues.",
-                 rainProbability, cfg.rainThresholdPct);
-      } else if (accidentalWetLatched_ && weatherDataValid && weatherDataFresh && rainProbability >= cfg.rainThresholdPct) {
-        snprintf(msg, sizeof(msg),
-                 "Rain sensor got wet before weather reached %d%%. Treated as accidental wet; dry sensor to reset.",
-                 cfg.rainThresholdPct);
-      } else {
-        snprintf(msg, sizeof(msg),
-                 "Rain sensor wet, weather unavailable (needs >=%d%% first). Treated as accidental wet.",
-                 cfg.rainThresholdPct);
-      }
+  // ─── 5. Scenario E (Offline Sustained Wetness): Conservative Local Rain Pause ─
+  if (!weatherAvailable && wetConfirmed) {
+    status_.rainSuspensionLatched  = true;
+    status_.offlineRainSuspended   = true;
+    status_.accidentalWet          = false;
+    status_.forecastAdvisoryActive = false;
+    status_.integrationState       = RainIntegrationState::OFFLINE_RAIN_SUSPENDED;
+    status_.recoveryRemainingSec   = cfg.dryRecoverMs / 1000UL;
+    savePersistedSuspension(true, true);
+
+    buzzer.triggerEventTransition(BuzzerEventId::CONFIRMED_RAIN_SUSPEND);
+
+    Serial.println(F("[RAIN] Scenario E OFFLINE RAIN SUSPENSION (weather unavailable + sustained wet sensor)."));
+
+    events.enqueueEvent("RAIN_SUSPENSION_STARTED",
+                        EventSeverity::WARNING,
+                        "Rain Detected (Offline Fallback)",
+                        "Sustained water detected while weather data is unavailable. Irrigation paused conservatively until sensor dries.",
+                        nullptr);
+    return true;
+  }
+
+  // ─── 6. Scenario A: Sensor Wet + Valid Forecast < Threshold -> Splash Warning ─
+  const uint32_t splashDebounceMs =
+      (cfg.wetConfirmMs < Config::DEFAULT_RAIN_SPLASH_CONFIRM_MS)
+          ? cfg.wetConfirmMs
+          : Config::DEFAULT_RAIN_SPLASH_CONFIRM_MS;
+  const bool sustainedSplashWet = status_.rawWet && (status_.wetDurationMs >= splashDebounceMs);
+
+  if (weatherAvailable && !forecastHigh && sustainedSplashWet) {
+    status_.accidentalWet          = true;
+    status_.forecastAdvisoryActive = false;
+    status_.integrationState       = RainIntegrationState::SPLASH_WARNING;
+
+    if (!splashWarningSent_) {
+      splashWarningSent_ = true;
+      char msg[144];
+      snprintf(msg, sizeof(msg),
+               "Water detected on rain sensor, but forecast (%d%% < %d%%) is below threshold. Please check for splashing.",
+               rainProb, thresholdPct);
+      Serial.printf("[RAIN] Scenario A SPLASH_WARNING (forecast=%d%% < %d%%, irrigation continues)\n",
+                    rainProb, thresholdPct);
       events.enqueueEvent("RAIN_SENSOR_WET",
                           EventSeverity::INFO,
-                          "Rain Sensor Wet (Accidental)",
+                          "Unexpected Water on Rain Sensor",
                           msg,
                           nullptr,
-                          weatherDataValid ? static_cast<float>(rainProbability) : NAN);
+                          static_cast<float>(rainProb));
     }
+    return false;
   }
 
-  return newlySuspended;
+  status_.accidentalWet = false;
+
+  // ─── 7. Scenario B: Forecast >= Threshold + Sensor Dry -> Rain Monitoring ───
+  if (forecastHigh && !wetConfirmed) {
+    status_.forecastAdvisoryActive = true;
+    status_.weatherMetBeforeWet    = true;
+    status_.integrationState       = RainIntegrationState::RAIN_MONITORING;
+
+    const bool advCooldownReady = (lastAdvisoryEventMs_ == 0) ||
+                                  (uint32_t(nowMs - lastAdvisoryEventMs_) >= 900000UL);
+    if (!forecastAdvisorySent_ && advCooldownReady && !status_.rawWet) {
+      forecastAdvisorySent_ = true;
+      lastAdvisoryEventMs_  = (nowMs == 0) ? 1UL : nowMs;
+      char msg[144];
+      snprintf(msg, sizeof(msg),
+               "High chance of rain detected (%d%% >= %d%%). Waiting for physical rain confirmation.",
+               rainProb, thresholdPct);
+      Serial.printf("[RAIN] Scenario B RAIN_MONITORING (forecast=%d%% >= %d%%, sensor dry)\n",
+                    rainProb, thresholdPct);
+      events.enqueueEvent("FORECAST_RAIN_RISK",
+                          EventSeverity::INFO,
+                          "High Chance of Rain",
+                          msg,
+                          nullptr,
+                          static_cast<float>(rainProb));
+    }
+    return false;
+  }
+
+  // ─── 8. Clear / Offline Dry Fallback ───────────────────────────────────────
+  status_.forecastAdvisoryActive = false;
+  if (weatherAvailable && rainProb < thresholdPct) {
+    forecastAdvisorySent_ = false;
+  }
+  status_.integrationState = weatherAvailable
+                                 ? RainIntegrationState::NORMAL
+                                 : RainIntegrationState::OFFLINE_FALLBACK;
+  return false;
 }
 
 bool RainWeatherManager::isAutoWateringAllowedByWeather(const RuntimeConfig& cfg) const {
   if (cfg.mode == DeviceMode::INDOOR) {
-    return true;  // Indoor mode disables outdoor rain/weather suspension
+    return true;
   }
   if (status_.rainSuspensionLatched) {
-    return false;
-  }
-  if (Config::BLOCK_OUTDOOR_AUTO_ON_STALE_WEATHER && status_.weatherUnavailableFault) {
     return false;
   }
   if (Config::BLOCK_OUTDOOR_AUTO_ON_RAIN_FAULT && !status_.sensorValid) {
     return false;
   }
+  // Scenario E: When weather is unavailable/stale and physical rain sensor is dry,
+  // allow safe local automatic irrigation using soil moisture & reservoir sensors.
   return true;
+}
+
+bool RainWeatherManager::isIrrigationSuspendedByRain(const RuntimeConfig& cfg) const {
+  return (cfg.mode == DeviceMode::OUTDOOR) && status_.rainSuspensionLatched;
 }

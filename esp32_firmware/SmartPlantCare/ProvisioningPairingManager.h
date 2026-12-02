@@ -12,6 +12,8 @@
 #include <WiFi.h>
 #include <esp_err.h>
 #include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "BuzzerManager.h"
 #include "Config.h"
 #include "EventNotificationManager.h"
@@ -114,6 +116,7 @@ class ProvisioningPairingManager {
   const char*    pendingWifiSsid() const { return pendingSsid_; }
   const char*    setupApSsid() const { return setupApSsid_; }
   bool           isSetupApActive() const { return setupApActive_; }
+  bool           isPendingApShutdown() const { return pendingApShutdown_; }
   bool           isWifiTestInProgress() const { return wifiTestState_ == WifiTestState::TESTING; }
   bool           isClaimPending() const { return ownershipState_ == OwnershipState::CLAIM_PENDING; }
   bool           isWifiVerifiedMarkerPending() const {
@@ -156,8 +159,9 @@ class ProvisioningPairingManager {
                           EventNotificationManager& events,
                           LcdManager& lcd);
 
-  Preferences    prefs_;
-  WebServer      setupServer_{80};
+  Preferences       prefs_;
+  SemaphoreHandle_t nvsMutex_             = nullptr;
+  WebServer         setupServer_{80};
   bool           setupApActive_           = false;
   bool           routesRegistered_        = false;
   bool           pendingApShutdown_       = false;

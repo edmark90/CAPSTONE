@@ -11,12 +11,13 @@
  *   ENABLE_PHYSICAL_LOAD_OUTPUTS = true (or enable via authenticated config after self-test).
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace Config {
 
 // ─── Firmware Metadata ───────────────────────────────────────────────────────
-constexpr const char* FIRMWARE_VERSION  = "3.1.0-i2c";
+constexpr const char* FIRMWARE_VERSION  = "3.2.0-rtos";
 constexpr const char* HARDWARE_REVISION = "ESP32-WROOM32-V3.1-I2C";
 constexpr const char* MODEL_NAME        = "SmartPlantCare-3Zone";
 
@@ -28,26 +29,22 @@ constexpr bool ENABLE_PHYSICAL_LOAD_OUTPUTS = true;
 // ─── Hardware Electrical Polarity (VERIFY ON BENCH BEFORE ENABLING LOADS) ────
 // Most 4-channel optocoupled 5V relay boards are active-LOW (IN = LOW energizes coil).
 constexpr bool RELAY_ACTIVE_LOW        = true;
-// Many LM393 rain comparator modules pull DO LOW when the sensing plate is wet.
+// Default LM393 rain comparator polarity (configurable at runtime via RuntimeConfig::rainWetIsLow).
 constexpr bool RAIN_WET_IS_LOW         = true;
 // ─── Buzzer Configuration (GPIO18 ONLY — DO NOT wire buzzer directly to V5!) ─
-// 2-pin ACTIVE buzzer (+ -> GPIO18, - -> GND)            : BUZZER_IS_PASSIVE = false, BUZZER_ACTIVE_HIGH = 1
-// 2-pin PASSIVE buzzer (+ -> GPIO18, - -> GND)           : BUZZER_IS_PASSIVE = true,  BUZZER_ACTIVE_HIGH = 1
-// 3-pin ACTIVE-LOW module (VCC -> 3V3, GND -> GND, I/O -> GPIO18) : BUZZER_IS_PASSIVE = false, BUZZER_ACTIVE_HIGH = 0
-// 3-pin PASSIVE module (VCC -> 3V3, GND -> GND, I/O -> GPIO18)    : BUZZER_IS_PASSIVE = true,  BUZZER_ACTIVE_HIGH = 1
-// TIP: Type 'testbuzzer' / 'testbuzzer passive' / 'testbuzzer activelow' in Serial Monitor (115200) to test!
 constexpr bool BUZZER_IS_PASSIVE       = false;
 constexpr int  BUZZER_ACTIVE_HIGH      = 1;
 constexpr uint32_t BUZZER_PASSIVE_FREQ = 2400;  // Hz when BUZZER_IS_PASSIVE == true
 
-// ─── I2C LCD1602 Configuration ───────────────────────────────────────────────
-// Address 0x00 tells hd44780_I2Cexp to auto-detect backpack address (0x27, 0x3F, etc.)
+// ─── I2C LCD Configuration (Supports BOTH 16x2 and 20x4 via C++ `if constexpr`)
+// Confirmed physical hardware: 16x2 I2C LCD on SDA=GPIO21, SCL=GPIO22.
+// Change to LCD_COLS = 20 and LCD_ROWS = 4 if using a 20x4 I2C LCD module.
 constexpr uint8_t  LCD_I2C_ADDR_AUTO   = 0x00;
 constexpr uint8_t  LCD_COLS            = 16;
 constexpr uint8_t  LCD_ROWS            = 2;
 constexpr uint32_t I2C_CLOCK_HZ        = 100000;  // Standard 100 kHz for stable long-run I2C
 
-// ─── Cooperative Scheduler Cadences (milliseconds) ───────────────────────────
+// ─── Cooperative Real-Time Scheduler Cadences (Core 1 — Zero Network Blocking)
 constexpr uint32_t INTERVAL_SAFETY_MS       = 25;     // 25 ms emergency/actuator check
 constexpr uint32_t INTERVAL_IRRIGATION_MS   = 50;     // 50 ms irrigation state machine
 constexpr uint32_t INTERVAL_BUZZER_MS       = 15;     // 15 ms nonblocking buzzer slices
@@ -56,46 +53,60 @@ constexpr uint32_t INTERVAL_DHT_MS          = 2500;   // 2.5 s DHT22 sampling (>
 constexpr uint32_t INTERVAL_SOIL_MS         = 3000;   // 3.0 s 3-zone ADC1 soil sampling
 constexpr uint32_t INTERVAL_RESERVOIR_MS    = 2500;   // 2.5 s ultrasonic air-gap sampling
 constexpr uint32_t INTERVAL_LDR_MS          = 5000;   // 5.0 s LDR ADC1 brightness sampling
-constexpr uint32_t INTERVAL_LCD_REFRESH_MS  = 750;    // 750 ms LCD row refresh
-constexpr uint32_t INTERVAL_LCD_PAGE_MS     = 3000;   // 3.0 s normal LCD page rotation
-constexpr uint32_t INTERVAL_TELEMETRY_MS            = 4000;   // 4.0 s fast Firebase telemetry snapshot (Keep-Alive + print=silent)
-constexpr uint32_t INTERVAL_COMMAND_POLL_MS         = 2200;   // 2.2 s responsive manual/emergency command poll
-constexpr uint32_t INTERVAL_CONFIG_POLL_MS          = 15000;  // 15.0 s staggered Firebase /config sync (avoids flooding socket)
-constexpr uint32_t INTERVAL_META_POLL_MS            = 12000;  // 12.0 s Firebase /meta sync (fast owner-removal detection)
-constexpr uint32_t INTERVAL_WEATHER_POLL_MS         = 60000;  // 60.0 s Firebase /weather sync (5s until valid)
-constexpr uint32_t INTERVAL_DIAGNOSTICS_MS          = 60000;  // 60.0 s heap/uptime diagnostics log
-constexpr uint32_t WIFI_PROVISION_VERIFY_TIMEOUT_MS = 35000;  // Re-open AP if Wi-Fi join fails
+constexpr uint32_t INTERVAL_LCD_REFRESH_MS  = 500;    // 500 ms flicker-free LCD row diff refresh
+constexpr uint32_t INTERVAL_LCD_PAGE_MS     = 3500;   // 3.5 s calm LCD normal monitoring rotation
 
-// ─── Rain Sensor & Strict Weather AND-Condition Defaults ─────────────────────
-constexpr int      DEFAULT_RAIN_PROB_THRESHOLD_PCT = 60;      // CONFIRMED: >= 60%
-constexpr uint32_t DEFAULT_RAIN_WET_CONFIRM_MS     = 30000;   // 30 s sustained wet
-constexpr uint32_t DEFAULT_RAIN_DRY_RECOVER_MS     = 120000;  // 120 s sustained dry
+// ─── Background Cloud Worker Cadences (Core 0 — Isolated from Irrigation) ────
+constexpr uint32_t INTERVAL_TELEMETRY_MS            = 4000;   // 4.0 s Firebase telemetry snapshot
+constexpr uint32_t INTERVAL_COMMAND_POLL_MS         = 2000;   // 2.0 s responsive manual/emergency poll
+constexpr uint32_t INTERVAL_CONFIG_POLL_MS          = 15000;  // 15.0 s staggered Firebase /config sync
+constexpr uint32_t INTERVAL_META_POLL_MS            = 12000;  // 12.0 s Firebase /meta sync
+constexpr uint32_t INTERVAL_WEATHER_POLL_MS         = 60000;  // 60.0 s Firebase /weather sync
+constexpr uint32_t INTERVAL_DIAGNOSTICS_MS          = 60000;  // 60.0 s heap/uptime diagnostics log
+constexpr uint32_t WIFI_PROVISION_VERIFY_TIMEOUT_MS = 35000;
+
+// ─── Rain Sensor & Weather State Machine Defaults ────────────────────────────
+// User-configurable via /config/rainThresholdPct (default 60%, never hardcoded in logic).
+constexpr int      DEFAULT_RAIN_PROB_THRESHOLD_PCT = 60;
+constexpr uint32_t DEFAULT_RAIN_WET_CONFIRM_MS     = 30000;   // 30 s sustained wet to confirm rain
+constexpr uint32_t DEFAULT_RAIN_SPLASH_CONFIRM_MS  = 3000;    // 3 s debounce before splash warning
+constexpr uint32_t DEFAULT_RAIN_DRY_RECOVER_MS     = 300000;  // 5 minutes (300 s) continuous dry recovery
 constexpr uint32_t DEFAULT_WEATHER_MAX_AGE_MS      = 3600000; // 60 min weather freshness TTL
-constexpr bool     BLOCK_OUTDOOR_AUTO_ON_STALE_WEATHER = true;
+// Scenario E: When weather is unavailable/stale, allow safe local auto-irrigation while rain sensor
+// is dry, and conservatively suspend when sustained physical wetness is confirmed.
+constexpr bool     BLOCK_OUTDOOR_AUTO_ON_STALE_WEATHER = false;
 constexpr bool     BLOCK_OUTDOOR_AUTO_ON_RAIN_FAULT    = true;
 
-// ─── 7-Inch Water Reservoir Calibration & Thresholds ─────────────────────────
-// CONFIRMED: Reservoir is ~7.0 inches high; ultrasonic measures air gap from top.
-// Smaller valid air gap = fuller tank; >= 7.0 in = 0% EMPTY.
-constexpr float    DEFAULT_RESERVOIR_FULL_GAP_IN     = 1.0f;  // Calibrate after mounting
-constexpr float    DEFAULT_RESERVOIR_EMPTY_GAP_IN    = 7.0f;  // CONFIRMED 7-inch nominal tank
-constexpr float    DEFAULT_RESERVOIR_MIN_VALID_IN    = 0.6f;  // Below sensor dead-zone = invalid
-constexpr float    DEFAULT_RESERVOIR_MAX_VALID_IN    = 12.0f; // Above plausible mount = invalid
-constexpr float    DEFAULT_RESERVOIR_LOW_PCT         = 20.0f; // <= 20% low water warning (2 beeps)
-constexpr float    DEFAULT_RESERVOIR_CRITICAL_PCT    = 10.0f; // <= 10% critical pump cutoff (3 beeps)
-constexpr float    DEFAULT_RESERVOIR_RECOVER_PCT     = 25.0f; // Hysteresis recovery threshold
-constexpr uint32_t RESERVOIR_LOW_CONFIRM_MS          = 10000; // 10 s stable low before warning
-constexpr uint32_t RESERVOIR_FAULT_CONFIRM_MS        = 7500;  // 3 consecutive failed pings (~7.5s)
-constexpr uint32_t ULTRASONIC_ECHO_TIMEOUT_US        = 15000; // 15 ms (~250 cm max) nonblocking bound
+// ─── 7-Inch Water Reservoir Calibration, Hysteresis & Reminder Defaults ──────
+// Hardware geometry: top-mounted HC-SR04 facing downward into ~7.0-inch tank.
+// - Full (1.0 in air gap) = ~6.0 in water depth (100%)
+// - Empty (7.0 in air gap) = 0.0 in usable water (0%)
+// - HC-SR04 physical acoustic dead zone is ~2.0 cm (~0.78 in); < 0.75 in is invalid echo/splash.
+constexpr float    DEFAULT_RESERVOIR_FULL_GAP_IN       = 1.0f;
+constexpr float    DEFAULT_RESERVOIR_EMPTY_GAP_IN      = 7.0f;
+constexpr float    DEFAULT_RESERVOIR_MIN_VALID_IN      = 0.75f;  // Acoustic dead-zone floor
+constexpr float    DEFAULT_RESERVOIR_MAX_VALID_IN      = 12.0f;  // Plausible tank mount ceiling
+constexpr float    DEFAULT_RESERVOIR_LOW_PCT           = 20.0f;  // <= 20% (~1.2 in water): low warning
+constexpr float    DEFAULT_RESERVOIR_CRITICAL_PCT      = 10.0f;  // <= 10% (~0.6 in water): unsafe pump cutoff
+constexpr float    DEFAULT_RESERVOIR_EMPTY_PCT         = 5.0f;   // <= 5% (~0.3 in floor): confirmed empty
+constexpr float    DEFAULT_RESERVOIR_RECOVER_PCT       = 30.0f;  // >= 30% (~1.8 in water): safe refill hysteresis
+constexpr uint32_t RESERVOIR_LOW_CONFIRM_MS            = 10000;  // 10 s sustained low before warning
+constexpr uint32_t RESERVOIR_MAX_VALID_AGE_MS          = 12000;  // Max age (12 s) of last valid reading to start/continue
+constexpr uint8_t  RESERVOIR_FAULT_CONFIRM_SAMPLES     = 3;      // 3 consecutive invalid cycles (~7.5 s) -> SENSOR_FAULT
+constexpr uint8_t  RESERVOIR_EMPTY_CONFIRM_SAMPLES     = 2;      // 2 consecutive valid readings <= cutoff -> EMPTY
+constexpr uint8_t  RESERVOIR_REFILL_CONFIRM_SAMPLES    = 3;      // 3 consecutive valid readings >= 30% -> REFILL_CONFIRMED
+constexpr uint32_t RESERVOIR_REFILL_BANNER_MS          = 12000;  // Hold REFILL_CONFIRMED display state for 12 s
+constexpr uint32_t RESERVOIR_FIRST_REMINDER_MS         = 3600000UL;   // 60 minutes first empty reminder
+constexpr uint32_t RESERVOIR_REPEAT_REMINDER_MS        = 10800000UL;  // 180 minutes subsequent empty reminders
+constexpr uint32_t ULTRASONIC_ECHO_TIMEOUT_US          = 15000;  // 15 ms (~250 cm max) bounded pulseIn
 
 // ─── Soil Moisture Default Calibration & Per-Crop Thresholds ─────────────────
-// Capacitive soil sensors on 3.3V typically read ~3100-3400 in dry air and ~1200-1500 in water.
-// MUST be calibrated per physical sensor in soil.
 constexpr int      DEFAULT_SOIL_DRY_RAW              = 3250;
 constexpr int      DEFAULT_SOIL_WET_RAW              = 1350;
 constexpr int      SOIL_ADC_MIN_PLAUSIBLE            = 150;   // Short-to-GND fault threshold
 constexpr int      SOIL_ADC_MAX_PLAUSIBLE            = 4020;  // Open-wire / rail fault threshold
-constexpr float    SOIL_MAX_STEP_DELTA_PCT           = 45.0f; // Single-sample spike rejection
+constexpr float    SOIL_MAX_STEP_DELTA_PCT           = 35.0f; // Single-sample ground-bounce/spike guard
+constexpr uint8_t  SOIL_STOP_CONFIRM_SAMPLES         = 2;     // Consecutive samples >= stopPct before early auto stop
 
 constexpr float    DEFAULT_TOMATO_START_PCT          = 35.0f;
 constexpr float    DEFAULT_TOMATO_STOP_PCT           = 55.0f;
@@ -104,14 +115,17 @@ constexpr float    DEFAULT_CHILI_STOP_PCT            = 52.0f;
 constexpr float    DEFAULT_EGGPLANT_START_PCT        = 38.0f;
 constexpr float    DEFAULT_EGGPLANT_STOP_PCT         = 58.0f;
 
-// ─── Irrigation Valve, Pump, Pulse & Cooldown Timings ────────────────────────
-constexpr uint32_t VALVE_OPEN_SETTLE_MS              = 150;    // Valve ON -> brief 150ms lead -> Pump ON (opens together safely)
-constexpr uint32_t PUMP_STOP_SETTLE_MS               = 250;    // Pump OFF -> wait 250ms -> Valve OFF
-constexpr uint32_t DEFAULT_WATER_PULSE_MS            = 4000;   // 4 s supervised pulse per cycle
-constexpr uint32_t DEFAULT_MAX_ZONE_PUMP_ON_MS       = 15000;  // 15 s hard max runtime per session
-constexpr uint32_t GLOBAL_HARD_MAX_PUMP_ON_MS        = 30000;  // 30 s absolute hardware safety cap
-constexpr uint32_t DEFAULT_SOAK_SETTLE_MS            = 25000;  // 25 s soak settle before re-evaluating
-constexpr uint32_t DEFAULT_ZONE_COOLDOWN_MS          = 180000; // 3 min minimum between cycles on same zone
+// ─── Irrigation Valve, Pump, Pulse & Cooldown Timings (Strictly Milliseconds)
+// Evaluated for ~1.2-2.0 L/min 5V pump + 6mm drip tubing + potted vegetable root zones,
+// and 100% aligned with Firebase RTDB .validate rule (1000 ms <= durationMs <= 15000 ms).
+constexpr uint32_t VALVE_OPEN_SETTLE_MS              = 150;    // Valve ON -> 150 ms lead -> Pump ON
+constexpr uint32_t PUMP_STOP_SETTLE_MS               = 250;    // Pump OFF -> 250 ms pressure relief -> Valve OFF
+constexpr uint32_t MIN_VALID_PULSE_MS                = 1000;   // Minimum valid watering pulse (1.0 s)
+constexpr uint32_t DEFAULT_WATER_PULSE_MS            = 4000;   // Default supervised pulse (4.0 s = 4000 ms)
+constexpr uint32_t DEFAULT_MAX_ZONE_PUMP_ON_MS       = 15000;  // Max configurable pulse/session runtime (15.0 s)
+constexpr uint32_t GLOBAL_HARD_MAX_PUMP_ON_MS        = 30000;  // Absolute hardware safety ceiling (30.0 s)
+constexpr uint32_t DEFAULT_SOAK_SETTLE_MS            = 25000;  // 25 s soak settle before re-evaluating soil
+constexpr uint32_t DEFAULT_ZONE_COOLDOWN_MS          = 180000; // 3 min minimum between auto cycles on same zone
 constexpr uint32_t MANUAL_CMD_MAX_TTL_MS             = 60000;  // Reject commands older than 60 s
 
 // ─── Environmental (DHT22 & LDR) Defaults ────────────────────────────────────
@@ -127,7 +141,6 @@ constexpr float    DEFAULT_HUM_HIGH_RH               = 88.0f;
 constexpr float    DEFAULT_HUM_HIGH_REARM_RH         = 82.0f;
 constexpr bool     DEFAULT_ENABLE_HUM_HIGH_ALERT     = false;
 
-// 3.3V -> LDR -> GPIO36 -> 10k -> GND: brighter light increases ADC raw value.
 constexpr int      DEFAULT_LDR_DARK_RAW              = 250;
 constexpr int      DEFAULT_LDR_BRIGHT_RAW            = 3600;
 constexpr int      LDR_ADC_MIN_PLAUSIBLE             = 10;
@@ -148,19 +161,20 @@ constexpr uint16_t BEEP_BOOT_ON_MS                   = 150;
 constexpr size_t   EVENT_QUEUE_CAPACITY              = 16;
 constexpr size_t   IRRIGATION_HISTORY_QUEUE_CAPACITY = 16;
 constexpr size_t   PROCESSED_CMD_RING_SIZE           = 12;
-constexpr size_t   CMD_REPORT_QUEUE_CAPACITY         = 6;
+constexpr size_t   CMD_REPORT_QUEUE_CAPACITY         = 8;
+constexpr size_t   INBOUND_CMD_QUEUE_CAPACITY        = 6;
 constexpr uint32_t WIFI_RECONNECT_MIN_MS             = 5000;
 constexpr uint32_t WIFI_RECONNECT_MAX_MS             = 60000;
-constexpr uint32_t HTTP_TIMEOUT_MS                   = 2800;   // Bounded 2.8s normal HTTP timeout for snappy recovery
-constexpr uint32_t HTTP_ACTIVE_WATERING_TIMEOUT_MS   = 1400;   // Tight 1.4s bound while valves/pump active
-constexpr uint32_t TLS_HANDSHAKE_TIMEOUT_SEC         = 3;      // Prevent 30-120s mbedTLS stalls on lossy Wi-Fi
+constexpr uint32_t HTTP_TIMEOUT_MS                   = 3200;
+constexpr uint32_t HTTP_ACTIVE_WATERING_TIMEOUT_MS   = 2500;
+constexpr uint32_t TLS_HANDSHAKE_TIMEOUT_SEC         = 4;
 
 // ─── 7-Day Minute & Hourly Historical Monitoring & Retention (Asia/Manila PHT, UTC+8) ─
 constexpr uint8_t  HISTORY_RETENTION_DAYS            = 7;
 constexpr uint8_t  HISTORY_MAX_SEGMENTS_PER_HOUR     = 4;
-constexpr uint32_t INTERVAL_HISTORY_SERVICE_MS       = 4000;   // Staggered 4s check for minute/hour/irrigation flush
-constexpr uint32_t INTERVAL_HISTORY_FLUSH_MS         = 60000;  // 60s checkpoint so active hour & minute stay live
-constexpr uint32_t HISTORY_INTRA_HOUR_GAP_MS         = 300000; // >=5 min disconnect starts new hour sub-segment
+constexpr uint32_t INTERVAL_HISTORY_SERVICE_MS       = 4000;
+constexpr uint32_t INTERVAL_HISTORY_FLUSH_MS         = 60000;
+constexpr uint32_t HISTORY_INTRA_HOUR_GAP_MS         = 300000;
 constexpr int32_t  PHILIPPINES_UTC_OFFSET_SEC        = 8 * 3600;
 
 }  // namespace Config

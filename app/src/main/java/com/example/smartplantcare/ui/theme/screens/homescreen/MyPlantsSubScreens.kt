@@ -1117,7 +1117,7 @@ internal fun MyPlantsSettingsScreen(
                         color = HomeColors.TextSecondary
                     )
                     Text(
-                        text = "Version 3.1",
+                        text = snapshot.status.firmwareVersion.ifBlank { "3.2.0-rtos" },
                         fontFamily = HomeInterFont,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1312,6 +1312,24 @@ private fun CropThresholdEditor(
             valueRange = minStop..90f,
             enabled = enabled && cfg.enabled,
             colors = SliderDefaults.colors(thumbColor = HomeColors.WaterBlue, activeTrackColor = HomeColors.WaterBlue)
+        )
+        val pulseSec = ((cfg.pulseMs + 500L) / 1000L).toInt().coerceIn(2, 15)
+        Text(
+            text = "Watering Pulse Duration: ${pulseSec}s (${pulseSec * 1000} ms)",
+            fontFamily = HomeInterFont,
+            fontSize = 11.sp,
+            color = HomeColors.TextSecondary
+        )
+        Slider(
+            value = pulseSec.toFloat(),
+            onValueChange = { sec ->
+                val clampedMs = IotDomainLogic.clampPulseDurationMs(sec.toInt() * 1000L)
+                onChange(cfg.copy(pulseMs = clampedMs))
+            },
+            valueRange = 2f..15f,
+            steps = 12,
+            enabled = enabled && cfg.enabled,
+            colors = SliderDefaults.colors(thumbColor = HomeColors.ForestPrimary, activeTrackColor = HomeColors.ForestPrimary)
         )
     }
 }

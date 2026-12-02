@@ -33,6 +33,15 @@ inline const char* cropZoneDisplayName(CropZoneId zone) {
   }
 }
 
+inline const char* cropZoneTitleName(CropZoneId zone) {
+  switch (zone) {
+    case CropZoneId::TOMATO:   return "Tomato";
+    case CropZoneId::CHILI:    return "Chili";
+    case CropZoneId::EGGPLANT: return "Eggplant";
+    default:                   return "None";
+  }
+}
+
 enum class DeviceMode : uint8_t {
   OUTDOOR = 0,
   INDOOR  = 1
@@ -51,6 +60,27 @@ enum class RainSensorState : uint8_t {
   WET_CONFIRMED   = 2,
   FAULT           = 3
 };
+
+enum class RainIntegrationState : uint8_t {
+  NORMAL                 = 0,
+  SPLASH_WARNING         = 1,  // Scenario A: sensor wet + valid forecast < threshold
+  RAIN_MONITORING        = 2,  // Scenario B: valid forecast >= threshold + dry sensor
+  RAIN_SUSPENDED         = 3,  // Scenario C/D: confirmed rain suspension (recovers after 5m continuous dry)
+  OFFLINE_FALLBACK       = 4,  // Scenario E: weather unavailable/stale + dry sensor (local auto allowed)
+  OFFLINE_RAIN_SUSPENDED = 5   // Scenario E: weather unavailable/stale + sustained wet sensor
+};
+
+inline const char* rainIntegrationStateString(RainIntegrationState st) {
+  switch (st) {
+    case RainIntegrationState::NORMAL:                 return "NORMAL";
+    case RainIntegrationState::SPLASH_WARNING:         return "SPLASH_WARNING";
+    case RainIntegrationState::RAIN_MONITORING:        return "RAIN_MONITORING";
+    case RainIntegrationState::RAIN_SUSPENDED:         return "RAIN_SUSPENDED";
+    case RainIntegrationState::OFFLINE_FALLBACK:       return "OFFLINE_FALLBACK";
+    case RainIntegrationState::OFFLINE_RAIN_SUSPENDED: return "OFFLINE_RAIN_SUSPENDED";
+    default:                                           return "NORMAL";
+  }
+}
 
 enum class ReservoirLevelState : uint8_t {
   NORMAL       = 0,
@@ -71,6 +101,27 @@ inline const char* reservoirStateString(ReservoirLevelState st) {
   }
 }
 
+enum class ReservoirSystemState : uint8_t {
+  SENSOR_FAULT       = 0,  // Uninitialized, disconnected, or >=3 invalid echo cycles
+  NORMAL             = 1,  // Water available (> lowPct, or >= recoverPct after refill)
+  LOW_WATER          = 2,  // Warning band (<= 20% & > 10%): safe to finish pulse, refill soon
+  EMPTY              = 3,  // Confirmed empty/critical cutoff (manual disabled)
+  WAITING_FOR_REFILL = 4,  // Auto mode enabled while confirmed empty (waiting for >=30% refill)
+  REFILL_CONFIRMED   = 5   // Confirmed sufficient refill (>=3 consecutive valid samples >=30%)
+};
+
+inline const char* reservoirSysStateString(ReservoirSystemState st) {
+  switch (st) {
+    case ReservoirSystemState::NORMAL:             return "NORMAL";
+    case ReservoirSystemState::LOW_WATER:          return "LOW_WATER";
+    case ReservoirSystemState::EMPTY:              return "EMPTY";
+    case ReservoirSystemState::WAITING_FOR_REFILL: return "WAITING_FOR_REFILL";
+    case ReservoirSystemState::REFILL_CONFIRMED:   return "REFILL_CONFIRMED";
+    case ReservoirSystemState::SENSOR_FAULT:
+    default:                                       return "SENSOR_FAULT";
+  }
+}
+
 enum class IrrigationState : uint8_t {
   BOOT_SAFE              = 0,
   SELF_TEST              = 1,
@@ -82,7 +133,8 @@ enum class IrrigationState : uint8_t {
   CLOSING_VALVE          = 7,
   SOAK_SETTLE            = 8,
   SUSPENDED_RAIN         = 9,
-  FAULT_LOCKOUT          = 10
+  FAULT_LOCKOUT          = 10,
+  WAITING_FOR_REFILL     = 11
 };
 
 inline const char* irrigationStateString(IrrigationState st) {
@@ -98,15 +150,16 @@ inline const char* irrigationStateString(IrrigationState st) {
     case IrrigationState::SOAK_SETTLE:            return "SOAK_WAIT";
     case IrrigationState::SUSPENDED_RAIN:         return "RAIN_PAUSED";
     case IrrigationState::FAULT_LOCKOUT:          return "FAULT_LOCK";
+    case IrrigationState::WAITING_FOR_REFILL:     return "WAIT_REFILL";
     default:                                      return "UNKNOWN";
   }
 }
 
 enum class EnvBand : uint8_t {
-  NORMAL  = 0,
-  LOW_VAL = 1,
+  NORMAL   = 0,
+  LOW_VAL  = 1,
   HIGH_VAL = 2,
-  INVALID = 3
+  INVALID  = 3
 };
 
 inline const char* envBandShort(EnvBand b) {
@@ -155,15 +208,24 @@ struct SoilZoneStatus {
   uint32_t sampledAtMs       = 0;
   uint32_t lastWateredAtMs   = 0;
   uint8_t  faultStreak       = 0;
+  uint8_t  aboveStopStreak   = 0;
 };
 
 struct ReservoirReading {
-  float               airGapInches  = NAN;  // Measured distance from sensor face to water
-  float               waterLevelPct = NAN;  // 0-100% computed from calibrated empty/full gaps
-  bool                valid         = false;
-  ReservoirLevelState state         = ReservoirLevelState::SENSOR_FAULT;
-  uint32_t            sampledAtMs   = 0;
-  uint8_t             failStreak    = 0;
+  float                airGapInches       = NAN;  // Distance from top sensor face to water surface
+  float                waterLevelPct      = NAN;  // 0-100% computed from calibrated empty/full gaps
+  bool                 valid              = false;
+  bool                 everValid          = false;
+  ReservoirLevelState  state              = ReservoirLevelState::SENSOR_FAULT;
+  ReservoirSystemState sysState           = ReservoirSystemState::SENSOR_FAULT;
+  bool                 waitingForRefill   = false;
+  bool                 refillConfirmed    = false;
+  uint32_t             sampledAtMs        = 0;
+  uint32_t             lastValidSampleMs  = 0;
+  uint32_t             emptyEpisodeId     = 0;
+  uint32_t             emptyDurationSec   = 0;
+  uint8_t              failStreak         = 0;
+  uint8_t              refillValidStreak  = 0;
 };
 
 struct WeatherSnapshot {
@@ -178,50 +240,56 @@ struct WeatherSnapshot {
 };
 
 struct RainGateStatus {
-  bool            rawWet                  = false;
-  bool            sensorValid             = true;
-  RainSensorState sensorState             = RainSensorState::DRY;
-  uint32_t        wetDurationMs           = 0;
-  uint32_t        dryDurationMs           = 0;
-  bool            wetConfirmed            = false;
-  bool            dryRecovered            = true;
-  bool            weatherMetBeforeWet     = false;
-  bool            accidentalWet           = false;
-  bool            rainSuspensionLatched   = false;
-  bool            forecastAdvisoryActive  = false;
-  bool            weatherUnavailableFault = false;
+  bool                 rawWet                  = false;
+  bool                 sensorValid             = true;
+  RainSensorState      sensorState             = RainSensorState::DRY;
+  RainIntegrationState integrationState        = RainIntegrationState::NORMAL;
+  uint32_t             wetDurationMs           = 0;
+  uint32_t             dryDurationMs           = 0;
+  uint32_t             recoveryRemainingSec    = 0;
+  bool                 wetConfirmed            = false;
+  bool                 dryRecovered            = true;
+  bool                 weatherMetBeforeWet     = false;
+  bool                 accidentalWet           = false;
+  bool                 rainSuspensionLatched   = false;
+  bool                 offlineRainSuspended    = false;
+  bool                 forecastAdvisoryActive  = false;
+  bool                 weatherUnavailableFault = false;
 };
 
 struct RuntimeConfig {
-  DeviceMode     mode                    = DeviceMode::OUTDOOR;
-  bool           autoIrrigationEnabled   = true;   // true = Automatic, false = Manual Only
-  int            rainThresholdPct        = Config::DEFAULT_RAIN_PROB_THRESHOLD_PCT;
-  uint32_t       wetConfirmMs            = Config::DEFAULT_RAIN_WET_CONFIRM_MS;
-  uint32_t       dryRecoverMs            = Config::DEFAULT_RAIN_DRY_RECOVER_MS;
-  float          reservoirFullGapIn      = Config::DEFAULT_RESERVOIR_FULL_GAP_IN;
-  float          reservoirEmptyGapIn     = Config::DEFAULT_RESERVOIR_EMPTY_GAP_IN;
-  float          reservoirLowPct         = Config::DEFAULT_RESERVOIR_LOW_PCT;
-  float          reservoirCriticalPct    = Config::DEFAULT_RESERVOIR_CRITICAL_PCT;
-  float          reservoirRecoverPct     = Config::DEFAULT_RESERVOIR_RECOVER_PCT;
-  float          tempHighC               = Config::DEFAULT_TEMP_HIGH_C;
-  float          tempHighRearmC          = Config::DEFAULT_TEMP_HIGH_REARM_C;
-  float          tempLowC                = Config::DEFAULT_TEMP_LOW_C;
-  float          tempLowRearmC           = Config::DEFAULT_TEMP_LOW_REARM_C;
-  bool           enableTempLowAlert      = Config::DEFAULT_ENABLE_TEMP_LOW_ALERT;
-  float          humLowRh                = Config::DEFAULT_HUM_LOW_RH;
-  float          humLowRearmRh           = Config::DEFAULT_HUM_LOW_REARM_RH;
-  float          humHighRh               = Config::DEFAULT_HUM_HIGH_RH;
-  float          humHighRearmRh          = Config::DEFAULT_HUM_HIGH_REARM_RH;
-  bool           enableHumHighAlert      = Config::DEFAULT_ENABLE_HUM_HIGH_ALERT;
-  int            ldrDarkRaw              = Config::DEFAULT_LDR_DARK_RAW;
-  int            ldrBrightRaw            = Config::DEFAULT_LDR_BRIGHT_RAW;
-  float          lightHighPct            = Config::DEFAULT_LIGHT_HIGH_PCT;
-  float          lightHighRearmPct       = Config::DEFAULT_LIGHT_HIGH_REARM_PCT;
-  float          lightLowPct             = Config::DEFAULT_LIGHT_LOW_PCT;
-  float          lightLowRearmPct        = Config::DEFAULT_LIGHT_LOW_REARM_PCT;
-  bool           buzzerMuted             = false;
-  bool           physicalLoadsEnabled    = Config::ENABLE_PHYSICAL_LOAD_OUTPUTS;
-  uint32_t       configVersion           = 1;
+  DeviceMode     mode                      = DeviceMode::OUTDOOR;
+  bool           autoIrrigationEnabled     = true;   // true = Automatic, false = Manual Only
+  int            rainThresholdPct          = Config::DEFAULT_RAIN_PROB_THRESHOLD_PCT;
+  bool           rainWetIsLow              = Config::RAIN_WET_IS_LOW;
+  uint32_t       wetConfirmMs              = Config::DEFAULT_RAIN_WET_CONFIRM_MS;
+  uint32_t       dryRecoverMs              = Config::DEFAULT_RAIN_DRY_RECOVER_MS;
+  float          reservoirFullGapIn        = Config::DEFAULT_RESERVOIR_FULL_GAP_IN;
+  float          reservoirEmptyGapIn       = Config::DEFAULT_RESERVOIR_EMPTY_GAP_IN;
+  float          reservoirLowPct           = Config::DEFAULT_RESERVOIR_LOW_PCT;
+  float          reservoirCriticalPct      = Config::DEFAULT_RESERVOIR_CRITICAL_PCT;
+  float          reservoirRecoverPct       = Config::DEFAULT_RESERVOIR_RECOVER_PCT;
+  uint32_t       reservoirFirstReminderMs  = Config::RESERVOIR_FIRST_REMINDER_MS;
+  uint32_t       reservoirRepeatReminderMs = Config::RESERVOIR_REPEAT_REMINDER_MS;
+  float          tempHighC                 = Config::DEFAULT_TEMP_HIGH_C;
+  float          tempHighRearmC            = Config::DEFAULT_TEMP_HIGH_REARM_C;
+  float          tempLowC                  = Config::DEFAULT_TEMP_LOW_C;
+  float          tempLowRearmC             = Config::DEFAULT_TEMP_LOW_REARM_C;
+  bool           enableTempLowAlert        = Config::DEFAULT_ENABLE_TEMP_LOW_ALERT;
+  float          humLowRh                  = Config::DEFAULT_HUM_LOW_RH;
+  float          humLowRearmRh             = Config::DEFAULT_HUM_LOW_REARM_RH;
+  float          humHighRh                 = Config::DEFAULT_HUM_HIGH_RH;
+  float          humHighRearmRh            = Config::DEFAULT_HUM_HIGH_REARM_RH;
+  bool           enableHumHighAlert        = Config::DEFAULT_ENABLE_HUM_HIGH_ALERT;
+  int            ldrDarkRaw                = Config::DEFAULT_LDR_DARK_RAW;
+  int            ldrBrightRaw              = Config::DEFAULT_LDR_BRIGHT_RAW;
+  float          lightHighPct              = Config::DEFAULT_LIGHT_HIGH_PCT;
+  float          lightHighRearmPct         = Config::DEFAULT_LIGHT_HIGH_REARM_PCT;
+  float          lightLowPct               = Config::DEFAULT_LIGHT_LOW_PCT;
+  float          lightLowRearmPct          = Config::DEFAULT_LIGHT_LOW_REARM_PCT;
+  bool           buzzerMuted               = false;
+  bool           physicalLoadsEnabled      = Config::ENABLE_PHYSICAL_LOAD_OUTPUTS;
+  uint32_t       configVersion             = 1;
   SoilZoneConfig zones[3];
 
   RuntimeConfig() {
@@ -255,7 +323,7 @@ struct DeviceEventRecord {
   char          type[32]       = {0};
   EventSeverity severity       = EventSeverity::INFO;
   char          title[48]      = {0};
-  char          message[112]   = {0};
+  char          message[144]   = {0};
   char          crop[12]       = {0};
   char          dedupeKey[56]  = {0};
   float         primaryValue   = NAN;
@@ -283,15 +351,18 @@ struct CommandRequest {
 };
 
 struct DiagnosticsMetrics {
-  uint32_t freeHeapBytes          = 0;
-  uint32_t minFreeHeapBytes       = 0;
-  uint32_t maxSafetyLoopDeltaMs   = 0;
-  uint32_t lastSafetyCheckMs      = 0;
-  uint32_t wifiReconnectCount     = 0;
-  uint32_t firebaseSyncSuccessCnt = 0;
-  uint32_t firebaseSyncFailCnt    = 0;
-  uint32_t droppedEventCount      = 0;
-  int8_t   wifiRssiDbm            = 0;
+  uint32_t freeHeapBytes           = 0;
+  uint32_t minFreeHeapBytes        = 0;
+  uint32_t maxSafetyLoopDeltaMs    = 0;
+  uint32_t lastSafetyCheckMs       = 0;
+  uint32_t wifiReconnectCount      = 0;
+  uint32_t firebaseSyncSuccessCnt  = 0;
+  uint32_t firebaseSyncFailCnt     = 0;
+  uint32_t droppedEventCount       = 0;
+  int8_t   wifiRssiDbm             = 0;
+  int      resetReasonCode         = 0;
+  char     resetReasonStr[20]      = "UNKNOWN";
+  bool     bootInterruptedWatering = false;
 };
 
 struct IrrigationHistoryRecord {
@@ -372,55 +443,55 @@ struct MinuteSensorAccumulator {
 };
 
 struct HourlySensorAccumulator {
-  uint64_t firstSeenAtEpochMs = 0;
-  uint64_t lastSeenAtEpochMs  = 0;
-  uint16_t sampleCount        = 0;
-  uint16_t rainWetSamples     = 0;
-  uint16_t rainSuspendedSamples = 0;
+  uint64_t firstSeenAtEpochMs    = 0;
+  uint64_t lastSeenAtEpochMs     = 0;
+  uint16_t sampleCount           = 0;
+  uint16_t rainWetSamples        = 0;
+  uint16_t rainSuspendedSamples  = 0;
 
-  double   tomatoSum          = 0.0;
-  uint16_t tomatoCnt          = 0;
-  double   chiliSum           = 0.0;
-  uint16_t chiliCnt           = 0;
-  double   eggplantSum        = 0.0;
-  uint16_t eggplantCnt        = 0;
+  double   tomatoSum             = 0.0;
+  uint16_t tomatoCnt             = 0;
+  double   chiliSum              = 0.0;
+  uint16_t chiliCnt              = 0;
+  double   eggplantSum           = 0.0;
+  uint16_t eggplantCnt           = 0;
 
-  double   tempSum            = 0.0;
-  uint16_t tempCnt            = 0;
-  double   humSum             = 0.0;
-  uint16_t humCnt             = 0;
-  double   lightSum           = 0.0;
-  uint16_t lightCnt           = 0;
+  double   tempSum               = 0.0;
+  uint16_t tempCnt               = 0;
+  double   humSum                = 0.0;
+  uint16_t humCnt                = 0;
+  double   lightSum              = 0.0;
+  uint16_t lightCnt              = 0;
 
-  double   reservoirPctSum    = 0.0;
-  double   reservoirGapSum    = 0.0;
-  uint16_t reservoirCnt       = 0;
+  double   reservoirPctSum       = 0.0;
+  double   reservoirGapSum       = 0.0;
+  uint16_t reservoirCnt          = 0;
 
-  double   rainProbSum        = 0.0;
-  uint16_t rainProbCnt        = 0;
+  double   rainProbSum           = 0.0;
+  uint16_t rainProbCnt           = 0;
 
   void reset() {
-    firstSeenAtEpochMs = 0;
-    lastSeenAtEpochMs  = 0;
-    sampleCount        = 0;
-    rainWetSamples     = 0;
+    firstSeenAtEpochMs   = 0;
+    lastSeenAtEpochMs    = 0;
+    sampleCount          = 0;
+    rainWetSamples       = 0;
     rainSuspendedSamples = 0;
-    tomatoSum          = 0.0;
-    tomatoCnt          = 0;
-    chiliSum           = 0.0;
-    chiliCnt           = 0;
-    eggplantSum        = 0.0;
-    eggplantCnt        = 0;
-    tempSum            = 0.0;
-    tempCnt            = 0;
-    humSum             = 0.0;
-    humCnt             = 0;
-    lightSum           = 0.0;
-    lightCnt           = 0;
-    reservoirPctSum    = 0.0;
-    reservoirGapSum    = 0.0;
-    reservoirCnt       = 0;
-    rainProbSum        = 0.0;
-    rainProbCnt        = 0;
+    tomatoSum            = 0.0;
+    tomatoCnt            = 0;
+    chiliSum             = 0.0;
+    chiliCnt             = 0;
+    eggplantSum          = 0.0;
+    eggplantCnt          = 0;
+    tempSum              = 0.0;
+    tempCnt              = 0;
+    humSum               = 0.0;
+    humCnt               = 0;
+    lightSum             = 0.0;
+    lightCnt             = 0;
+    reservoirPctSum      = 0.0;
+    reservoirGapSum      = 0.0;
+    reservoirCnt         = 0;
+    rainProbSum          = 0.0;
+    rainProbCnt          = 0;
   }
 };

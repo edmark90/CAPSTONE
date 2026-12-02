@@ -108,23 +108,33 @@ data class DeviceStatus(
     val online: Boolean = false,
     val lastSeenAt: Long = 0L,
     val bootId: String = "",
-    val firmwareVersion: String = "3.1.0-i2c",
+    val firmwareVersion: String = "3.2.0-rtos",
     val ipAddress: String = "",
     val wifiRssi: Int = -127,
     val mode: String = "OUTDOOR",
     val autoIrrigationEnabled: Boolean = true,
     val rainSuspensionActive: Boolean = false,
+    val rainIntegrationState: String = "",
+    val rainRecoveryRemainingSec: Int = 0,
     val weatherAdvisoryActive: Boolean = false,
     val weatherUnavailableFault: Boolean = false,
+    val reservoirSysState: String = "",
+    val waitingForRefill: Boolean = false,
+    val emptyEpisodeId: Long = 0L,
     val emergencyStop: Boolean = false,
     val faultLockout: Boolean = false,
     val activeValve: String = "none",
     val pumpState: String = "OFF",
     val irrigationState: String = "IDLE",
     val activePumpElapsedSec: Int = 0,
+    val activePumpRemainingSec: Int = 0,
     val activeTargetDurationSec: Int = 4,
+    val activeRunIsManual: Boolean = false,
+    val activeCommandId: String = "",
     val lastAbortReason: String = "NONE",
-    val physicalLoadsEnabled: Boolean = false,
+    val lastResetReason: String = "",
+    val bootInterruptedWatering: Boolean = false,
+    val physicalLoadsEnabled: Boolean = true,
     val lcdAddress: Int = 0,
     val freeHeap: Long = 0L,
     val ownershipEpoch: Long = 0L
@@ -136,6 +146,11 @@ data class DeviceStatus(
 
     val isInSoakSettle: Boolean
         get() = irrigationState == "SOAK_WAIT"
+
+    val isWaitingForRefill: Boolean
+        get() = waitingForRefill ||
+            irrigationState.equals("WAIT_REFILL", ignoreCase = true) ||
+            reservoirSysState.equals("WAITING_FOR_REFILL", ignoreCase = true)
 }
 
 @Immutable
@@ -170,6 +185,7 @@ data class DeviceTelemetry(
     val reservoirPct: Float? = null,
     val reservoirValid: Boolean = false,
     val reservoirState: String = "UNKNOWN",
+    val reservoirSysState: String = "",
     val tomato: SoilZoneTelemetry = SoilZoneTelemetry("tomato", "Tomato", "Zone 1", "Tomato Zone"),
     val chili: SoilZoneTelemetry = SoilZoneTelemetry("chili", "Chili", "Zone 2", "Chili Zone"),
     val eggplant: SoilZoneTelemetry = SoilZoneTelemetry("eggplant", "Eggplant", "Zone 3", "Eggplant Zone")
@@ -210,11 +226,12 @@ data class DeviceConfig(
     val autoIrrigationEnabled: Boolean = true,
     val rainThresholdPct: Int = 60,
     val wetConfirmMs: Long = 30000L,
-    val dryRecoverMs: Long = 120000L,
+    val dryRecoverMs: Long = 300000L,
     val reservoirFullGapIn: Float = 1.0f,
     val reservoirEmptyGapIn: Float = 7.0f,
     val reservoirLowPct: Float = 20f,
     val reservoirCriticalPct: Float = 10f,
+    val reservoirRecoverPct: Float = 30f,
     val tempHighC: Float = 35f,
     val humLowRh: Float = 40f,
     val lightHighPct: Float = 85f,
@@ -682,9 +699,92 @@ object IotDomainLogic {
     }
 
     /**
+     * Resolves the authoritative reservoir operating state across V3.2 firmware (`reservoirSysState`)
+     * and legacy firmware snapshots:
+     * `SENSOR_FAULT` | `EMPTY` | `WAITING_FOR_REFILL` | `REFILL_CONFIRMED` | `LOW_WATER` | `NORMAL`.
+     */
+    fun resolvedReservoirSystemState(
+        status: DeviceStatus,
+        telemetry: DeviceTelemetry,
+        config: DeviceConfig
+    ): String {
+        val rawSys = status.reservoirSysState.ifBlank { telemetry.reservoirSysState }.trim().uppercase(Locale.US)
+        if (rawSys in setOf("NORMAL", "LOW_WATER", "EMPTY", "WAITING_FOR_REFILL", "REFILL_CONFIRMED", "SENSOR_FAULT")) {
+            return rawSys
+        }
+        if (!telemetry.reservoirValid ||
+            telemetry.reservoirState.equals("SENSOR_ERROR", ignoreCase = true) ||
+            telemetry.reservoirState.equals("UNKNOWN", ignoreCase = true)
+        ) {
+            return "SENSOR_FAULT"
+        }
+        if (status.isWaitingForRefill) {
+            return "WAITING_FOR_REFILL"
+        }
+        val stateUpper = telemetry.reservoirState.trim().uppercase(Locale.US)
+        if (stateUpper == "EMPTY" || stateUpper == "CRITICAL") {
+            return if (config.autoIrrigationEnabled) "WAITING_FOR_REFILL" else "EMPTY"
+        }
+        if (stateUpper == "LOW") {
+            return "LOW_WATER"
+        }
+        return "NORMAL"
+    }
+
+    /**
+     * Resolves the authoritative rain & weather integration state across Scenarios A-E:
+     * `NORMAL` | `SPLASH_WARNING` | `RAIN_MONITORING` | `RAIN_SUSPENDED` | `OFFLINE_FALLBACK` | `OFFLINE_RAIN_SUSPENDED`.
+     */
+    fun resolvedRainIntegrationState(
+        status: DeviceStatus,
+        telemetry: DeviceTelemetry,
+        weather: DeviceWeather,
+        config: DeviceConfig
+    ): String {
+        val raw = status.rainIntegrationState.trim().uppercase(Locale.US)
+        if (raw in setOf(
+                "NORMAL",
+                "SPLASH_WARNING",
+                "RAIN_MONITORING",
+                "RAIN_SUSPENDED",
+                "OFFLINE_FALLBACK",
+                "OFFLINE_RAIN_SUSPENDED"
+            )
+        ) {
+            return raw
+        }
+        if (!status.isOutdoor) return "NORMAL"
+        if (status.rainSuspensionActive) {
+            return if (!weather.valid || status.weatherUnavailableFault) "OFFLINE_RAIN_SUSPENDED" else "RAIN_SUSPENDED"
+        }
+        if (!weather.valid || status.weatherUnavailableFault) return "OFFLINE_FALLBACK"
+        val isWet = telemetry.rainRawWet || telemetry.rainWetConfirmed
+        val forecastHigh = weather.rainProbabilityPct >= config.rainThresholdPct
+        return when {
+            isWet && (telemetry.rainAccidentalWet || !forecastHigh) -> "SPLASH_WARNING"
+            forecastHigh -> "RAIN_MONITORING"
+            else -> "NORMAL"
+        }
+    }
+
+    /**
+     * Prevents a stale pre-command snapshot (with `lastSeenAt` older than `pendingCommandCreatedAtMs`)
+     * from prematurely clearing a newly submitted command's pending state.
+     */
+    fun isStaleSnapshotForPendingCommand(
+        snapshotLastSeenAt: Long,
+        pendingCommandCreatedAtMs: Long
+    ): Boolean {
+        if (pendingCommandCreatedAtMs < 1_700_000_000_000L) return false
+        if (snapshotLastSeenAt < 1_700_000_000_000L) return false
+        return (snapshotLastSeenAt + 1_500L) < pendingCommandCreatedAtMs
+    }
+
+    /**
      * Returns null when manual watering is allowed for [cropSlug], or a concise user-facing reason.
-     * Enforces role permission, emergency safety lockout, single-zone watering safety,
-     * and per-plant soaking protection so soil can absorb water before re-watering.
+     * Enforces role permission, emergency/fault lockout, physical load output gate, reservoir
+     * sensor & empty protection, outdoor confirmed rain suspension, single-zone exclusivity,
+     * and per-plant soaking protection.
      */
     fun manualWaterLockReason(
         role: DeviceRole,
@@ -695,10 +795,27 @@ object IotDomainLogic {
             return "View-only access"
         }
         val status = snapshot.status
+        val telemetry = snapshot.telemetry
+        val config = snapshot.config
 
         if (status.emergencyStop || status.faultLockout) {
             return "Emergency stop is active"
         }
+        if (!status.physicalLoadsEnabled) {
+            return "Watering output is paused in Device Settings"
+        }
+
+        val resSysState = resolvedReservoirSystemState(status, telemetry, config)
+        if (resSysState == "SENSOR_FAULT") {
+            return "Reservoir sensor unavailable"
+        }
+        if (resSysState == "EMPTY" || resSysState == "WAITING_FOR_REFILL") {
+            return "Reservoir empty. Refill the water tank to enable irrigation."
+        }
+        if (status.isOutdoor && status.rainSuspensionActive) {
+            return "Rain confirmed. Irrigation is temporarily suspended."
+        }
+
         if (status.isActivelyIrrigating && status.activeValve != "none" && !status.activeValve.equals(cropSlug, ignoreCase = true)) {
             val activeName = status.activeValve.replaceFirstChar { it.uppercase(Locale.US) }
             return "$activeName is watering right now"

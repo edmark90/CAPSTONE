@@ -205,6 +205,8 @@ internal fun MyPlantsDashboardScreen(
         receivedAtClientMs = snapshot.receivedAtClientMs,
         telemetryUpdatedAt = telemetry.updatedAt
     )
+    val resSysState = IotDomainLogic.resolvedReservoirSystemState(status, telemetry, config)
+    val rainIntState = IotDomainLogic.resolvedRainIntegrationState(status, telemetry, weather, config)
 
     val canManageCropPhotos = role.canControl
     var pendingPhotoCropSlug by remember { mutableStateOf<String?>(null) }
@@ -318,7 +320,18 @@ internal fun MyPlantsDashboardScreen(
                 )
             }
 
-            // 4. Priority Live Status Banners (Offline / No Internet)
+            // 4. Priority Live Status Banners (Offline / No Internet / Disconnected Mid-Watering)
+            if (uiState.isWateringStatusUnknownDisconnected && (!isPhoneOnline || !isDeviceOnline)) {
+                item(key = "banner_watering_unknown") {
+                    InlineStatusBanner(
+                        bg = HomeColors.WarningBg,
+                        accent = HomeColors.WarningAmber,
+                        icon = Icons.Filled.Warning,
+                        title = "Connection Lost During Watering",
+                        subtitle = "Live watering status is currently unknown while disconnected. Tap Refresh once reconnected to verify the device state."
+                    )
+                }
+            }
             if (!isPhoneOnline) {
                 item(key = "banner_no_internet") {
                     InlineStatusBanner(
@@ -404,35 +417,135 @@ internal fun MyPlantsDashboardScreen(
                     }
                 }
 
-                if (status.rainSuspensionActive) {
-                    item(key = "banner_rain_pause") {
-                        InlineStatusBanner(
-                            bg = HomeColors.WaterBg,
-                            accent = HomeColors.WaterBlue,
-                            icon = Icons.Filled.Cloud,
-                            title = "Auto-Watering Paused • Rain Confirmed",
-                            subtitle = "Outdoor ≥${config.rainThresholdPct}% rain & wet plate confirmed. Resumes once dry."
-                        )
+                // Reservoir State Banners (Distinguish SENSOR_FAULT vs EMPTY / WAITING_FOR_REFILL vs REFILL_CONFIRMED)
+                when (resSysState) {
+                    "SENSOR_FAULT" -> {
+                        item(key = "banner_res_fault") {
+                            InlineStatusBanner(
+                                bg = HomeColors.AlertBg,
+                                accent = HomeColors.AlertRed,
+                                icon = Icons.Filled.Warning,
+                                title = "Reservoir Sensor Unavailable",
+                                subtitle = "Unable to verify tank water level. Irrigation is safely blocked until the reservoir sensor recovers."
+                            )
+                        }
                     }
-                } else if (status.weatherAdvisoryActive) {
-                    item(key = "banner_weather_advisory") {
-                        InlineStatusBanner(
-                            bg = HomeColors.WarningBg,
-                            accent = HomeColors.WarningAmber,
-                            icon = Icons.Filled.Warning,
-                            title = "Rain Risk Advisory (≥${config.rainThresholdPct}%)",
-                            subtitle = "Rain sensor is still dry — automatic watering remains ready."
-                        )
+                    "WAITING_FOR_REFILL" -> {
+                        item(key = "banner_res_wait_refill") {
+                            InlineStatusBanner(
+                                bg = HomeColors.AlertBg,
+                                accent = HomeColors.AlertRed,
+                                icon = Icons.Filled.WaterDrop,
+                                title = "Waiting for Refill • Auto Irrigation Paused",
+                                subtitle = "Automatic irrigation is paused. It will resume when sufficient water is available."
+                            )
+                        }
                     }
-                } else if (status.weatherUnavailableFault && isOutdoor) {
-                    item(key = "banner_weather_fault") {
-                        InlineStatusBanner(
-                            bg = HomeColors.WarningBg,
-                            accent = HomeColors.WarningAmber,
-                            icon = Icons.Filled.CloudOff,
-                            title = "Weather Sync Delayed",
-                            subtitle = "Waiting for fresh weather forecast before outdoor automatic watering."
-                        )
+                    "EMPTY" -> {
+                        item(key = "banner_res_empty") {
+                            InlineStatusBanner(
+                                bg = HomeColors.AlertBg,
+                                accent = HomeColors.AlertRed,
+                                icon = Icons.Filled.WaterDrop,
+                                title = "Reservoir Empty",
+                                subtitle = "Reservoir empty. Refill the water tank to enable irrigation."
+                            )
+                        }
+                    }
+                    "REFILL_CONFIRMED" -> {
+                        item(key = "banner_res_refilled") {
+                            val otherPause = when {
+                                status.emergencyStop || status.faultLockout -> "emergency stop lockout"
+                                isOutdoor && status.rainSuspensionActive -> "active rain suspension"
+                                !status.physicalLoadsEnabled -> "paused watering output"
+                                else -> null
+                            }
+                            InlineStatusBanner(
+                                bg = HomeColors.SuccessBg,
+                                accent = HomeColors.SuccessGreen,
+                                icon = Icons.Filled.WaterDrop,
+                                title = "Reservoir Refilled",
+                                subtitle = if (otherPause == null) {
+                                    "Water reservoir refilled. Irrigation is available again."
+                                } else {
+                                    "Water reservoir refilled, but irrigation remains paused due to $otherPause."
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Rain & Weather Integration Banners (Scenarios A-E)
+                if (isOutdoor) {
+                    when (rainIntState) {
+                        "RAIN_SUSPENDED" -> {
+                            item(key = "banner_rain_pause") {
+                                val remSec = status.rainRecoveryRemainingSec
+                                val subText = if (remSec > 0) {
+                                    val mins = remSec / 60
+                                    val secs = remSec % 60
+                                    String.format(
+                                        Locale.US,
+                                        "Dry recovery timer: %02d:%02d remaining before resuming.",
+                                        mins,
+                                        secs
+                                    )
+                                } else {
+                                    "Rain confirmed (≥${config.rainThresholdPct}% & wet sensor). Resumes after 5 continuous dry minutes."
+                                }
+                                InlineStatusBanner(
+                                    bg = HomeColors.WaterBg,
+                                    accent = HomeColors.WaterBlue,
+                                    icon = Icons.Filled.Cloud,
+                                    title = "Rain Confirmed • Irrigation Paused",
+                                    subtitle = subText
+                                )
+                            }
+                        }
+                        "OFFLINE_RAIN_SUSPENDED" -> {
+                            item(key = "banner_rain_offline_pause") {
+                                InlineStatusBanner(
+                                    bg = HomeColors.WaterBg,
+                                    accent = HomeColors.WaterBlue,
+                                    icon = Icons.Filled.CloudOff,
+                                    title = "Rain Sensor Wet (Offline) • Irrigation Paused",
+                                    subtitle = "Forecast unavailable while rain sensor is wet. Paused conservatively until continuously dry for 5 minutes."
+                                )
+                            }
+                        }
+                        "SPLASH_WARNING" -> {
+                            item(key = "banner_rain_splash") {
+                                InlineStatusBanner(
+                                    bg = HomeColors.WarningBg,
+                                    accent = HomeColors.WarningAmber,
+                                    icon = Icons.Filled.Warning,
+                                    title = "Splash Detected (Low Rain Forecast)",
+                                    subtitle = "Rain sensor is wet while forecast is below ${config.rainThresholdPct}%. Check for splashing; irrigation remains available."
+                                )
+                            }
+                        }
+                        "RAIN_MONITORING" -> {
+                            item(key = "banner_weather_advisory") {
+                                InlineStatusBanner(
+                                    bg = HomeColors.WarningBg,
+                                    accent = HomeColors.WarningAmber,
+                                    icon = Icons.Filled.Cloud,
+                                    title = "High Rain Chance (≥${config.rainThresholdPct}%) • Waiting Confirmation",
+                                    subtitle = "Rain sensor is dry — automatic watering remains ready until physical wetness is confirmed."
+                                )
+                            }
+                        }
+                        "OFFLINE_FALLBACK" -> {
+                            item(key = "banner_weather_fault") {
+                                InlineStatusBanner(
+                                    bg = HomeColors.WarningBg,
+                                    accent = HomeColors.WarningAmber,
+                                    icon = Icons.Filled.CloudOff,
+                                    title = "Weather Offline • Local Auto Ready",
+                                    subtitle = "Weather forecast unavailable. Safe local automatic watering continues while the rain sensor is dry."
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -540,6 +653,8 @@ internal fun MyPlantsDashboardScreen(
                     ) {
                         ReservoirBentoCard(
                             telemetry = telemetry,
+                            status = status,
+                            config = config,
                             isDeviceOnline = isDeviceOnline,
                             emptyGapIn = config.reservoirEmptyGapIn,
                             modifier = Modifier
@@ -750,6 +865,7 @@ private fun BotanicalHeroCard(
         1f
     }
 
+    val heroResState = IotDomainLogic.resolvedReservoirSystemState(status, telemetry, snapshot.config)
     val summaryStatus = when {
         !isPhoneOnline -> "No Internet"
         !isOnlineFresh -> "Device Offline"
@@ -761,7 +877,9 @@ private fun BotanicalHeroCard(
         }
         status.isInSoakSettle -> "Soaking Soil"
         status.rainSuspensionActive -> "Rain Paused"
-        !telemetry.reservoirValid || telemetry.reservoirState in setOf("CRITICAL", "EMPTY") -> "Check Tank"
+        heroResState == "WAITING_FOR_REFILL" -> "Wait Refill"
+        heroResState == "EMPTY" -> "Tank Empty"
+        heroResState == "SENSOR_FAULT" -> "Tank Sensor"
         isAutoIrrigation -> "Auto Ready"
         else -> "Manual Ready"
     }
@@ -1682,12 +1800,12 @@ private fun ProCropZoneCard(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 if (!isAutoIrrigation) {
-                    // Manual Mode: Adaptive layout so [4s | 8s | 12s] + [Water Eggplant] never clip
+                    // Manual Mode: Dedicated Start Watering button + separate immediate Stop button
+                    // so accidental double-tapping Start can NEVER trigger Stop, while Stop is 0ms available!
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val stackControls = maxWidth < 310.dp
-                        val btnBg = when {
-                            isWateringThisZone -> HomeColors.AlertRed
-                            isStartingThisZone -> HomeColors.WaterBlue
+                        val startBtnBg = when {
+                            isStartingThisZone || isWateringThisZone -> HomeColors.WaterBlue
                             else -> HomeColors.ForestPrimary
                         }
 
@@ -1712,7 +1830,7 @@ private fun ProCropZoneCard(
                                                 .weight(1f)
                                                 .fillMaxHeight()
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .clickable { onSelectPulseSec(sec) }
+                                                .clickable(enabled = !isWateringThisZone && !isStartingThisZone) { onSelectPulseSec(sec) }
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Text(
@@ -1727,46 +1845,45 @@ private fun ProCropZoneCard(
                                     }
                                 }
                                 Button(
-                                    onClick = if (isWateringThisZone) onStopClick else onWaterClick,
-                                    enabled = canTapWater || isWateringThisZone,
+                                    onClick = onWaterClick,
+                                    enabled = canTapWater,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 44.dp),
                                     shape = RoundedCornerShape(13.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = btnBg,
+                                        containerColor = startBtnBg,
                                         contentColor = Color.White,
-                                        disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
-                                        disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
+                                        disabledContainerColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBg else if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
+                                        disabledContentColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBlue else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                                     ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
-                                    if (isStartingThisZone) {
+                                    if (isStartingThisZone || isWateringThisZone) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(15.dp),
                                             strokeWidth = 2.dp,
-                                            color = Color.White
+                                            color = HomeColors.WaterBlue
                                         )
                                     } else {
                                         Icon(
                                             imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
                                             contentDescription = null,
-                                            tint = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
+                                            tint = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = when {
-                                            isWateringThisZone -> "Stop Watering"
+                                            isWateringThisZone -> "Watering ${zone.displayName}..."
                                             isStartingThisZone -> phaseButtonLabel
                                             isSoakingThisZone -> "Soaking • Soil Absorbing"
                                             else -> "Water ${zone.displayName}"
                                         },
                                         fontFamily = HomeInterFont,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
@@ -1793,7 +1910,7 @@ private fun ProCropZoneCard(
                                             modifier = Modifier
                                                 .fillMaxHeight()
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isSoakingThisZone) { onSelectPulseSec(sec) }
+                                                .clickable(enabled = !isSoakingThisZone && !isWateringThisZone && !isStartingThisZone) { onSelectPulseSec(sec) }
                                         ) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
@@ -1812,38 +1929,38 @@ private fun ProCropZoneCard(
                                 }
 
                                 Button(
-                                    onClick = if (isWateringThisZone) onStopClick else onWaterClick,
-                                    enabled = canTapWater || isWateringThisZone,
+                                    onClick = onWaterClick,
+                                    enabled = canTapWater,
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = 44.dp),
                                     shape = RoundedCornerShape(13.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = btnBg,
+                                        containerColor = startBtnBg,
                                         contentColor = Color.White,
-                                        disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
-                                        disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
+                                        disabledContainerColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBg else if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
+                                        disabledContentColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBlue else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                                     ),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                                 ) {
-                                    if (isStartingThisZone) {
+                                    if (isStartingThisZone || isWateringThisZone) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(15.dp),
                                             strokeWidth = 2.dp,
-                                            color = Color.White
+                                            color = HomeColors.WaterBlue
                                         )
                                     } else {
                                         Icon(
                                             imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
                                             contentDescription = null,
-                                            tint = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
+                                            tint = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = when {
-                                            isWateringThisZone -> "Stop Watering"
+                                            isWateringThisZone -> "Watering..."
                                             isStartingThisZone -> phaseButtonLabel
                                             isSoakingThisZone -> "Soaking"
                                             else -> "Water ${zone.displayName}"
@@ -1851,14 +1968,54 @@ private fun ProCropZoneCard(
                                         fontFamily = HomeInterFont,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
                                         maxLines = 1
                                     )
                                 }
                             }
                         }
                     }
-                    if (isSoakingThisZone) {
+
+                    // Separate, dedicated Stop Watering button — 0ms immediately available whenever starting/watering!
+                    if (isWateringThisZone || isStartingThisZone) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = onStopClick,
+                            enabled = isDeviceOnline,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 42.dp),
+                            shape = RoundedCornerShape(13.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HomeColors.AlertRed,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PowerSettingsNew,
+                                contentDescription = "Stop Watering",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Stop Watering Now",
+                                fontFamily = HomeInterFont,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    } else if (lockReason != null && isDeviceOnline && !isSoakingThisZone) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = lockReason,
+                            fontFamily = HomeInterFont,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = HomeColors.AlertRed
+                        )
+                    } else if (isSoakingThisZone) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Soil is absorbing water — manual watering pauses briefly for ${zone.displayName}.",
@@ -1869,7 +2026,7 @@ private fun ProCropZoneCard(
                         )
                     }
                 } else {
-                    // Auto Mode: Clean status summary on left + Quick Water button on right
+                    // Auto Mode: Status summary + separate dedicated Start Water & Stop buttons
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1878,7 +2035,9 @@ private fun ProCropZoneCard(
                         Text(
                             text = when {
                                 isWateringThisZone -> "Actively watering ${zone.displayName}..."
+                                isStartingThisZone -> "$phaseButtonLabel ${zone.displayName}"
                                 isSoakingThisZone -> "Soaking • Soil absorbing water"
+                                lockReason != null && isDeviceOnline -> lockReason
                                 else -> "Automatic moisture care active"
                             },
                             fontFamily = HomeInterFont,
@@ -1886,8 +2045,9 @@ private fun ProCropZoneCard(
                             lineHeight = 16.sp,
                             fontWeight = FontWeight.Medium,
                             color = when {
-                                isWateringThisZone -> HomeColors.WaterBlue
+                                isWateringThisZone || isStartingThisZone -> HomeColors.WaterBlue
                                 isSoakingThisZone -> HomeColors.ForestPrimary
+                                lockReason != null && isDeviceOnline -> HomeColors.AlertRed
                                 else -> HomeColors.TextSecondary
                             },
                             maxLines = 2,
@@ -1896,37 +2056,62 @@ private fun ProCropZoneCard(
                                 .padding(end = 10.dp)
                         )
 
-                        Button(
-                            onClick = if (isWateringThisZone) onStopClick else onWaterClick,
-                            enabled = canTapWater || isWateringThisZone,
-                            modifier = Modifier.defaultMinSize(minHeight = 42.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isWateringThisZone) HomeColors.AlertRed else HomeColors.ForestPrimary,
-                                contentColor = Color.White,
-                                disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
-                                disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
-                                contentDescription = null,
-                                tint = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = when {
-                                    isWateringThisZone -> "Stop"
-                                    isSoakingThisZone -> "Soaking"
-                                    else -> "Water ${zone.displayName}"
-                                },
-                                fontFamily = HomeInterFont,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (canTapWater || isWateringThisZone) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
-                            )
+                        if (isWateringThisZone || isStartingThisZone) {
+                            Button(
+                                onClick = onStopClick,
+                                enabled = isDeviceOnline,
+                                modifier = Modifier.defaultMinSize(minHeight = 42.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = HomeColors.AlertRed,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PowerSettingsNew,
+                                    contentDescription = "Stop Watering",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Stop",
+                                    fontFamily = HomeInterFont,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = onWaterClick,
+                                enabled = canTapWater,
+                                modifier = Modifier.defaultMinSize(minHeight = 42.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = HomeColors.ForestPrimary,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
+                                    disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
+                                    contentDescription = null,
+                                    tint = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (isSoakingThisZone) "Soaking" else "Water ${zone.displayName}",
+                                    fontFamily = HomeInterFont,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -2145,6 +2330,8 @@ private fun CircularMoistureRing(
 @Composable
 private fun ReservoirBentoCard(
     telemetry: DeviceTelemetry,
+    status: DeviceStatus,
+    config: com.example.smartplantcare.iot.DeviceConfig,
     isDeviceOnline: Boolean,
     emptyGapIn: Float,
     modifier: Modifier = Modifier
@@ -2156,16 +2343,18 @@ private fun ReservoirBentoCard(
         animationSpec = tween(700, easing = FastOutSlowInEasing),
         label = "tank_fill"
     )
+    val resSysState = IotDomainLogic.resolvedReservoirSystemState(status, telemetry, config)
 
     val (statusLabel, badgeBg, badgeFg, liquidColor) = if (!isDeviceOnline) {
         Quad("Offline", HomeColors.PlaceholderBg, HomeColors.TextSecondary, HomeColors.NavInactive)
     } else {
-        when (telemetry.reservoirState) {
-            "NORMAL" -> Quad("Normal", HomeColors.SuccessBg, HomeColors.SuccessGreen, Color(0xFF0284C7))
-            "LOW" -> Quad("Low", HomeColors.WarningBg, HomeColors.WarningAmber, HomeColors.WarningAmber)
-            "CRITICAL" -> Quad("Critical", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed)
-            "EMPTY" -> Quad("Empty", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed)
-            else -> Quad("Fault", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed)
+        when (resSysState) {
+            "NORMAL" -> Quad("Water Available", HomeColors.SuccessBg, HomeColors.SuccessGreen, Color(0xFF0284C7))
+            "REFILL_CONFIRMED" -> Quad("Reservoir Refilled", HomeColors.SuccessBg, HomeColors.SuccessGreen, Color(0xFF0284C7))
+            "LOW_WATER" -> Quad("Low Water Level", HomeColors.WarningBg, HomeColors.WarningAmber, HomeColors.WarningAmber)
+            "WAITING_FOR_REFILL" -> Quad("Waiting for Refill", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed)
+            "EMPTY" -> Quad("Reservoir Empty", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed)
+            else -> Quad("Sensor Unavailable", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed)
         }
     }
 
@@ -2281,10 +2470,12 @@ private fun ReservoirBentoCard(
                         Text(
                             text = when {
                                 !isDeviceOnline -> "Status paused"
-                                valid && (telemetry.reservoirPct ?: 0f) <= 20f -> "Refill needed"
-                                valid && (telemetry.reservoirPct ?: 0f) <= 45f -> "Running low"
-                                valid -> "Water level good"
-                                else -> "Pump paused"
+                                resSysState == "SENSOR_FAULT" -> "Check tank sensor"
+                                resSysState == "WAITING_FOR_REFILL" -> "Auto paused"
+                                resSysState == "EMPTY" -> "Refill needed"
+                                resSysState == "REFILL_CONFIRMED" -> "Water restored"
+                                resSysState == "LOW_WATER" -> "Refill soon"
+                                else -> "Water level good"
                             },
                             fontFamily = HomeInterFont,
                             fontSize = 12.sp,
@@ -2510,16 +2701,20 @@ private fun WeatherRainBentoCard(
                 }
             }
 
-            // Bottom Status Footer (wraps cleanly on narrow screens)
+            // Bottom Status Footer (wraps cleanly on narrow screens — Scenarios A-E)
             val isSensorWetNow = telemetry.rainRawWet || telemetry.rainWetConfirmed
+            val remSec = status.rainRecoveryRemainingSec
             Text(
                 text = when {
                     !isDeviceOnline -> "Device offline"
                     !isOutdoor -> "Paused in Indoor mode"
-                    status.rainSuspensionActive -> "Raining — Auto-water paused"
+                    status.rainSuspensionActive && remSec > 0 ->
+                        String.format(Locale.US, "Dry wait %02d:%02d", remSec / 60, remSec % 60)
+                    status.rainSuspensionActive -> "Rain confirmed • Paused"
+                    !weather.valid && !isSensorWetNow -> "Offline • Local auto ready"
                     isSensorWetNow && (telemetry.rainAccidentalWet || !forecastHigh) ->
-                        "Low rain chance • Splash detected"
-                    forecastHigh -> "Rain forecast ≥$rainThresholdPct% • Monitoring"
+                        "Splash detected • Watering ready"
+                    forecastHigh -> "Forecast ≥$rainThresholdPct% • Monitoring"
                     else -> "Active in Outdoor mode"
                 },
                 fontFamily = HomeInterFont,
