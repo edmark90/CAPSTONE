@@ -8,10 +8,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartplantcare.MainActivity
-import com.example.smartplantcare.auth.AuthViewModel
 import com.example.smartplantcare.notification.AlertPreferences
 import com.example.smartplantcare.notification.NotificationHelper
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.SetOptions
 import com.example.smartplantcare.util.NetworkMonitor
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.Dispatchers
@@ -38,9 +38,11 @@ data class SettingsState(
     val showChangePasswordDialog: Boolean = false,
     val snackbarMessage: String? = null,
     val editNameText: String = "",
+    val editNameError: String? = null,
     val currentPasswordText: String = "",
     val newPasswordText: String = "",
     val confirmPasswordText: String = "",
+    val changePasswordError: String? = null,
     val isLoading: Boolean = false,
     // Storage, Units & Hardware Guide
     val cacheSizeFormatted: String = "0 KB",
@@ -50,14 +52,14 @@ data class SettingsState(
 )
 
 class SettingsViewModel(
-    private val context: Context
+    context: Context
 ) : ViewModel() {
 
+    private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("smartplantcare_settings", Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("smartplantcare_settings", Context.MODE_PRIVATE)
 
     private val auth = FirebaseAuth.getInstance()
-    private val authViewModel = AuthViewModel(context)
 
     private val _state = MutableStateFlow(SettingsState())
     val state: StateFlow<SettingsState> = _state.asStateFlow()
@@ -117,7 +119,7 @@ class SettingsViewModel(
             loadFirestoreProfile()
         } else {
             // Check guest mode
-            val guestPrefs = context.getSharedPreferences("smartplantcare_prefs", Context.MODE_PRIVATE)
+            val guestPrefs = appContext.getSharedPreferences("smartplantcare_prefs", Context.MODE_PRIVATE)
             val isGuestMode = guestPrefs.getBoolean("is_guest_mode", false)
 
             if (isGuestMode) {
@@ -190,25 +192,23 @@ class SettingsViewModel(
     fun showEditNameDialog() {
         _state.value = _state.value.copy(
             showEditNameDialog = true,
-            editNameText = _state.value.userDisplayName
+            editNameText = _state.value.userDisplayName,
+            editNameError = null
         )
     }
 
     fun dismissEditNameDialog() {
-        _state.value = _state.value.copy(showEditNameDialog = false)
+        _state.value = _state.value.copy(showEditNameDialog = false, editNameError = null)
     }
 
     fun updateEditNameText(text: String) {
-        _state.value = _state.value.copy(editNameText = text)
+        _state.value = _state.value.copy(editNameText = text, editNameError = null)
     }
 
-    fun saveProfileName() {
+    fun saveProfileName(onSuccessCallback: () -> Unit = {}) {
         val newName = _state.value.editNameText.trim()
         if (newName.isBlank()) {
-            _state.value = _state.value.copy(
-                snackbarMessage = "Name cannot be empty.",
-                showEditNameDialog = false
-            )
+            _state.value = _state.value.copy(editNameError = "Name cannot be empty.")
             return
         }
 
@@ -216,13 +216,14 @@ class SettingsViewModel(
         if (currentUser == null) {
             _state.value = _state.value.copy(
                 snackbarMessage = "You must be signed in to edit your name.",
-                showEditNameDialog = false
+                showEditNameDialog = false,
+                editNameError = null
             )
             return
         }
 
         viewModelScope.launch {
-            _state.value = _state.value.copy(isLoading = true)
+            _state.value = _state.value.copy(isLoading = true, editNameError = null)
             NetworkMonitor.notifyIfUnstable()
             try {
                 // Update Firebase display name
@@ -231,25 +232,32 @@ class SettingsViewModel(
                     .build()
                 currentUser.updateProfile(profileUpdates).await()
 
-                // Update Firestore
+                // Merge into Firestore so missing user documents never throw NOT_FOUND
                 com.google.firebase.firestore.FirebaseFirestore.getInstance()
                     .collection("users")
                     .document(currentUser.uid)
-                    .update("name", newName)
+                    .set(
+                        mapOf(
+                            "name" to newName,
+                            "email" to currentUser.email.orEmpty()
+                        ),
+                        SetOptions.merge()
+                    )
                     .await()
 
                 _state.value = _state.value.copy(
                     userDisplayName = newName,
                     isLoading = false,
                     showEditNameDialog = false,
+                    editNameError = null,
                     snackbarMessage = "Profile name updated successfully."
                 )
+                onSuccessCallback()
             } catch (e: Exception) {
                 Log.e("SettingsViewModel", "Failed to update profile name", e)
                 _state.value = _state.value.copy(
                     isLoading = false,
-                    snackbarMessage = "Failed to update name: ${e.localizedMessage ?: "Unknown error"}",
-                    showEditNameDialog = false
+                    editNameError = "Failed to update name: ${e.localizedMessage ?: "Unknown error"}"
                 )
             }
         }
@@ -262,24 +270,25 @@ class SettingsViewModel(
             showChangePasswordDialog = true,
             currentPasswordText = "",
             newPasswordText = "",
-            confirmPasswordText = ""
+            confirmPasswordText = "",
+            changePasswordError = null
         )
     }
 
     fun dismissChangePasswordDialog() {
-        _state.value = _state.value.copy(showChangePasswordDialog = false)
+        _state.value = _state.value.copy(showChangePasswordDialog = false, changePasswordError = null)
     }
 
     fun updateCurrentPassword(text: String) {
-        _state.value = _state.value.copy(currentPasswordText = text)
+        _state.value = _state.value.copy(currentPasswordText = text, changePasswordError = null)
     }
 
     fun updateNewPassword(text: String) {
-        _state.value = _state.value.copy(newPasswordText = text)
+        _state.value = _state.value.copy(newPasswordText = text, changePasswordError = null)
     }
 
     fun updateConfirmPassword(text: String) {
-        _state.value = _state.value.copy(confirmPasswordText = text)
+        _state.value = _state.value.copy(confirmPasswordText = text, changePasswordError = null)
     }
 
     fun changePassword() {
@@ -288,36 +297,28 @@ class SettingsViewModel(
         val confirmPw = _state.value.confirmPasswordText
 
         if (currentPw.isBlank() || newPw.isBlank() || confirmPw.isBlank()) {
-            _state.value = _state.value.copy(
-                snackbarMessage = "All password fields are required.",
-                showChangePasswordDialog = false
-            )
+            _state.value = _state.value.copy(changePasswordError = "All password fields are required.")
             return
         }
 
         if (newPw != confirmPw) {
-            _state.value = _state.value.copy(
-                snackbarMessage = "New passwords do not match.",
-                showChangePasswordDialog = false
-            )
+            _state.value = _state.value.copy(changePasswordError = "New passwords do not match.")
             return
         }
 
         if (newPw.length < 6) {
-            _state.value = _state.value.copy(
-                snackbarMessage = "Password should be at least 6 characters.",
-                showChangePasswordDialog = false
-            )
+            _state.value = _state.value.copy(changePasswordError = "Password should be at least 6 characters.")
             return
         }
 
         val currentUser = auth.currentUser ?: return
+        val emailForReauth = currentUser.email?.takeIf { it.isNotBlank() } ?: _state.value.userEmail
         val credential = com.google.firebase.auth.EmailAuthProvider.getCredential(
-            _state.value.userEmail, currentPw
+            emailForReauth, currentPw
         )
 
         viewModelScope.launch {
-            _state.value = _state.value.copy(isLoading = true)
+            _state.value = _state.value.copy(isLoading = true, changePasswordError = null)
             NetworkMonitor.notifyIfUnstable()
             try {
                 currentUser.reauthenticate(credential).await()
@@ -325,6 +326,7 @@ class SettingsViewModel(
                 _state.value = _state.value.copy(
                     isLoading = false,
                     showChangePasswordDialog = false,
+                    changePasswordError = null,
                     snackbarMessage = "Password updated successfully."
                 )
             } catch (e: Exception) {
@@ -339,8 +341,7 @@ class SettingsViewModel(
                 }
                 _state.value = _state.value.copy(
                     isLoading = false,
-                    snackbarMessage = errorMsg,
-                    showChangePasswordDialog = false
+                    changePasswordError = errorMsg
                 )
             }
         }
@@ -366,13 +367,12 @@ class SettingsViewModel(
     fun setVibration(enabled: Boolean) {
         prefs.edit().putBoolean("vibration_enabled", enabled).apply()
         _state.value = _state.value.copy(vibrationEnabled = enabled)
-        NotificationHelper.updateVibrationSetting(context, enabled)
+        NotificationHelper.updateVibrationSetting(appContext, enabled)
     }
 
     // ─── Sign Out ─────────────────────────────────────────────────────────────
 
-    fun signOut() {
-        authViewModel.signOut()
+    fun clearLocalProfileOnSignOut() {
         _state.value = _state.value.copy(
             isGoogleAccount = false,
             isEmailAccount = false,
@@ -381,6 +381,10 @@ class SettingsViewModel(
             userEmail = "",
             userPhotoUrl = null
         )
+    }
+
+    fun signOut() {
+        clearLocalProfileOnSignOut()
     }
 
     // ─── Snackbar ─────────────────────────────────────────────────────────────
@@ -400,8 +404,8 @@ class SettingsViewModel(
 
     private fun calculateCacheSize(): String {
         return try {
-            var size = getDirSize(context.cacheDir)
-            context.externalCacheDir?.let { size += getDirSize(it) }
+            var size = getDirSize(appContext.cacheDir)
+            appContext.externalCacheDir?.let { size += getDirSize(it) }
             formatFileSize(size)
         } catch (e: Exception) {
             "0 KB"
@@ -428,8 +432,8 @@ class SettingsViewModel(
     fun clearAppCache() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                deleteDirContents(context.cacheDir)
-                context.externalCacheDir?.let { deleteDirContents(it) }
+                deleteDirContents(appContext.cacheDir)
+                appContext.externalCacheDir?.let { deleteDirContents(it) }
                 val newSize = calculateCacheSize()
                 _state.value = _state.value.copy(
                     cacheSizeFormatted = newSize,

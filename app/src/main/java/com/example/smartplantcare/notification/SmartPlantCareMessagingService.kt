@@ -12,8 +12,12 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
+import java.util.Locale
 
 /**
  * Handles high-priority data-only Firebase Cloud Messaging pushes in foreground, background,
@@ -26,6 +30,11 @@ import org.json.JSONArray
 class SmartPlantCareMessagingService : FirebaseMessagingService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
@@ -51,9 +60,9 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
     private fun handleAccessRevokedPush(data: Map<String, String>) {
         val currentUid = FirebaseAuth.getInstance().currentUser?.uid
         val targetUid = data["targetUid"].orEmpty()
-        // Never process or display revocation alerts for a different or signed-out account
-        if (currentUid.isNullOrBlank() || (targetUid.isNotBlank() && targetUid != currentUid)) {
-            Log.d(TAG, "Ignoring ACCESS_REVOKED push for non-active account.")
+        // Strictly require non-blank matching targetUid so revocations never leak across accounts
+        if (currentUid.isNullOrBlank() || targetUid.isBlank() || targetUid != currentUid) {
+            Log.d(TAG, "Ignoring ACCESS_REVOKED push for non-active or unspecified account.")
             return
         }
 
@@ -79,8 +88,16 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
             acknowledged = false
         )
 
-        // Immediately clear cached snapshot & link if not superseded by newer re-authorization
-        clearCachedDeviceIfNotSuperseded(currentUid, deviceId, revokedAt)
+        // Immediately clear cached snapshot & link if not superseded by newer re-authorization;
+        // if superseded, abort completely so stale push does not disconnect or notify the user.
+        val superseded = clearCachedDeviceIfNotSuperseded(currentUid, deviceId, revokedAt)
+        if (superseded) {
+            Log.d(TAG, "Ignoring superseded ACCESS_REVOKED push for $deviceId")
+            return
+        }
+
+        // Stop background reservoir reminders for the revoked device immediately
+        ReservoirReminderCoordinator.clearDeviceState(applicationContext, deviceId)
 
         // Emit live event so foreground ViewModel immediately disconnects listeners & shows dialog
         RevocationEventCoordinator.emitLiveEvent(event)
@@ -96,33 +113,36 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
             )
         }
 
-        // Persist deduplicated in-app notification history record even when app is closed
+        // Persist deduplicated in-app notification history record with bounded wait so OS won't kill write
         if (RevocationEventCoordinator.tryMarkHistorySaved(applicationContext, currentUid, eventId)) {
-            serviceScope.launch {
-                runCatching {
-                    NotificationHistoryRepository(applicationContext).saveNotification(
-                        NotificationHistory(
-                            id = RevocationEventCoordinator.notificationHistoryId(eventId),
-                            plantId = "",
-                            plantName = deviceName,
-                            plantImageUrl = "",
-                            day = 0,
-                            title = title,
-                            message = body,
-                            timestamp = revokedAt,
-                            isRead = false,
-                            isCompleted = true
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(4_500L) {
+                    runCatching {
+                        NotificationHistoryRepository(applicationContext).saveNotification(
+                            NotificationHistory(
+                                id = RevocationEventCoordinator.notificationHistoryId(eventId),
+                                plantId = "",
+                                plantName = deviceName,
+                                plantImageUrl = "",
+                                day = 0,
+                                title = title,
+                                message = body,
+                                timestamp = revokedAt,
+                                isRead = false,
+                                isCompleted = true
+                            )
                         )
-                    )
-                }.onFailure {
-                    Log.e(TAG, "Failed to persist ACCESS_REVOKED notification history", it)
+                    }.onFailure {
+                        Log.e(TAG, "Failed to persist ACCESS_REVOKED notification history", it)
+                    }
                 }
             }
         }
     }
 
-    private fun clearCachedDeviceIfNotSuperseded(uid: String, deviceId: String, revokedAt: Long) {
-        runCatching {
+    /** Returns true if the revocation is superseded by a newer re-authorization of [deviceId]. */
+    private fun clearCachedDeviceIfNotSuperseded(uid: String, deviceId: String, revokedAt: Long): Boolean {
+        return runCatching {
             val cachePrefs = applicationContext.getSharedPreferences("spc_iot_fast_cache", Context.MODE_PRIVATE)
             val rawLinks = cachePrefs.getString("links_$uid", null)
             if (!rawLinks.isNullOrBlank()) {
@@ -143,7 +163,7 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
                     }
                 }
                 if (superseded) {
-                    return
+                    return@runCatching true
                 }
                 val editor = cachePrefs.edit()
                     .putString("links_$uid", filtered.toString())
@@ -155,20 +175,72 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
             } else {
                 cachePrefs.edit().remove("snap_${uid}_$deviceId").apply()
             }
-        }
+            false
+        }.getOrDefault(false)
+    }
+
+    private fun isDeviceCachedForAccount(uid: String, deviceId: String): Boolean {
+        return runCatching {
+            val cachePrefs = applicationContext.getSharedPreferences("spc_iot_fast_cache", Context.MODE_PRIVATE)
+            val rawLinks = cachePrefs.getString("links_$uid", null)
+            // If no links have been cached yet for this fresh sign-in, allow only if targetUid matched
+            if (rawLinks.isNullOrBlank()) return@runCatching true
+            val arr = JSONArray(rawLinks)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("deviceId", "") == deviceId) return@runCatching true
+            }
+            false
+        }.getOrDefault(false)
     }
 
     private fun handleIotAlertPush(data: Map<String, String>) {
-        if (FirebaseAuth.getInstance().currentUser == null) return
-        val eventType = data["type"].orEmpty()
-        if (!AlertPreferences.isEventAllowed(applicationContext, eventType)) return
+        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+        if (currentUid.isNullOrBlank()) return
+
+        val targetUid = data["targetUid"].orEmpty()
+        if (targetUid.isNotBlank() && targetUid != currentUid) {
+            Log.d(TAG, "Ignoring IoT alert push targeted to a different account.")
+            return
+        }
+
         val deviceId = data["deviceId"].orEmpty()
+        if (deviceId.isBlank()) return
+        if (!isDeviceCachedForAccount(currentUid, deviceId)) {
+            Log.d(TAG, "Ignoring IoT alert push for device $deviceId not linked to active account.")
+            return
+        }
+
+        val eventType = data["type"].orEmpty()
+        val normEventType = eventType.trim().uppercase(Locale.ROOT)
         val eventId = data["eventId"].orEmpty()
         val title = data["title"]?.takeIf { it.isNotBlank() } ?: "Smart Plant Care Alert"
         val body = data["body"].orEmpty()
         val severity = data["severity"].orEmpty()
         val boxName = data["deviceName"]?.takeIf { it.isNotBlank() } ?: "SmartPlantCare Box"
+        val createdAt = data["createdAt"]?.toLongOrNull() ?: System.currentTimeMillis()
+        val emptyEpisodeId = data["emptyEpisodeId"]?.toLongOrNull() ?: 0L
         if (body.isBlank()) return
+
+        // Always update reservoir reminder state on RESERVOIR_REFILLED even if user muted reservoir notifications,
+        // so background WorkManager reminders stop cleanly once the tank is refilled.
+        val isReservoirLifecycle = normEventType in setOf(
+            "RESERVOIR_EMPTY",
+            "RESERVOIR_CRITICAL",
+            "RESERVOIR_REFILL_REMINDER",
+            "RESERVOIR_REFILLED"
+        )
+        if (normEventType == "RESERVOIR_REFILLED") {
+            ReservoirReminderCoordinator.recordEspReservoirEventDelivered(
+                context = applicationContext,
+                deviceId = deviceId,
+                boxName = boxName,
+                eventType = normEventType,
+                episodeId = emptyEpisodeId
+            )
+        }
+
+        if (!AlertPreferences.isEventAllowed(applicationContext, eventType)) return
 
         // Share deduplication ledger with foreground ViewModel & WorkManager so no duplicate fires
         if (eventId.isNotBlank() &&
@@ -177,18 +249,13 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
             return
         }
 
-        if (eventType.uppercase() in setOf(
-                "RESERVOIR_EMPTY",
-                "RESERVOIR_CRITICAL",
-                "RESERVOIR_REFILL_REMINDER",
-                "RESERVOIR_REFILLED"
-            )
-        ) {
+        if (isReservoirLifecycle && normEventType != "RESERVOIR_REFILLED") {
             ReservoirReminderCoordinator.recordEspReservoirEventDelivered(
                 context = applicationContext,
                 deviceId = deviceId,
                 boxName = boxName,
-                eventType = eventType
+                eventType = normEventType,
+                episodeId = emptyEpisodeId
             )
         }
 
@@ -205,6 +272,32 @@ class SmartPlantCareMessagingService : FirebaseMessagingService() {
             boxName = boxName,
             isCritical = severity.equals("critical", ignoreCase = true)
         )
+
+        // Persist FCM-delivered IoT alert into Room NotificationHistory so killed-app pushes appear in-app
+        if (eventId.isNotBlank()) {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(4_500L) {
+                    runCatching {
+                        NotificationHistoryRepository(applicationContext).saveNotification(
+                            NotificationHistory(
+                                id = "iot_${deviceId}_$eventId",
+                                plantId = "iot:$deviceId",
+                                plantName = boxName,
+                                plantImageUrl = "",
+                                day = 0,
+                                title = title,
+                                message = body,
+                                timestamp = createdAt,
+                                isRead = false,
+                                isCompleted = normEventType == "RESERVOIR_REFILLED"
+                            )
+                        )
+                    }.onFailure {
+                        Log.w(TAG, "Failed to persist FCM IoT alert history: ${it.message}")
+                    }
+                }
+            }
+        }
     }
 
     companion object {

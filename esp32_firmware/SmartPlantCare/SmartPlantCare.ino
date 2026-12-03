@@ -83,6 +83,33 @@ ReservoirSystemState gPrevSnapResSysState   = ReservoirSystemState::SENSOR_FAULT
 bool                 gPrevSnapRainRawWet    = false;
 bool                 gPrevSnapPumpOn        = false;
 OwnershipState       gPrevSnapOwnership     = OwnershipState::UNCLAIMED;
+CloudConfigUpdate    gDeferredConfigUpdate;
+
+void applyCloudConfigUpdate(const CloudConfigUpdate& cfgUpd) {
+  const bool calibrationChanged =
+      (fabsf(cfgUpd.cfg.reservoirFullGapIn - gRuntimeConfig.reservoirFullGapIn) > 0.001f) ||
+      (fabsf(cfgUpd.cfg.reservoirEmptyGapIn - gRuntimeConfig.reservoirEmptyGapIn) > 0.001f) ||
+      (fabsf(cfgUpd.cfg.reservoirRecoverPct - gRuntimeConfig.reservoirRecoverPct) > 0.001f) ||
+      (cfgUpd.cfg.rainWetIsLow != gRuntimeConfig.rainWetIsLow) ||
+      (cfgUpd.cfg.zones[0].dryRaw != gRuntimeConfig.zones[0].dryRaw) ||
+      (cfgUpd.cfg.zones[0].wetRaw != gRuntimeConfig.zones[0].wetRaw) ||
+      (cfgUpd.cfg.zones[1].dryRaw != gRuntimeConfig.zones[1].dryRaw) ||
+      (cfgUpd.cfg.zones[1].wetRaw != gRuntimeConfig.zones[1].wetRaw) ||
+      (cfgUpd.cfg.zones[2].dryRaw != gRuntimeConfig.zones[2].dryRaw) ||
+      (cfgUpd.cfg.zones[2].wetRaw != gRuntimeConfig.zones[2].wetRaw);
+
+  gRuntimeConfig = cfgUpd.cfg;
+  gRainWeather.setWetIsLow(gRuntimeConfig.rainWetIsLow);
+  gBuzzer.setMuted(gRuntimeConfig.buzzerMuted);
+  if (cfgUpd.hasPhysicalLoadsField) {
+    if (cfgUpd.physicalLoadsEnabled || !gRelays.isPumpOn()) {
+      gRelays.setPhysicalLoadsEnabled(cfgUpd.physicalLoadsEnabled, "applyCloudConfigUpdate");
+    }
+  }
+  if (calibrationChanged) {
+    gProvisioning.saveHardwareCalibration(gRuntimeConfig);
+  }
+}
 
 void buildCore1Snapshot(uint32_t nowMs, Core1ToCore0Snapshot& outSnap) {
   outSnap.initialized = true;
@@ -191,15 +218,23 @@ void serviceCore0InboundMailboxes(uint32_t nowMs) {
           gRuntimeConfig, gRelays, gIrrigation, gBuzzer, gEvents, gLcd);
     } else if (gProvisioning.ownershipState() != OwnershipState::CLAIM_PENDING) {
       if (gProvisioning.ownershipState() == OwnershipState::OWNED) {
-        Serial.printf("[PROV] Cloud /meta has NO owner (state=%s) — releasing local OWNED state & re-opening SPC-SETUP!\n",
-                      metaUpd.ownershipState);
-        const uint32_t targetEp = (metaUpd.ownershipEpoch > gProvisioning.ownershipEpoch())
-                                      ? metaUpd.ownershipEpoch
-                                      : gProvisioning.ownershipEpoch();
-        gProvisioning.initiateResetPendingLifecycle(
-            targetEp, gRelays, gIrrigation, gBuzzer, gEvents);
-        if (strcmp(metaUpd.ownershipState, "OWNED") != 0) {
-          gProvisioning.finalizeLocalUnclaimAndEnterSetup(gRuntimeConfig, true, &gIrrigation, &gLcd);
+        // Respect ownershipEpoch guard on UNCLAIMED so stale snapshots never wipe owner Wi-Fi!
+        if (strcmp(metaUpd.ownershipState, "UNCLAIMED") == 0 &&
+            metaUpd.ownershipEpoch <= gProvisioning.ownershipEpoch()) {
+          Serial.printf("[PROV] Ignoring stale UNCLAIMED /meta (cloudEpoch=%lu <= localEpoch=%lu).\n",
+                        static_cast<unsigned long>(metaUpd.ownershipEpoch),
+                        static_cast<unsigned long>(gProvisioning.ownershipEpoch()));
+        } else {
+          Serial.printf("[PROV] Cloud /meta has NO owner (state=%s) — releasing local OWNED state & re-opening SPC-SETUP!\n",
+                        metaUpd.ownershipState);
+          const uint32_t targetEp = (metaUpd.ownershipEpoch > gProvisioning.ownershipEpoch())
+                                        ? metaUpd.ownershipEpoch
+                                        : gProvisioning.ownershipEpoch();
+          gProvisioning.initiateResetPendingLifecycle(
+              targetEp, gRelays, gIrrigation, gBuzzer, gEvents);
+          if (strcmp(metaUpd.ownershipState, "OWNED") != 0) {
+            gProvisioning.finalizeLocalUnclaimAndEnterSetup(gRuntimeConfig, true, &gIrrigation, &gLcd);
+          }
         }
       } else {
         gProvisioning.handleCloudMetaSnapshot(
@@ -210,29 +245,23 @@ void serviceCore0InboundMailboxes(uint32_t nowMs) {
   }
 
   // 5. Cloud /config threshold & calibration updates
+  //    Defer non-safety config adoption while an irrigation cycle is actively executing so
+  //    cloud syncs NEVER disturb active timers, thresholds, or relay states mid-pulse!
   CloudConfigUpdate cfgUpd;
   if (gFirebase.popCloudConfigUpdate(cfgUpd)) {
-    const bool calibrationChanged =
-        (fabsf(cfgUpd.cfg.reservoirFullGapIn - gRuntimeConfig.reservoirFullGapIn) > 0.001f) ||
-        (fabsf(cfgUpd.cfg.reservoirEmptyGapIn - gRuntimeConfig.reservoirEmptyGapIn) > 0.001f) ||
-        (fabsf(cfgUpd.cfg.reservoirRecoverPct - gRuntimeConfig.reservoirRecoverPct) > 0.001f) ||
-        (cfgUpd.cfg.rainWetIsLow != gRuntimeConfig.rainWetIsLow) ||
-        (cfgUpd.cfg.zones[0].dryRaw != gRuntimeConfig.zones[0].dryRaw) ||
-        (cfgUpd.cfg.zones[0].wetRaw != gRuntimeConfig.zones[0].wetRaw) ||
-        (cfgUpd.cfg.zones[1].dryRaw != gRuntimeConfig.zones[1].dryRaw) ||
-        (cfgUpd.cfg.zones[1].wetRaw != gRuntimeConfig.zones[1].wetRaw) ||
-        (cfgUpd.cfg.zones[2].dryRaw != gRuntimeConfig.zones[2].dryRaw) ||
-        (cfgUpd.cfg.zones[2].wetRaw != gRuntimeConfig.zones[2].wetRaw);
-
-    gRuntimeConfig = cfgUpd.cfg;
-    gRainWeather.setWetIsLow(gRuntimeConfig.rainWetIsLow);
-    gBuzzer.setMuted(gRuntimeConfig.buzzerMuted);
-    if (cfgUpd.hasPhysicalLoadsField) {
-      gRelays.setPhysicalLoadsEnabled(cfgUpd.physicalLoadsEnabled);
+    if (gIrrigation.isIrrigationCycleActive()) {
+      if (cfgUpd.hasPhysicalLoadsField && !cfgUpd.physicalLoadsEnabled) {
+        gRuntimeConfig.physicalLoadsEnabled = false;  // Immediate safe-stop via 25ms interlocks
+      }
+      gDeferredConfigUpdate = cfgUpd;
+      gDeferredConfigUpdate.pending = true;
+    } else {
+      applyCloudConfigUpdate(cfgUpd);
     }
-    if (calibrationChanged) {
-      gProvisioning.saveHardwareCalibration(gRuntimeConfig);
-    }
+  } else if (gDeferredConfigUpdate.pending && !gIrrigation.isIrrigationCycleActive()) {
+    CloudConfigUpdate pendingCfg = gDeferredConfigUpdate;
+    gDeferredConfigUpdate.pending = false;
+    applyCloudConfigUpdate(pendingCfg);
   }
 
   // 6. Cloud /weather + Open-Meteo updates
@@ -261,10 +290,15 @@ void serviceCore0InboundMailboxes(uint32_t nowMs) {
     handledAnyCmd = true;
   }
   if (handledAnyCmd) {
-    // Push updated processedCmdIds & state back to Core 0 immediately
+    if (gIrrigation.consumeMuteBuzzerRequested()) {
+      gRuntimeConfig.buzzerMuted = true;
+      gFirebase.requestBuzzerMuteSync(true);
+    }
+    // Push updated processedCmdIds, active state, AND stage ACCEPTED/REJECTED report to Core 0 IMMEDIATELY!
     Core1ToCore0Snapshot snap;
     buildCore1Snapshot(nowMs, snap);
     gFirebase.pushCore1Snapshot(snap, true);
+    gFirebase.stageOutboundQueues(gEvents, gIrrigation, gDiagnostics.metrics());
     gLastSnapshotPushMs = nowMs;
   }
 }
@@ -325,6 +359,7 @@ void setup() {
   }
 
   // 7. Initial synchronous baseline sensor sample before entering loop()
+  gReservoir.seedInitialPings();
   const uint32_t nowMs = millis();
   gRainWeather.sampleRainSensor(nowMs, gRuntimeConfig);
   gRainWeather.evaluateRainGate(nowMs, gRuntimeConfig, gBuzzer, gEvents);
@@ -407,11 +442,14 @@ void loop() {
         nowMs, gRuntimeConfig, gProvisioning.ownershipState());
   }
 
-  // ─── 6. Ultrasonic 7-Inch Water Reservoir Manager (2500 ms) ────────────────
-  // Skip pulseIn/DHT critical sections ONLY while live SoftAP Wi-Fi password test is running;
-  // during active irrigation we ALWAYS sample reservoir & soil so empty-tank protection is immediate!
+  // ─── 6. Ultrasonic 7-Inch Water Reservoir Manager (Non-blocking pings >=100ms, eval 2500ms) ─
+  // Never pause ultrasonic reservoir sampling while pump is running (even if CLI testwifi is active).
   const bool softApWifiTestActive = gProvisioning.isWifiTestInProgress();
-  if (!softApWifiTestActive && (nowMs - gLastReservoirMs >= Config::INTERVAL_RESERVOIR_MS)) {
+  if (!softApWifiTestActive || gRelays.isPumpOn()) {
+    gReservoir.serviceUltrasonicPing(nowMs);
+  }
+  if ((!softApWifiTestActive || gRelays.isPumpOn()) &&
+      (nowMs - gLastReservoirMs >= Config::INTERVAL_RESERVOIR_MS)) {
     gLastReservoirMs = nowMs;
     const char* otherRestr =
         gIrrigation.nonReservoirRestrictionReason(gRuntimeConfig, gProvisioning.ownershipState());
@@ -421,6 +459,13 @@ void loop() {
       gIrrigation.serviceSafetyInterlocks(
           nowMs, gRuntimeConfig, gProvisioning.ownershipState());
     }
+  }
+  // Sync physicalLoadsEnabled once pump has safely stopped
+  if (!gRuntimeConfig.physicalLoadsEnabled &&
+      gRelays.isPhysicalLoadsEnabled() &&
+      !gRelays.isPumpOn() &&
+      gRelays.activeValveZone() == CropZoneId::NONE) {
+    gRelays.setPhysicalLoadsEnabled(false);
   }
 
   // ─── 7. DHT22 Temperature & Humidity Monitor (2500 ms) ─────────────────────

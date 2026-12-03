@@ -37,6 +37,52 @@ function timingSafeHexEquals(aHex: string, bHex: string): boolean {
   return crypto.timingSafeEqual(Buffer.from(aHex, "utf8"), Buffer.from(bHex, "utf8"));
 }
 
+const DEVICE_ID_REGEX = /^[a-zA-Z0-9_-]{3,40}$/;
+const INVITE_CODE_REGEX = /^[A-Z0-9]{6,32}$/;
+const SAFE_KEY_REGEX = /^[^.#$/[\]]{1,128}$/;
+
+function isValidDeviceId(value: unknown): value is string {
+  return typeof value === "string" && DEVICE_ID_REGEX.test(value);
+}
+
+function isValidInviteCode(value: unknown): value is string {
+  return typeof value === "string" && INVITE_CODE_REGEX.test(value);
+}
+
+function isValidSafeKey(value: unknown): value is string {
+  return typeof value === "string" && SAFE_KEY_REGEX.test(value);
+}
+
+async function sendChunkedMulticast(
+  tokenEntries: Array<{ uid: string; tokenId: string; token: string }>,
+  data: Record<string, string>,
+  priority: "high" | "normal"
+): Promise<Record<string, null>> {
+  const pruneUpdates: Record<string, null> = {};
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < tokenEntries.length; i += CHUNK_SIZE) {
+    const slice = tokenEntries.slice(i, i + CHUNK_SIZE);
+    const multicastResponse = await admin.messaging().sendEachForMulticast({
+      tokens: slice.map((t) => t.token),
+      data,
+      android: { priority },
+    });
+    multicastResponse.responses.forEach((resp, idx) => {
+      if (!resp.success && resp.error) {
+        const code = resp.error.code;
+        if (
+          code === "messaging/registration-token-not-registered" ||
+          code === "messaging/invalid-registration-token"
+        ) {
+          const entry = slice[idx];
+          pruneUpdates[`/users/${entry.uid}/fcmTokens/${entry.tokenId}`] = null;
+        }
+      }
+    });
+  }
+  return pruneUpdates;
+}
+
 /**
  * Formats a UTC epoch millisecond timestamp into a Philippine Local Time (Asia/Manila, UTC+8)
  * YYYY-MM-DD calendar date key.
@@ -60,8 +106,8 @@ export const mintDeviceCustomToken = onRequest({ cors: false }, async (req, res)
   }
 
   const { deviceId, deviceAuthSecret, bootId, firmwareVersion } = req.body || {};
-  if (typeof deviceId !== "string" || typeof deviceAuthSecret !== "string" || !deviceId) {
-    res.status(400).json({ error: "Missing deviceId or deviceAuthSecret" });
+  if (!isValidDeviceId(deviceId) || typeof deviceAuthSecret !== "string" || !deviceAuthSecret) {
+    res.status(400).json({ error: "Invalid or missing deviceId or deviceAuthSecret" });
     return;
   }
 
@@ -119,8 +165,8 @@ export const claimDevice = onCall(async (request) => {
   }
 
   const { deviceId, claimCode, displayName, lat, lon, timezone } = request.data || {};
-  if (typeof deviceId !== "string" || typeof claimCode !== "string" || !deviceId || !claimCode) {
-    throw new HttpsError("invalid-argument", "deviceId and physical claimCode are required.");
+  if (!isValidDeviceId(deviceId) || typeof claimCode !== "string" || !claimCode.trim()) {
+    throw new HttpsError("invalid-argument", "Valid deviceId and physical claimCode are required.");
   }
 
   const secretSnap = await db.ref(`/deviceSecrets/${deviceId}`).get();
@@ -135,41 +181,69 @@ export const claimDevice = onCall(async (request) => {
   }
 
   const metaRef = db.ref(`/devices/${deviceId}/meta`);
-  const metaSnap = await metaRef.get();
-  const currentState = String(metaSnap.child("ownershipState").val() || "UNCLAIMED");
-  const currentOwner = String(metaSnap.child("ownerUid").val() || "");
-  const currentEpoch = Number(metaSnap.child("ownershipEpoch").val() || 0);
-
-  if (currentState === "RESET_PENDING") {
-    throw new HttpsError(
-      "failed-precondition",
-      "Device is completing a factory reset. Wait until it returns to UNCLAIMED setup mode."
-    );
-  }
-
-  if (currentState === "OWNED" && currentOwner && currentOwner !== uid) {
-    throw new HttpsError("already-exists", "Device is already claimed by another owner.");
-  }
-
-  const newEpoch = currentState === "OWNED" && currentOwner === uid ? currentEpoch : currentEpoch + 1;
   const now = Date.now();
+  let abortReason: "reset_pending" | "already_owned" | null = null;
+  let committedEpoch = 0;
 
-  const updates: Record<string, unknown> = {};
-  updates[`/devices/${deviceId}/meta/deviceId`] = deviceId;
-  updates[`/devices/${deviceId}/meta/displayName`] = displayName || "Smart Plant Care Unit";
-  updates[`/devices/${deviceId}/meta/ownershipState`] = "OWNED";
-  updates[`/devices/${deviceId}/meta/ownerUid`] = uid;
-  updates[`/devices/${deviceId}/meta/ownershipEpoch`] = newEpoch;
-  updates[`/devices/${deviceId}/meta/resetRequired`] = false;
-  updates[`/devices/${deviceId}/meta/claimedAt`] = now;
-  if (typeof lat === "number" && typeof lon === "number") {
-    updates[`/devices/${deviceId}/meta/location`] = {
-      lat,
-      lon,
-      timezone: timezone || "Asia/Manila",
+  const txResult = await metaRef.transaction((current) => {
+    abortReason = null;
+    const cur = (current && typeof current === "object") ? current : {};
+    const currentState = String(cur.ownershipState || "UNCLAIMED");
+    const currentOwner = String(cur.ownerUid || "");
+    const currentEpoch = Number(cur.ownershipEpoch || 0);
+
+    if (currentState === "RESET_PENDING") {
+      abortReason = "reset_pending";
+      return undefined;
+    }
+    if (currentState === "OWNED" && currentOwner && currentOwner !== uid) {
+      abortReason = "already_owned";
+      return undefined;
+    }
+
+    const newEpoch = currentState === "OWNED" && currentOwner === uid ? currentEpoch : currentEpoch + 1;
+    committedEpoch = newEpoch;
+
+    const nextMeta: Record<string, unknown> = {
+      ...cur,
+      deviceId,
+      displayName: typeof displayName === "string" && displayName.trim()
+        ? displayName.trim().slice(0, 35)
+        : "Smart Plant Care Unit",
+      ownershipState: "OWNED",
+      ownerUid: uid,
+      ownershipEpoch: newEpoch,
+      resetRequired: false,
+      claimedAt: now,
     };
+    if (
+      typeof lat === "number" && Number.isFinite(lat) && lat >= -90 && lat <= 90 &&
+      typeof lon === "number" && Number.isFinite(lon) && lon >= -180 && lon <= 180
+    ) {
+      nextMeta.location = {
+        lat,
+        lon,
+        timezone: typeof timezone === "string" && timezone.trim() ? timezone.trim() : "Asia/Manila",
+      };
+    }
+    return nextMeta;
+  });
+
+  if (!txResult.committed) {
+    if (abortReason === "reset_pending") {
+      throw new HttpsError(
+        "failed-precondition",
+        "Device is completing a factory reset. Wait until it returns to UNCLAIMED setup mode."
+      );
+    }
+    if (abortReason === "already_owned") {
+      throw new HttpsError("already-exists", "Device is already claimed by another owner.");
+    }
+    throw new HttpsError("aborted", "Could not complete device claim due to concurrent update.");
   }
 
+  const newEpoch = committedEpoch || Number(txResult.snapshot.child("ownershipEpoch").val() || 1);
+  const updates: Record<string, unknown> = {};
   updates[`/devices/${deviceId}/acl/ownerUid`] = uid;
   updates[`/devices/${deviceId}/acl/members/${uid}`] = {
     role: "owner",
@@ -196,13 +270,14 @@ export const claimDevice = onCall(async (request) => {
 // ============================================================================
 export const createShareInvite = onCall(async (request) => {
   const uid = request.auth?.uid;
-  if (!uid) {
+  const isAnonymous = request.auth?.token?.firebase?.sign_in_provider === "anonymous";
+  if (!uid || isAnonymous) {
     throw new HttpsError("unauthenticated", "Authentication required.");
   }
 
   const { deviceId, role } = request.data || {};
-  if (typeof deviceId !== "string" || (role !== "operator" && role !== "viewer")) {
-    throw new HttpsError("invalid-argument", "deviceId and role ('operator' or 'viewer') are required.");
+  if (!isValidDeviceId(deviceId) || (role !== "operator" && role !== "viewer")) {
+    throw new HttpsError("invalid-argument", "Valid deviceId and role ('operator' or 'viewer') are required.");
   }
 
   const metaSnap = await db.ref(`/devices/${deviceId}/meta`).get();
@@ -244,6 +319,11 @@ export const acceptShareInvite = onCall(async (request) => {
     throw new HttpsError("unauthenticated", "Sign in with a full account to accept a device share invite.");
   }
 
+  const deletingSnap = await db.ref(`/deletingAccounts/${uid}`).get();
+  if (deletingSnap.exists()) {
+    throw new HttpsError("failed-precondition", "Account deletion is in progress.");
+  }
+
   const rawCode = typeof request.data?.inviteCode === "string"
     ? request.data.inviteCode.trim().toUpperCase()
     : "";
@@ -251,8 +331,8 @@ export const acceptShareInvite = onCall(async (request) => {
     ? request.data.deviceId.trim()
     : "";
 
-  if (!rawCode) {
-    throw new HttpsError("invalid-argument", "inviteCode is required.");
+  if (!isValidInviteCode(rawCode)) {
+    throw new HttpsError("invalid-argument", "A valid inviteCode is required.");
   }
 
   if (!deviceId) {
@@ -262,7 +342,7 @@ export const acceptShareInvite = onCall(async (request) => {
     }
     deviceId = String(sharedSnap.child("deviceId").val() || "");
   }
-  if (!deviceId) {
+  if (!isValidDeviceId(deviceId)) {
     throw new HttpsError("not-found", "Invitation device not found.");
   }
 
@@ -273,28 +353,43 @@ export const acceptShareInvite = onCall(async (request) => {
   const currentEpoch = Number(metaSnap.child("ownershipEpoch").val() || 0);
 
   const inviteRef = db.ref(`/devices/${deviceId}/acl/invitations/${rawCode}`);
-  const inviteSnap = await inviteRef.get();
-  if (!inviteSnap.exists()) {
-    throw new HttpsError("not-found", "Invitation not found.");
-  }
-
-  const invite = inviteSnap.val();
   const now = Date.now();
-  if (
-    invite.status !== "PENDING" ||
-    invite.ownershipEpoch !== currentEpoch ||
-    now > Number(invite.expiresAt || 0)
-  ) {
+  let inviteMissing = false;
+
+  // Atomically claim the single-use invitation so concurrent redemptions cannot succeed twice.
+  const txResult = await inviteRef.transaction((current) => {
+    inviteMissing = false;
+    if (!current || typeof current !== "object") {
+      inviteMissing = true;
+      return undefined;
+    }
+    if (
+      current.status !== "PENDING" ||
+      Number(current.ownershipEpoch || 0) !== currentEpoch ||
+      now > Number(current.expiresAt || 0)
+    ) {
+      return undefined;
+    }
+    return {
+      ...current,
+      status: "ACCEPTED",
+      acceptedByUid: uid,
+      acceptedAt: now,
+    };
+  });
+
+  if (!txResult.committed) {
+    if (inviteMissing) {
+      throw new HttpsError("not-found", "Invitation not found.");
+    }
     throw new HttpsError("failed-precondition", "Invitation has expired or is no longer valid.");
   }
 
+  const invite = txResult.snapshot.val();
   const role = invite.role === "operator" ? "operator" : "viewer";
   const resolvedProfile = await resolveUserDisplayInfo(uid);
 
   const updates: Record<string, unknown> = {};
-  updates[`/devices/${deviceId}/acl/invitations/${rawCode}/status`] = "ACCEPTED";
-  updates[`/devices/${deviceId}/acl/invitations/${rawCode}/acceptedByUid`] = uid;
-  updates[`/devices/${deviceId}/acl/invitations/${rawCode}/acceptedAt`] = now;
   updates[`/sharedInvites/${rawCode}/status`] = "ACCEPTED";
   updates[`/sharedInvites/${rawCode}/acceptedByUid`] = uid;
   updates[`/sharedInvites/${rawCode}/acceptedAt`] = now;
@@ -397,8 +492,8 @@ export const revokeMemberAccess = onCall(async (request) => {
   }
 
   const { deviceId, targetUid } = request.data || {};
-  if (typeof deviceId !== "string" || typeof targetUid !== "string" || !deviceId || !targetUid) {
-    throw new HttpsError("invalid-argument", "deviceId and targetUid are required.");
+  if (!isValidDeviceId(deviceId) || !isValidSafeKey(targetUid)) {
+    throw new HttpsError("invalid-argument", "Valid deviceId and targetUid are required.");
   }
 
   const [metaSnap, aclOwnerSnap, memberSnap, userLinkSnap] = await Promise.all([
@@ -489,9 +584,9 @@ export const revokeMemberAccess = onCall(async (request) => {
       if (tokenEntries.length > 0) {
         const notifTitle = "Monitoring Access Removed";
         const notifBody = `${ownerName} has removed your monitoring access to ${deviceName}.`;
-        const multicastResponse = await admin.messaging().sendEachForMulticast({
-          tokens: tokenEntries.map((t) => t.token),
-          data: {
+        const pruneUpdates = await sendChunkedMulticast(
+          tokenEntries.map((t) => ({ uid: targetUid, tokenId: t.tokenId, token: t.token })),
+          {
             type: "ACCESS_REVOKED",
             eventId,
             targetUid,
@@ -503,23 +598,8 @@ export const revokeMemberAccess = onCall(async (request) => {
             title: notifTitle,
             body: notifBody,
           },
-          android: {
-            priority: "high",
-          },
-        });
-
-        const pruneUpdates: Record<string, null> = {};
-        multicastResponse.responses.forEach((resp, idx) => {
-          if (!resp.success && resp.error) {
-            const code = resp.error.code;
-            if (
-              code === "messaging/registration-token-not-registered" ||
-              code === "messaging/invalid-registration-token"
-            ) {
-              pruneUpdates[`/users/${targetUid}/fcmTokens/${tokenEntries[idx].tokenId}`] = null;
-            }
-          }
-        });
+          "high"
+        );
         if (Object.keys(pruneUpdates).length > 0) {
           await db.ref().update(pruneUpdates);
         }
@@ -542,16 +622,27 @@ export const revokeMemberAccess = onCall(async (request) => {
 // ============================================================================
 async function buildDeviceResetUpdates(
   deviceId: string,
-  updates: Record<string, unknown>
+  updates: Record<string, unknown>,
+  excludeUserUid?: string
 ): Promise<number> {
   const devSnap = await db.ref(`/devices/${deviceId}`).get();
   const currentEpoch = Number(devSnap.child("meta/ownershipEpoch").val() || 0);
   const nextEpoch = currentEpoch + 1;
 
   // Remove device reference from all members' /users/{uid}/devices/{deviceId}
+  // Skip excludeUserUid when caller is deleting /users/{excludeUserUid} wholesale in the same update.
   const membersObj = devSnap.child("acl/members").val() || {};
   for (const memberUid of Object.keys(membersObj)) {
+    if (excludeUserUid && memberUid === excludeUserUid) continue;
     updates[`/users/${memberUid}/devices/${deviceId}`] = null;
+  }
+
+  // Clean up any orphaned root /sharedInvites/{code} entries belonging to this device
+  const invitationsObj = devSnap.child("acl/invitations").val() || {};
+  for (const inviteCode of Object.keys(invitationsObj)) {
+    if (isValidSafeKey(inviteCode)) {
+      updates[`/sharedInvites/${inviteCode}`] = null;
+    }
   }
 
   // Transition meta to RESET_PENDING with incremented ownershipEpoch
@@ -561,8 +652,9 @@ async function buildDeviceResetUpdates(
   updates[`/devices/${deviceId}/meta/resetRequired`] = true;
   updates[`/devices/${deviceId}/meta/unclaimedAt`] = Date.now();
 
-  // Wipe ACL, commands, historical events, 7-day history, and notification outbox
+  // Wipe ACL, commands, crop photos, historical events, 7-day history, and notification outbox
   updates[`/devices/${deviceId}/acl`] = null;
+  updates[`/devices/${deviceId}/cropPhotos`] = null;
   updates[`/devices/${deviceId}/commandRequests`] = null;
   updates[`/devices/${deviceId}/commandResults`] = null;
   updates[`/devices/${deviceId}/events`] = null;
@@ -584,8 +676,8 @@ export const unclaimDevice = onCall(async (request) => {
   }
 
   const { deviceId } = request.data || {};
-  if (typeof deviceId !== "string" || !deviceId) {
-    throw new HttpsError("invalid-argument", "deviceId is required.");
+  if (!isValidDeviceId(deviceId)) {
+    throw new HttpsError("invalid-argument", "Valid deviceId is required.");
   }
 
   const metaSnap = await db.ref(`/devices/${deviceId}/meta`).get();
@@ -614,44 +706,56 @@ export const deleteMyAccountAndReleaseDevices = onCall(async (request) => {
   // Step 1: Mark account as deleting to immediately lock out new writes/commands
   await db.ref(`/deletingAccounts/${uid}`).set({ startedAt: Date.now() });
 
-  const userDevicesSnap = await db.ref(`/users/${uid}/devices`).get();
-  const userDevices = userDevicesSnap.val() || {};
-  const updates: Record<string, unknown> = {};
-
-  for (const [deviceId, info] of Object.entries<any>(userDevices)) {
-    const metaSnap = await db.ref(`/devices/${deviceId}/meta`).get();
-    const ownerUid = String(metaSnap.child("ownerUid").val() || "");
-
-    if (ownerUid === uid || info?.role === "owner") {
-      // Owned device: release and transition to RESET_PENDING, revoke all shared users
-      await buildDeviceResetUpdates(deviceId, updates);
-    } else {
-      // Shared member only: remove membership without disturbing the owner's device
-      updates[`/devices/${deviceId}/acl/members/${uid}`] = null;
-    }
-  }
-
-  // Wipe user's RTDB tree and deleting lock
-  updates[`/users/${uid}`] = null;
-  updates[`/deletingAccounts/${uid}`] = null;
-  await db.ref().update(updates);
-
-  // Wipe Firestore profile and plantIdentificationUsage subcollection
   try {
-    const usageDoc = firestore
-      .collection("users")
-      .doc(uid)
-      .collection("plantIdentificationUsage")
-      .doc("daily");
-    await usageDoc.delete();
-    await firestore.collection("users").doc(uid).delete();
-  } catch (err) {
-    console.warn("Firestore cleanup warning during account deletion:", err);
-  }
+    const userDevicesSnap = await db.ref(`/users/${uid}/devices`).get();
+    const userDevices = userDevicesSnap.val() || {};
+    const updates: Record<string, unknown> = {};
 
-  // Delete Firebase Auth user record
-  await admin.auth().deleteUser(uid);
-  return { success: true };
+    for (const deviceId of Object.keys(userDevices)) {
+      if (!isValidDeviceId(deviceId)) continue;
+      const [metaSnap, aclOwnerSnap] = await Promise.all([
+        db.ref(`/devices/${deviceId}/meta`).get(),
+        db.ref(`/devices/${deviceId}/acl/ownerUid`).get(),
+      ]);
+      const authoritativeOwnerUid = String(
+        aclOwnerSnap.val() || metaSnap.child("ownerUid").val() || ""
+      );
+
+      if (authoritativeOwnerUid === uid) {
+        // Owned device: release and transition to RESET_PENDING, revoke all other shared users
+        await buildDeviceResetUpdates(deviceId, updates, uid);
+      } else {
+        // Shared member only: remove membership without disturbing the owner's device
+        updates[`/devices/${deviceId}/acl/members/${uid}`] = null;
+      }
+    }
+
+    // Wipe user's RTDB tree and deleting lock (no overlapping descendant paths under /users/${uid})
+    updates[`/users/${uid}`] = null;
+    updates[`/deletingAccounts/${uid}`] = null;
+    await db.ref().update(updates);
+
+    // Wipe Firestore profile and plantIdentificationUsage subcollection
+    try {
+      const usageDoc = firestore
+        .collection("users")
+        .doc(uid)
+        .collection("plantIdentificationUsage")
+        .doc("daily");
+      await usageDoc.delete();
+      await firestore.collection("users").doc(uid).delete();
+    } catch (err) {
+      console.warn("Firestore cleanup warning during account deletion:", err);
+    }
+
+    // Delete Firebase Auth user record
+    await admin.auth().deleteUser(uid);
+    return { success: true };
+  } catch (err) {
+    // Clear deletingAccounts lock so transient errors do not permanently brick the account
+    await db.ref(`/deletingAccounts/${uid}`).remove().catch(() => undefined);
+    throw err;
+  }
 });
 
 export const acknowledgeDeviceReset = onRequest({ cors: false }, async (req, res) => {
@@ -661,8 +765,15 @@ export const acknowledgeDeviceReset = onRequest({ cors: false }, async (req, res
   }
 
   const { deviceId, deviceAuthSecret, acknowledgedEpoch } = req.body || {};
-  if (typeof deviceId !== "string" || typeof deviceAuthSecret !== "string") {
-    res.status(400).json({ error: "Missing deviceId or deviceAuthSecret" });
+  const ackEpoch = Number(acknowledgedEpoch);
+  if (
+    !isValidDeviceId(deviceId) ||
+    typeof deviceAuthSecret !== "string" ||
+    !deviceAuthSecret ||
+    !Number.isFinite(ackEpoch) ||
+    ackEpoch < 0
+  ) {
+    res.status(400).json({ error: "Invalid deviceId, deviceAuthSecret, or acknowledgedEpoch" });
     return;
   }
 
@@ -678,13 +789,32 @@ export const acknowledgeDeviceReset = onRequest({ cors: false }, async (req, res
     return;
   }
 
-  await db.ref(`/devices/${deviceId}/meta`).update({
-    ownershipState: "UNCLAIMED",
-    ownerUid: null,
-    resetRequired: false,
-    lastResetAckEpoch: Number(acknowledgedEpoch || 0),
-    lastResetAckAt: Date.now(),
+  const metaRef = db.ref(`/devices/${deviceId}/meta`);
+  const txResult = await metaRef.transaction((current) => {
+    if (!current || typeof current !== "object") {
+      return undefined;
+    }
+    const curState = String(current.ownershipState || "");
+    const curEpoch = Number(current.ownershipEpoch || 0);
+    if (curState !== "RESET_PENDING" || ackEpoch < curEpoch) {
+      return undefined;
+    }
+    return {
+      ...current,
+      ownershipState: "UNCLAIMED",
+      ownerUid: null,
+      resetRequired: false,
+      lastResetAckEpoch: ackEpoch,
+      lastResetAckAt: Date.now(),
+    };
   });
+
+  if (!txResult.committed) {
+    res.status(409).json({
+      error: "Reset acknowledgement rejected: device is not in RESET_PENDING or epoch is stale.",
+    });
+    return;
+  }
 
   res.status(200).json({
     success: true,
@@ -713,8 +843,10 @@ export const refreshWeatherScheduled = onSchedule("every 15 minutes", async () =
       return;
     }
 
-    const lat = Number(devChild.child("meta/location/lat").val() ?? defaultLat);
-    const lon = Number(devChild.child("meta/location/lon").val() ?? defaultLon);
+    const rawLat = Number(devChild.child("meta/location/lat").val());
+    const rawLon = Number(devChild.child("meta/location/lon").val());
+    const lat = Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90 ? rawLat : defaultLat;
+    const lon = Number.isFinite(rawLon) && rawLon >= -180 && rawLon <= 180 ? rawLon : defaultLon;
 
     tasks.push(
       (async () => {
@@ -738,12 +870,15 @@ export const refreshWeatherScheduled = onSchedule("every 15 minutes", async () =
           );
           const now = Date.now();
 
-          await db.ref(`/devices/${deviceId}/weather`).set({
+          // Use update() rather than set() so owner-configured locationName/lat/lon are preserved.
+          await db.ref(`/devices/${deviceId}/weather`).update({
             provider: "open-meteo",
             valid: true,
             rainProbabilityPct: Math.min(100, Math.max(0, maxProb)),
             windowHours: 3,
             windowLabel: "NEXT 3 H",
+            lat,
+            lon,
             fetchedAt: now,
             validUntil: now + validityTtlMs,
           });
@@ -781,81 +916,77 @@ export const onDeviceEventCreated = onValueCreated(
     }
 
     const dedupeKey = String(evData.dedupeKey || `${evData.type}:global`).replace(/[.#$/[\]]/g, "_");
-    const cooldownMs = Number(process.env.NOTIFICATION_DEDUPE_COOLDOWN_MS || 900000);
+    const isCritical = evData.severity === "critical";
+    const cooldownMs = isCritical
+      ? Number(process.env.CRITICAL_NOTIFICATION_DEDUPE_COOLDOWN_MS || 60000)
+      : Number(process.env.NOTIFICATION_DEDUPE_COOLDOWN_MS || 900000);
     const outboxRef = db.ref(`/notificationOutbox/${deviceId}/${dedupeKey}`);
-    const outboxSnap = await outboxRef.get();
     const now = Date.now();
 
-    if (
-      outboxSnap.exists() &&
-      evData.severity !== "critical" &&
-      now - Number(outboxSnap.child("lastSentAt").val() || 0) < cooldownMs
-    ) {
+    const dedupeTx = await outboxRef.transaction((current) => {
+      if (current && typeof current === "object") {
+        const lastSentAt = Number(current.lastSentAt || 0);
+        if (now - lastSentAt < cooldownMs) {
+          return undefined;
+        }
+      }
+      return {
+        lastEventId: eventId,
+        lastSentAt: now,
+        type: evData.type,
+      };
+    });
+
+    if (!dedupeTx.committed) {
       return;
     }
 
-    await outboxRef.set({
-      lastEventId: eventId,
-      lastSentAt: now,
-      type: evData.type,
-    });
-
-    const membersSnap = await db.ref(`/devices/${deviceId}/acl/members`).get();
+    const [membersSnap, emptyEpisodeSnap] = await Promise.all([
+      db.ref(`/devices/${deviceId}/acl/members`).get(),
+      db.ref(`/devices/${deviceId}/status/emptyEpisodeId`).get(),
+    ]);
     if (!membersSnap.exists()) {
       return;
     }
 
+    const emptyEpisodeId = String(emptyEpisodeSnap.val() || "");
     const memberUids = Object.keys(membersSnap.val() || {});
-    const tokenEntries: Array<{ uid: string; tokenId: string; token: string }> = [];
+    const pruneUpdates: Record<string, null> = {};
 
+    // Dispatch per-recipient chunked multicast so every push includes verified targetUid
+    // and never exceeds FCM's 500-token multicast batch cap.
     for (const uid of memberUids) {
       const tokensSnap = await db.ref(`/users/${uid}/fcmTokens`).get();
       if (!tokensSnap.exists()) continue;
+      const userTokenEntries: Array<{ uid: string; tokenId: string; token: string }> = [];
       tokensSnap.forEach((tokChild) => {
         const tok = tokChild.child("token").val();
-        if (typeof tok === "string" && tok.length >= 20) {
-          tokenEntries.push({ uid, tokenId: tokChild.key as string, token: tok });
+        if (typeof tok === "string" && tok.length >= 20 && tokChild.key) {
+          userTokenEntries.push({ uid, tokenId: tokChild.key, token: tok });
         }
       });
+      if (userTokenEntries.length === 0) continue;
+
+      const userPrunes = await sendChunkedMulticast(
+        userTokenEntries,
+        {
+          eventId: String(eventId),
+          deviceId: String(deviceId),
+          targetUid: uid,
+          ownershipEpoch: String(currentEpoch),
+          emptyEpisodeId,
+          type: String(evData.type || "INFO"),
+          severity: String(evData.severity || "info"),
+          crop: String(evData.crop || "none"),
+          title: String(evData.title || "Smart Plant Care Alert"),
+          body: String(evData.message || ""),
+          createdAt: String(evData.createdAt || now),
+          dedupeKey: String(evData.dedupeKey || ""),
+        },
+        isCritical ? "high" : "normal"
+      );
+      Object.assign(pruneUpdates, userPrunes);
     }
-
-    if (tokenEntries.length === 0) {
-      return;
-    }
-
-    const multicastResponse = await admin.messaging().sendEachForMulticast({
-      tokens: tokenEntries.map((t) => t.token),
-      data: {
-        eventId: String(eventId),
-        deviceId: String(deviceId),
-        ownershipEpoch: String(currentEpoch),
-        type: String(evData.type || "INFO"),
-        severity: String(evData.severity || "info"),
-        crop: String(evData.crop || "none"),
-        title: String(evData.title || "Smart Plant Care Alert"),
-        body: String(evData.message || ""),
-        createdAt: String(evData.createdAt || now),
-        dedupeKey: String(evData.dedupeKey || ""),
-      },
-      android: {
-        priority: evData.severity === "critical" ? "high" : "normal",
-      },
-    });
-
-    // Prune invalid / unregistered FCM tokens
-    const pruneUpdates: Record<string, null> = {};
-    multicastResponse.responses.forEach((resp, idx) => {
-      if (!resp.success && resp.error) {
-        const code = resp.error.code;
-        if (
-          code === "messaging/registration-token-not-registered" ||
-          code === "messaging/invalid-registration-token"
-        ) {
-          const entry = tokenEntries[idx];
-          pruneUpdates[`/users/${entry.uid}/fcmTokens/${entry.tokenId}`] = null;
-        }
-      }
-    });
 
     if (Object.keys(pruneUpdates).length > 0) {
       await db.ref().update(pruneUpdates);

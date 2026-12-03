@@ -27,7 +27,40 @@ void ReservoirManager::begin() {
 
   reading_            = ReservoirReading();
   sensorFaultLatched_ = true;
+  for (uint8_t i = 0; i < PING_RING_SIZE; ++i) {
+    pingRing_[i] = NAN;
+    pingTsMs_[i] = 0;
+  }
+  pingWriteIdx_ = 0;
+  lastPingAtMs_ = 0;
   loadPersistedEmptyState();
+}
+
+void ReservoirManager::serviceUltrasonicPing(uint32_t nowMs) {
+  if (simEnabled_) return;
+  if (lastPingAtMs_ != 0 && uint32_t(nowMs - lastPingAtMs_) < Config::INTERVAL_RESERVOIR_PING_MS) {
+    return;
+  }
+  lastPingAtMs_ = (nowMs == 0) ? 1UL : nowMs;
+  const float sample = measureSingleAirGapInches();
+  pingRing_[pingWriteIdx_] = sample;
+  pingTsMs_[pingWriteIdx_] = lastPingAtMs_;
+  pingWriteIdx_ = static_cast<uint8_t>((pingWriteIdx_ + 1) % PING_RING_SIZE);
+}
+
+void ReservoirManager::seedInitialPings() {
+  if (simEnabled_) return;
+  for (uint8_t i = 0; i < PING_RING_SIZE; ++i) {
+    const uint32_t t = millis();
+    const float sample = measureSingleAirGapInches();
+    pingRing_[pingWriteIdx_] = sample;
+    pingTsMs_[pingWriteIdx_] = (t == 0) ? 1UL : t;
+    pingWriteIdx_ = static_cast<uint8_t>((pingWriteIdx_ + 1) % PING_RING_SIZE);
+    lastPingAtMs_ = (t == 0) ? 1UL : t;
+    if (i + 1 < PING_RING_SIZE) {
+      delay(65);  // >=60ms acoustic settle during setup() only (before loop() starts)
+    }
+  }
 }
 
 void ReservoirManager::loadPersistedEmptyState() {
@@ -266,9 +299,10 @@ bool ReservoirManager::sampleAndEvaluate(uint32_t nowMs,
   if (gapIn >= cfg.reservoirEmptyGapIn || pct <= emptyCutoffPct) {
     if (emptyConfirmStreak_ < 250) ++emptyConfirmStreak_;
 
-    // Immediate dry-run cutoff if practically bone-dry (<= 3%), or 2 consecutive samples <= 10%
-    const bool immediateDryCutoff = (gapIn >= cfg.reservoirEmptyGapIn - 0.15f) || (pct <= 3.0f);
-    if (immediateDryCutoff || emptyConfirmStreak_ >= Config::RESERVOIR_EMPTY_CONFIRM_SAMPLES) {
+    // Require RESERVOIR_EMPTY_CONFIRM_SAMPLES (2 consecutive 2.5s evaluations) before latching EMPTY
+    // so a single transient ultrasonic spike (e.g. 5V rail sag when relay coils energize) NEVER
+    // aborts an active irrigation pulse prematurely, while genuine empty tanks still stop within ~2.5-5s.
+    if (emptyConfirmStreak_ >= Config::RESERVOIR_EMPTY_CONFIRM_SAMPLES) {
       emptyLatched_              = true;
       reading_.refillValidStreak = 0;
       reading_.refillConfirmed   = false;
@@ -317,7 +351,13 @@ bool ReservoirManager::sampleAndEvaluate(uint32_t nowMs,
       return true;
     }
 
-    // 1st sample dipping into critical band: keep monitoring closely before latching episode
+    // 1st sample dipping into critical band: clear stale SENSOR_FAULT state if recovering,
+    // and keep monitoring closely before latching empty episode.
+    if (reading_.state == ReservoirLevelState::SENSOR_FAULT) {
+      reading_.state            = ReservoirLevelState::LOW_WATER;
+      reading_.sysState         = ReservoirSystemState::LOW_WATER;
+      reading_.waitingForRefill = false;
+    }
     return false;
   }
 
@@ -346,6 +386,12 @@ bool ReservoirManager::sampleAndEvaluate(uint32_t nowMs,
                             nullptr,
                             pct);
       }
+    } else if (reading_.state == ReservoirLevelState::SENSOR_FAULT) {
+      // Recovering from boot/sensor fault into 10-20% band: clear SENSOR_FAULT immediately
+      // so pump safety and LCD reflect the valid measurement during 10s LOW confirmation.
+      reading_.state            = ReservoirLevelState::NORMAL;
+      reading_.sysState         = ReservoirSystemState::NORMAL;
+      reading_.waitingForRefill = false;
     }
     return false;
   }
@@ -448,7 +494,8 @@ bool ReservoirManager::isPumpAllowed(uint32_t nowMs) const {
 }
 
 const char* ReservoirManager::blockReason(uint32_t nowMs) const {
-  if (!reading_.everValid || sensorFaultLatched_ || !reading_.valid) {
+  if (!reading_.everValid || sensorFaultLatched_ || !reading_.valid ||
+      reading_.state == ReservoirLevelState::SENSOR_FAULT) {
     return "Reservoir sensor unavailable";
   }
   if (uint32_t(nowMs - reading_.lastValidSampleMs) > Config::RESERVOIR_MAX_VALID_AGE_MS) {
@@ -480,17 +527,20 @@ float ReservoirManager::measureSingleAirGapInches() const {
 }
 
 float ReservoirManager::measureMedianAirGapInches() const {
-  float validSamples[5];
+  float validSamples[PING_RING_SIZE];
   int   validCount = 0;
+  const uint32_t nowMs = millis();
 
-  for (int i = 0; i < 5; ++i) {
-    const float sample = measureSingleAirGapInches();
+  for (uint8_t i = 0; i < PING_RING_SIZE; ++i) {
+    if (pingTsMs_[i] == 0 || uint32_t(nowMs - pingTsMs_[i]) > Config::RESERVOIR_MAX_VALID_AGE_MS) {
+      continue;
+    }
+    const float sample = pingRing_[i];
     if (isfinite(sample) &&
         sample >= Config::DEFAULT_RESERVOIR_MIN_VALID_IN &&
         sample <= Config::DEFAULT_RESERVOIR_MAX_VALID_IN) {
       validSamples[validCount++] = sample;
     }
-    delayMicroseconds(200);
   }
 
   if (validCount < 3) {

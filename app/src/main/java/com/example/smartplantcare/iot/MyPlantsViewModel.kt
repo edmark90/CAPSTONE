@@ -200,8 +200,11 @@ class MyPlantsViewModel(
     private var userRevocationsJob: Job? = null
     private var liveDeviceJob: Job? = null
     private var liveWatchdogJob: Job? = null
+    private var watchdogDeviceId: String? = null
     private var historyJob: Job? = null
+    private var historyDeviceId: String? = null
     private var minuteHistoryJob: Job? = null
+    private var pendingCommandTimeoutJob: Job? = null
     private val pendingRevocationQueue = ArrayDeque<AccessRevocationEvent>()
     private var observedMinuteKeyToken: String? = null
     private var lastPrunedHistoryKey: String? = null
@@ -301,20 +304,23 @@ class MyPlantsViewModel(
         if (isGuest || uid.isNullOrBlank()) {
             userDevicesJob?.cancel()
             userRevocationsJob?.cancel()
-            liveDeviceJob?.cancel()
-            liveWatchdogJob?.cancel()
-            historyJob?.cancel()
-            minuteHistoryJob?.cancel()
-            observedMinuteKeyToken = null
-            rawCloudHistoryByDate = emptyMap()
-            rawCloudMinutesByDate.clear()
-            sessionLiveMinutesByDate.clear()
+            disconnectActiveDeviceListeners()
             pendingRevocationQueue.clear()
+            synchronized(notifLock) {
+                seededDevices.clear()
+                seenEventIdsByDevice.clear()
+                lastNotifiedAtByKey.clear()
+            }
+            ownerLocationPromptedDevices.clear()
             boundUid = null
+            boundEmail = ""
+            boundName = ""
             _uiState.update {
                 MyPlantsUiState(
                     step = MyPlantsStep.SCAN_ESP32,
-                    isLoadingInitialDevices = false
+                    isLoadingInitialDevices = false,
+                    isPhoneOnline = NetworkMonitor.isOnlineFlow.value,
+                    phoneDisconnectedAtMs = NetworkMonitor.disconnectedAtMsFlow.value
                 )
             }
             return
@@ -421,12 +427,22 @@ class MyPlantsViewModel(
     private fun disconnectActiveDeviceListeners() {
         liveDeviceJob?.cancel()
         liveWatchdogJob?.cancel()
+        watchdogDeviceId = null
         historyJob?.cancel()
+        historyDeviceId = null
         minuteHistoryJob?.cancel()
+        pendingCommandTimeoutJob?.cancel()
+        pendingCommandTimeoutJob = null
         observedMinuteKeyToken = null
         rawCloudHistoryByDate = emptyMap()
         rawCloudMinutesByDate.clear()
         sessionLiveMinutesByDate.clear()
+        lastRecordedSessionTelemetryTs = 0L
+        lastReportedCmdId = null
+        lastAutoWeatherSyncDeviceId = null
+        lastReconciledEpochKey = null
+        lastRealtimeDeliveryAtMs = 0L
+        liveObserverStartedAtMs = 0L
     }
 
     private fun observeUserRevocations(uid: String) {
@@ -647,28 +663,40 @@ class MyPlantsViewModel(
                         pendingCommandCreatedAtMs = st.pendingCommandCreatedAtMs
                     )
 
-                if (trackedId != null && !isStaleForPending) {
+                // CRITICAL: `commandResults[trackedId]` is keyed by the globally unique `trackedId`
+                // created for THIS command — NEVER gate it behind `isStaleForPending`, because the
+                // ESP32 flushes `commandResults` BEFORE publishing the next `/status/lastSeenAt`!
+                if (trackedId != null) {
                     val res = snapshot.commandResults[trackedId]
                     if (res != null) {
                         val stateUpper = res.state.uppercase()
                         val reportToken = "${trackedId}_$stateUpper"
+                        val elapsedSinceSendMs = if (st.pendingCommandCreatedAtMs > 0L) {
+                            (IotDomainLogic.estimatedServerNowMs() - st.pendingCommandCreatedAtMs).coerceAtLeast(0L)
+                        } else 0L
                         when (stateUpper) {
                             "ACCEPTED" -> {
                                 nextPhase = PendingCommandPhase.ACKNOWLEDGED
                                 if (lastReportedCmdId != reportToken) {
                                     lastReportedCmdId = reportToken
+                                    Log.i("SpcCmdDiag", "ACK cmd=$trackedId state=ACCEPTED latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
                                     nextSnackbar = "Device accepted request: ${res.reason}"
                                 }
                             }
                             "RUNNING" -> {
                                 nextPhase = PendingCommandPhase.EXECUTING
-                                lastReportedCmdId = reportToken
+                                if (lastReportedCmdId != reportToken) {
+                                    lastReportedCmdId = reportToken
+                                    Log.i("SpcCmdDiag", "EXEC cmd=$trackedId state=RUNNING latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
+                                }
                             }
                             "DONE" -> {
                                 if (lastReportedCmdId != reportToken) {
                                     lastReportedCmdId = reportToken
+                                    Log.i("SpcCmdDiag", "DONE cmd=$trackedId latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
                                     nextSnackbar = "Completed: ${res.reason}"
                                 }
+                                pendingCommandTimeoutJob?.cancel()
                                 nextPendingCmd = null
                                 nextPendingCreatedAt = 0L
                                 nextPendingCrop = null
@@ -677,8 +705,14 @@ class MyPlantsViewModel(
                             "REJECTED", "ABORTED" -> {
                                 if (lastReportedCmdId != reportToken) {
                                     lastReportedCmdId = reportToken
-                                    nextSnackbar = "${stateUpper}: ${res.reason}"
+                                    Log.w("SpcCmdDiag", "$stateUpper cmd=$trackedId latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
+                                    nextSnackbar = if (stateUpper == "REJECTED") {
+                                        "Blocked: ${res.reason}"
+                                    } else {
+                                        "Stopped: ${res.reason}"
+                                    }
                                 }
+                                pendingCommandTimeoutJob?.cancel()
                                 nextPendingCmd = null
                                 nextPendingCreatedAt = 0L
                                 nextPendingCrop = null
@@ -687,7 +721,7 @@ class MyPlantsViewModel(
                         }
                     }
 
-                    if (nextPendingCmd != null) {
+                    if (nextPendingCmd != null && !isStaleForPending) {
                         val activeMatchesCmd = snapshot.status.activeCommandId.isNotBlank() &&
                             snapshot.status.activeCommandId == nextPendingCmd
                         if (snapshot.status.isActivelyIrrigating &&
@@ -699,6 +733,7 @@ class MyPlantsViewModel(
                             nextPhase == PendingCommandPhase.EXECUTING &&
                             !activeMatchesCmd
                         ) {
+                            pendingCommandTimeoutJob?.cancel()
                             nextPendingCrop = null
                             nextPendingCmd = null
                             nextPendingCreatedAt = 0L
@@ -819,7 +854,7 @@ class MyPlantsViewModel(
             return
         }
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = IotDomainLogic.estimatedServerNowMs()
         val newAlertsToPost = mutableListOf<DeviceEvent>()
 
         synchronized(notifLock) {
@@ -855,6 +890,25 @@ class MyPlantsViewModel(
 
                 // On first seed when local cache was empty, never pop notifications for events > 60s old
                 if (isFirstSeed && alreadySeen) continue
+
+                val normType = ev.type.trim().uppercase()
+                // Always clear reservoir reminder worker on RESERVOIR_REFILLED even if alerts are muted
+                if (normType == "RESERVOIR_REFILLED" && !alreadySeen) {
+                    com.example.smartplantcare.notification.ReservoirReminderCoordinator.recordEspReservoirEventDelivered(
+                        context = appCtx,
+                        deviceId = snapshot.deviceId,
+                        boxName = snapshot.meta.displayName.ifBlank { "SmartPlantCare Box" },
+                        eventType = normType,
+                        episodeId = snapshot.status.emptyEpisodeId,
+                        autoIrrigationEnabled = snapshot.config.autoIrrigationEnabled,
+                        nowMs = nowMs
+                    )
+                }
+
+                // Check alert preference BEFORE mutating cooldown state so muted alerts don't burn cooldowns
+                if (!com.example.smartplantcare.notification.AlertPreferences.isEventAllowed(appCtx, ev.type)) {
+                    continue
+                }
 
                 val cooldownKey = IotDomainLogic.eventCooldownKey(snapshot.deviceId, ev.type, ev.crop)
                 val cooldownPrefKey = "cd_$cooldownKey"
@@ -894,10 +948,8 @@ class MyPlantsViewModel(
         if (newAlertsToPost.isEmpty()) return
 
         val boxName = snapshot.meta.displayName.ifBlank { "SmartPlantCare Box" }
-        for (ev in newAlertsToPost.takeLast(3)) {
-            if (!com.example.smartplantcare.notification.AlertPreferences.isEventAllowed(appCtx, ev.type)) {
-                continue
-            }
+        val systemPopupIds = newAlertsToPost.takeLast(3).map { it.eventId }.toSet()
+        for (ev in newAlertsToPost) {
             if (!com.example.smartplantcare.notification.ReservoirReminderCoordinator.tryMarkIotEventDispatched(
                     appCtx,
                     snapshot.deviceId,
@@ -906,8 +958,8 @@ class MyPlantsViewModel(
             ) {
                 continue
             }
-            val normType = ev.type.uppercase()
-            if (normType in setOf("RESERVOIR_EMPTY", "RESERVOIR_CRITICAL", "RESERVOIR_REFILL_REMINDER", "RESERVOIR_REFILLED")) {
+            val normType = ev.type.trim().uppercase()
+            if (normType in setOf("RESERVOIR_EMPTY", "RESERVOIR_CRITICAL", "RESERVOIR_REFILL_REMINDER")) {
                 com.example.smartplantcare.notification.ReservoirReminderCoordinator.recordEspReservoirEventDelivered(
                     context = appCtx,
                     deviceId = snapshot.deviceId,
@@ -918,69 +970,49 @@ class MyPlantsViewModel(
                     nowMs = nowMs
                 )
             }
-            val isCrit = ev.severity.equals("critical", ignoreCase = true) ||
-                normType in setOf(
-                    "RAIN_SUSPENSION_STARTED",
-                    "RESERVOIR_CRITICAL",
-                    "RESERVOIR_EMPTY",
-                    "RESERVOIR_SENSOR_FAULT",
-                    "EMERGENCY_STOP",
-                    "POWER_OR_RELAY_FAULT",
-                    "IRRIGATION_ABORTED"
+            if (ev.eventId in systemPopupIds) {
+                val isCrit = ev.severity.equals("critical", ignoreCase = true) ||
+                    normType in setOf(
+                        "RAIN_SUSPENSION_STARTED",
+                        "RESERVOIR_CRITICAL",
+                        "RESERVOIR_EMPTY",
+                        "RESERVOIR_SENSOR_FAULT",
+                        "EMERGENCY_STOP",
+                        "POWER_OR_RELAY_FAULT",
+                        "IRRIGATION_ABORTED"
+                    )
+                val notifId = IotDomainLogic.stableNotificationId(snapshot.deviceId, ev.type, ev.crop)
+                NotificationHelper.showIotDeviceAlert(
+                    context = appCtx,
+                    notificationId = notifId,
+                    title = ev.title,
+                    message = ev.message,
+                    boxName = boxName,
+                    isCritical = isCrit
                 )
-            val notifId = IotDomainLogic.stableNotificationId(snapshot.deviceId, ev.type, ev.crop)
-            NotificationHelper.showIotDeviceAlert(
-                context = appCtx,
-                notificationId = notifId,
-                title = ev.title,
-                message = ev.message,
-                boxName = boxName,
-                isCritical = isCrit
-            )
+            }
+            // Persist ALL eligible alerts to Room NotificationHistory even when system popups are capped at 3
             viewModelScope.launch(Dispatchers.IO) {
                 notifHistoryRepo.saveNotification(
                     NotificationHistory(
-                        id = "iot_${ev.eventId}",
-                        plantId = snapshot.deviceId,
+                        id = "iot_${snapshot.deviceId}_${ev.eventId}",
+                        plantId = "iot:${snapshot.deviceId}",
                         plantName = boxName,
                         plantImageUrl = "",
-                        day = 1,
+                        day = 0,
                         title = ev.title,
                         message = ev.message,
                         timestamp = if (ev.createdAt >= 1_700_000_000_000L) ev.createdAt else System.currentTimeMillis(),
                         isRead = false,
-                        isCompleted = false
+                        isCompleted = normType == "RESERVOIR_REFILLED"
                     )
                 )
             }
         }
     }
 
-    private fun isNewerSnapshot(candidate: LiveDeviceSnapshot, current: LiveDeviceSnapshot?): Boolean {
-        if (current == null || current.isFromLocalCache) return true
-        return candidate.status.lastSeenAt != current.status.lastSeenAt ||
-            candidate.telemetry.updatedAt != current.telemetry.updatedAt ||
-            candidate.status.bootId != current.status.bootId ||
-            candidate.status.irrigationState != current.status.irrigationState ||
-            candidate.status.pumpState != current.status.pumpState ||
-            candidate.status.physicalLoadsEnabled != current.status.physicalLoadsEnabled ||
-            candidate.status.rainSuspensionActive != current.status.rainSuspensionActive ||
-            candidate.status.rainIntegrationState != current.status.rainIntegrationState ||
-            candidate.status.rainRecoveryRemainingSec != current.status.rainRecoveryRemainingSec ||
-            candidate.status.reservoirSysState != current.status.reservoirSysState ||
-            candidate.status.waitingForRefill != current.status.waitingForRefill ||
-            candidate.status.activeCommandId != current.status.activeCommandId ||
-            candidate.status.activePumpRemainingSec != current.status.activePumpRemainingSec ||
-            candidate.status.emergencyStop != current.status.emergencyStop ||
-            candidate.status.faultLockout != current.status.faultLockout ||
-            candidate.telemetry.rainRawWet != current.telemetry.rainRawWet ||
-            candidate.telemetry.rainWetConfirmed != current.telemetry.rainWetConfirmed ||
-            candidate.telemetry.rainAccidentalWet != current.telemetry.rainAccidentalWet ||
-            candidate.config != current.config ||
-            candidate.weather.fetchedAt != current.weather.fetchedAt ||
-            candidate.cropPhotos != current.cropPhotos ||
-            candidate.commandResults != current.commandResults
-    }
+    private fun isNewerSnapshot(candidate: LiveDeviceSnapshot, current: LiveDeviceSnapshot?): Boolean =
+        IotDomainLogic.isSnapshotNewerOrChanged(candidate, current)
 
     /**
      * Background safety-net watchdog (active across BOTH Home and My Plants tabs):
@@ -991,10 +1023,11 @@ class MyPlantsViewModel(
      *   (never delivered within 12s after startup/Wi-Fi switch), with a 30s cooldown.
      */
     private fun startLiveSyncWatchdog(deviceId: String) {
-        if (liveWatchdogJob?.isActive == true && _uiState.value.activeDeviceId == deviceId) {
+        if (liveWatchdogJob?.isActive == true && watchdogDeviceId == deviceId) {
             return
         }
         liveWatchdogJob?.cancel()
+        watchdogDeviceId = deviceId
         restWatchdogTickCount = 0
         liveWatchdogJob = viewModelScope.launch {
             delay(150L)
@@ -1564,7 +1597,7 @@ class MyPlantsViewModel(
                 weatherClient.hasLocationPermission(appCtx) &&
                 weatherClient.isLocationServiceEnabled(appCtx)
             ) {
-                setupCoords = withTimeoutOrNull(3_500L) {
+                setupCoords = withTimeoutOrNull(12_000L) {
                     weatherClient.capturePhoneGpsCoordinates(
                         context = appCtx,
                         requireLocationServiceOn = true,
@@ -1693,11 +1726,7 @@ class MyPlantsViewModel(
 
     fun selectActiveDevice(deviceId: String) {
         val link = _uiState.value.userDevices.firstOrNull { it.deviceId == deviceId } ?: return
-        historyJob?.cancel()
-        minuteHistoryJob?.cancel()
-        observedMinuteKeyToken = null
-        rawCloudHistoryByDate = emptyMap()
-        rawCloudMinutesByDate.clear()
+        disconnectActiveDeviceListeners()
         val uid = boundUid
         if (!uid.isNullOrBlank()) {
             saveDeviceLinksCache(uid, _uiState.value.userDevices, link.deviceId)
@@ -1709,7 +1738,13 @@ class MyPlantsViewModel(
                 activeRole = link.role,
                 subPage = MyPlantsSubPage.NONE,
                 liveSnapshot = cachedSnap ?: it.liveSnapshot?.takeIf { s -> s.deviceId == link.deviceId },
-                historyByDate = emptyMap()
+                historyByDate = emptyMap(),
+                pendingCommandId = null,
+                pendingCommandCreatedAtMs = 0L,
+                pendingWaterCrop = null,
+                pendingCommandPhase = PendingCommandPhase.IDLE,
+                isSubmittingAction = false,
+                latestGeneratedInvite = null
             )
         }
         observeLiveDevice(link.deviceId, forceRestart = true)
@@ -1791,6 +1826,7 @@ class MyPlantsViewModel(
             }
             minuteHistoryJob = viewModelScope.launch {
                 repository.observeDeviceMinuteDay(deviceId, dateKey).collect { mins ->
+                    if (_uiState.value.activeDeviceId != deviceId) return@collect
                     rawCloudMinutesByDate[dateKey] = mins
                     recomputeMergedHistoryUiState(deviceId, _uiState.value.liveSnapshot?.events.orEmpty())
                     _uiState.update { it.copy(isLoadingMinuteHistory = false) }
@@ -1803,12 +1839,15 @@ class MyPlantsViewModel(
                 _uiState.update { it.copy(isLoadingMinuteHistory = true) }
                 repository.fetchDeviceMinuteDayViaRest(deviceId, dateKey)
                     .onSuccess { mins ->
+                        if (_uiState.value.activeDeviceId != deviceId) return@onSuccess
                         rawCloudMinutesByDate[dateKey] = mins
                         recomputeMergedHistoryUiState(deviceId, _uiState.value.liveSnapshot?.events.orEmpty())
                         _uiState.update { it.copy(isLoadingMinuteHistory = false) }
                     }
                     .onFailure {
-                        _uiState.update { it.copy(isLoadingMinuteHistory = false) }
+                        if (_uiState.value.activeDeviceId == deviceId) {
+                            _uiState.update { it.copy(isLoadingMinuteHistory = false) }
+                        }
                     }
             }
         }
@@ -1826,10 +1865,12 @@ class MyPlantsViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingHistory = true, isLoadingMinuteHistory = true) }
             val minuteRes = repository.fetchDeviceMinuteDayViaRest(deviceId, selectedDate)
+            if (_uiState.value.activeDeviceId != deviceId) return@launch
             minuteRes.onSuccess { mins ->
                 rawCloudMinutesByDate[selectedDate] = mins
             }
             val result = repository.fetchDeviceHistoryViaRest(deviceId)
+            if (_uiState.value.activeDeviceId != deviceId) return@launch
             result.onSuccess { daysMap ->
                 rawCloudHistoryByDate = daysMap
                 recomputeMergedHistoryUiState(deviceId, _uiState.value.liveSnapshot?.events.orEmpty())
@@ -1862,9 +1903,12 @@ class MyPlantsViewModel(
             )
         }
 
-        if (historyJob?.isActive != true) {
+        if (historyJob?.isActive != true || historyDeviceId != deviceId) {
+            historyJob?.cancel()
+            historyDeviceId = deviceId
             historyJob = viewModelScope.launch {
                 repository.observeDeviceHistory(deviceId).collect { daysMap ->
+                    if (_uiState.value.activeDeviceId != deviceId) return@collect
                     rawCloudHistoryByDate = daysMap
                     recomputeMergedHistoryUiState(deviceId, _uiState.value.liveSnapshot?.events.orEmpty())
                     _uiState.update { it.copy(isLoadingHistory = false) }
@@ -1878,11 +1922,11 @@ class MyPlantsViewModel(
             refreshHistory(silent = true)
         }
 
-        // Enforce 7-day retention pruning once per PHT day for Owners/Operators
+        // Enforce 7-day retention pruning once per PHT day for Owners only (matches RTDB rules)
         val todayKey = window.last().dateKey
         val cutoffKey = window.first().dateKey
         val pruneToken = "${deviceId}_$todayKey"
-        if (_uiState.value.activeRole.canControl && lastPrunedHistoryKey != pruneToken) {
+        if (_uiState.value.activeRole == DeviceRole.OWNER && lastPrunedHistoryKey != pruneToken) {
             lastPrunedHistoryKey = pruneToken
             viewModelScope.launch {
                 repository.pruneExpiredHistoryDays(deviceId, cutoffKey)
@@ -2055,6 +2099,10 @@ class MyPlantsViewModel(
 
             refreshRes
                 .onSuccess { fresh ->
+                    if (_uiState.value.activeDeviceId != deviceId) {
+                        _uiState.update { it.copy(isSyncingDevice = false) }
+                        return@onSuccess
+                    }
                     _uiState.update { it.copy(isSyncingDevice = false) }
                     val transport = currentTransportLabel()
                     Log.d(
@@ -2371,8 +2419,18 @@ class MyPlantsViewModel(
         val snapshot = st.liveSnapshot ?: return
         if (st.isRefreshingWeather) return
 
-        val lat = snapshot.meta.lat
-        val lon = snapshot.meta.lon
+        val hasMetaCoords = kotlin.math.abs(snapshot.meta.lat) > 0.0001 || kotlin.math.abs(snapshot.meta.lon) > 0.0001
+        val hasWeatherCoords = kotlin.math.abs(snapshot.weather.lat) > 0.0001 || kotlin.math.abs(snapshot.weather.lon) > 0.0001
+        val lat = when {
+            hasMetaCoords -> snapshot.meta.lat
+            hasWeatherCoords -> snapshot.weather.lat
+            else -> 14.5995
+        }
+        val lon = when {
+            hasMetaCoords -> snapshot.meta.lon
+            hasWeatherCoords -> snapshot.weather.lon
+            else -> 120.9842
+        }
         val savedName = snapshot.meta.locationName.ifBlank { snapshot.weather.locationName }
         val savedSource = snapshot.meta.locationSource.ifBlank { "owner_gps" }
 
@@ -2427,12 +2485,13 @@ class MyPlantsViewModel(
         }
         val defaultCropSec = ((snapshot.config.cropConfig(cropSlug).pulseMs + 500L) / 1000L).toInt().coerceIn(1, 15)
         val seconds = st.selectedPulseSecByCrop[cropSlug] ?: defaultCropSec
-        val durationMs = seconds * 1000L
+        val durationMs = IotDomainLogic.clampPulseDurationMs(seconds * 1000L)
         val submittedServerMs = IotDomainLogic.estimatedServerNowMs()
-        val effectiveEpoch = if (snapshot.status.ownershipEpoch > 0L) {
-            snapshot.status.ownershipEpoch
-        } else {
+        // Prefer meta.ownershipEpoch (enforced by RTDB commandRequests/.validate) with status fallback
+        val effectiveEpoch = if (snapshot.meta.ownershipEpoch > 0L) {
             snapshot.meta.ownershipEpoch
+        } else {
+            snapshot.status.ownershipEpoch
         }
 
         viewModelScope.launch {
@@ -2453,6 +2512,7 @@ class MyPlantsViewModel(
                 durationMs = durationMs
             ).onSuccess { cmdId ->
                 val prettyCrop = cropSlug.replaceFirstChar { it.uppercase() }
+                Log.i("SpcCmdDiag", "SENT cmd=$cmdId device=${snapshot.deviceId} crop=$cropSlug durationMs=$durationMs epoch=$effectiveEpoch")
                 _uiState.update {
                     it.copy(
                         isSubmittingAction = false,
@@ -2463,25 +2523,14 @@ class MyPlantsViewModel(
                         snackbarMessage = "Sent ${seconds}s watering request for $prettyCrop..."
                     )
                 }
-                // Clear unacknowledged pending state after 18s if the device never picked it up
-                launch {
-                    delay(18_000L)
-                    _uiState.update { cur ->
-                        if (cur.pendingCommandId == cmdId &&
-                            cur.pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK
-                        ) {
-                            cur.copy(
-                                pendingCommandId = null,
-                                pendingCommandCreatedAtMs = 0L,
-                                pendingWaterCrop = null,
-                                pendingCommandPhase = PendingCommandPhase.IDLE,
-                                snackbarMessage = "Device did not respond in time. Check Wi-Fi and tap Refresh."
-                            )
-                        } else {
-                            cur
-                        }
-                    }
-                }
+                val (ackTimeoutMs, hardCompletionTimeoutMs) = IotDomainLogic.computeCommandTimeouts(durationMs)
+                startPendingCommandWatchdog(
+                    deviceId = snapshot.deviceId,
+                    cmdId = cmdId,
+                    ackTimeoutMs = ackTimeoutMs,
+                    hardCompletionTimeoutMs = hardCompletionTimeoutMs,
+                    timeoutMessage = "Device did not respond in time. Check Wi-Fi and tap Refresh."
+                )
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -2496,11 +2545,117 @@ class MyPlantsViewModel(
         }
     }
 
+    private suspend fun verifyPendingCommandViaRest(deviceId: String, cmdId: String): Boolean {
+        val currentSnap = _uiState.value.liveSnapshot
+        val directRes = repository.fetchCommandResultViaRest(deviceId, cmdId).getOrNull()
+        if (directRes != null && currentSnap != null && currentSnap.deviceId == deviceId) {
+            val mergedSnap = currentSnap.copy(
+                commandResults = currentSnap.commandResults + (directRes.commandId to directRes),
+                receivedAtClientMs = System.currentTimeMillis(),
+                isFromLocalCache = false
+            )
+            applyLiveSnapshot(deviceId, mergedSnap, fromRealtime = false)
+            return true
+        }
+        val hbSnap = repository.fetchDeviceSnapshotViaRest(
+            deviceId = deviceId,
+            existingSnapshot = currentSnap,
+            slimDelta = false,
+            pendingCommandId = cmdId,
+            heartbeatOnly = true
+        ).getOrNull()
+        if (hbSnap != null && hbSnap.deviceId == deviceId && isNewerSnapshot(hbSnap, _uiState.value.liveSnapshot)) {
+            applyLiveSnapshot(deviceId, hbSnap, fromRealtime = false)
+            return hbSnap.commandResults[cmdId] != null || hbSnap.status.activeCommandId == cmdId
+        }
+        return false
+    }
+
+    private fun startPendingCommandWatchdog(
+        deviceId: String,
+        cmdId: String,
+        ackTimeoutMs: Long,
+        hardCompletionTimeoutMs: Long,
+        timeoutMessage: String
+    ) {
+        pendingCommandTimeoutJob?.cancel()
+        pendingCommandTimeoutJob = viewModelScope.launch {
+            val startedAtMs = SystemClock.elapsedRealtime()
+            var ackCheckedFinal = false
+
+            // Fast dedicated commandResult polling (every 1.5s) while waiting for ACK/completion,
+            // so we never wait up to 6s in the background watchdog sleep and NEVER declare a false
+            // timeout without first verifying /commandResults/{cmdId} directly via REST!
+            while (true) {
+                delay(1_500L)
+                val cur = _uiState.value
+                if (cur.pendingCommandId != cmdId || cur.pendingCommandPhase == PendingCommandPhase.IDLE) {
+                    return@launch
+                }
+
+                if (NetworkMonitor.refreshOnlineState()) {
+                    verifyPendingCommandViaRest(deviceId, cmdId)
+                }
+
+                val afterProbe = _uiState.value
+                if (afterProbe.pendingCommandId != cmdId || afterProbe.pendingCommandPhase == PendingCommandPhase.IDLE) {
+                    return@launch
+                }
+
+                val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+
+                if (!ackCheckedFinal &&
+                    elapsedMs >= ackTimeoutMs &&
+                    afterProbe.pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK
+                ) {
+                    ackCheckedFinal = true
+                    Log.w("SpcCmdDiag", "ACK_TIMEOUT cmd=$cmdId elapsed=${elapsedMs}ms (after final REST verify)")
+                    _uiState.update { st ->
+                        if (st.pendingCommandId == cmdId && st.pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK) {
+                            st.copy(
+                                pendingCommandId = null,
+                                pendingCommandCreatedAtMs = 0L,
+                                pendingWaterCrop = null,
+                                pendingCommandPhase = PendingCommandPhase.IDLE,
+                                snackbarMessage = timeoutMessage
+                            )
+                        } else {
+                            st
+                        }
+                    }
+                    return@launch
+                }
+
+                if (elapsedMs >= hardCompletionTimeoutMs) {
+                    Log.w("SpcCmdDiag", "COMPLETION_TIMEOUT cmd=$cmdId phase=${afterProbe.pendingCommandPhase} elapsed=${elapsedMs}ms")
+                    _uiState.update { st ->
+                        if (st.pendingCommandId == cmdId && st.pendingCommandPhase != PendingCommandPhase.IDLE) {
+                            st.copy(
+                                pendingCommandId = null,
+                                pendingCommandCreatedAtMs = 0L,
+                                pendingWaterCrop = null,
+                                pendingCommandPhase = PendingCommandPhase.IDLE,
+                                snackbarMessage = "Command timed out waiting for completion. Tap Refresh to confirm device state."
+                            )
+                        } else {
+                            st
+                        }
+                    }
+                    return@launch
+                }
+            }
+        }
+    }
+
     fun triggerEmergencyStop() {
         val st = _uiState.value
         val uid = boundUid ?: return
         val snapshot = st.liveSnapshot ?: return
         if (!st.activeRole.canControl) return
+        if (!NetworkMonitor.refreshOnlineState()) {
+            showSnackbar("No internet connection. Cannot send Stop Watering command.")
+            return
+        }
         val submittedServerMs = IotDomainLogic.estimatedServerNowMs()
         val effectiveEpoch = if (snapshot.status.ownershipEpoch > 0L) {
             snapshot.status.ownershipEpoch
@@ -2531,6 +2686,13 @@ class MyPlantsViewModel(
                         snackbarMessage = "Stop Watering sent to device..."
                     )
                 }
+                startPendingCommandWatchdog(
+                    deviceId = snapshot.deviceId,
+                    cmdId = cmdId,
+                    ackTimeoutMs = 20_000L,
+                    hardCompletionTimeoutMs = 25_000L,
+                    timeoutMessage = "No stop confirmation from device. Check Wi-Fi and tap Refresh."
+                )
             }.onFailure {
                 _uiState.update { cur ->
                     cur.copy(
@@ -2548,6 +2710,11 @@ class MyPlantsViewModel(
         val uid = boundUid ?: return
         val snapshot = st.liveSnapshot ?: return
         if (!st.activeRole.canControl) return
+        if (!NetworkMonitor.refreshOnlineState()) {
+            showSnackbar("No internet connection. Cannot clear emergency fault.")
+            return
+        }
+        val submittedServerMs = IotDomainLogic.estimatedServerNowMs()
         val effectiveEpoch = if (snapshot.status.ownershipEpoch > 0L) {
             snapshot.status.ownershipEpoch
         } else {
@@ -2555,7 +2722,12 @@ class MyPlantsViewModel(
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(pendingCommandPhase = PendingCommandPhase.SUBMITTING) }
+            _uiState.update {
+                it.copy(
+                    pendingCommandCreatedAtMs = submittedServerMs,
+                    pendingCommandPhase = PendingCommandPhase.SUBMITTING
+                )
+            }
             repository.sendCommand(
                 deviceId = snapshot.deviceId,
                 type = "CLEAR_EMERGENCY",
@@ -2565,12 +2737,25 @@ class MyPlantsViewModel(
                 _uiState.update {
                     it.copy(
                         pendingCommandId = cmdId,
+                        pendingCommandCreatedAtMs = submittedServerMs,
                         pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK,
                         snackbarMessage = "Clear Fault command submitted."
                     )
                 }
+                startPendingCommandWatchdog(
+                    deviceId = snapshot.deviceId,
+                    cmdId = cmdId,
+                    ackTimeoutMs = 20_000L,
+                    hardCompletionTimeoutMs = 25_000L,
+                    timeoutMessage = "No fault-clear confirmation from device. Tap Refresh."
+                )
             }.onFailure {
-                _uiState.update { cur -> cur.copy(pendingCommandPhase = PendingCommandPhase.IDLE) }
+                _uiState.update { cur ->
+                    cur.copy(
+                        pendingCommandCreatedAtMs = 0L,
+                        pendingCommandPhase = PendingCommandPhase.IDLE
+                    )
+                }
                 showSnackbar("Failed: ${it.localizedMessage}")
             }
         }
@@ -2695,7 +2880,10 @@ class MyPlantsViewModel(
     fun renameBox(newName: String) {
         val st = _uiState.value
         val deviceId = st.activeDeviceId ?: return
-        if (!st.activeRole.canControl) return
+        if (st.activeRole != DeviceRole.OWNER) {
+            showSnackbar("Only the plant box Owner can rename this device.")
+            return
+        }
         viewModelScope.launch {
             repository.renameDevice(deviceId, newName)
                 .onSuccess { showSnackbar("Plant box renamed to \"${newName.trim()}\".") }
@@ -2827,23 +3015,17 @@ class MyPlantsViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(uploadingPhotoCropSlug = normalizedSlug) }
 
-            val cloudDelRes = if (existingPhoto.publicId.isNotBlank()) {
-                CloudinaryCropPhotoClient.deleteCropPhoto(existingPhoto.publicId)
-            } else {
-                Result.success(Unit)
-            }
-
-            if (cloudDelRes.isFailure) {
-                _uiState.update { it.copy(uploadingPhotoCropSlug = null) }
-                showSnackbar("Could not delete photo. Please try again.")
-                return@launch
-            }
-
+            // Delete RTDB metadata FIRST so a failed DB permission/network write never leaves broken image links
             val dbDelRes = repository.deleteCropPhotoMetadata(snapshot.deviceId, normalizedSlug)
             if (dbDelRes.isFailure) {
                 _uiState.update { it.copy(uploadingPhotoCropSlug = null) }
                 showSnackbar("Could not remove photo link: ${dbDelRes.exceptionOrNull()?.localizedMessage ?: "Permission denied."}")
                 return@launch
+            }
+
+            // Best-effort Cloudinary asset removal AFTER metadata delete commits
+            if (existingPhoto.publicId.isNotBlank()) {
+                CloudinaryCropPhotoClient.deleteCropPhoto(existingPhoto.publicId)
             }
 
             _uiState.update { cur ->
@@ -2865,26 +3047,23 @@ class MyPlantsViewModel(
         val snapshot = st.liveSnapshot ?: return
         if (!st.activeRole.canUnclaim) return
 
+        val photosToDelete = snapshot.cropPhotos.values.map { it.publicId }.filter { it.isNotBlank() }
+
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingAction = true) }
-            // Best-effort cleanup of shared crop photos from Cloudinary before wiping device metadata
-            snapshot.cropPhotos.values.forEach { photo ->
-                if (photo.publicId.isNotBlank()) {
-                    CloudinaryCropPhotoClient.deleteCropPhoto(photo.publicId)
-                }
-            }
+            // Commit RTDB unclaim FIRST; only delete Cloudinary photos after unclaim succeeds
             repository.unclaimAndResetDevice(
                 deviceId = snapshot.deviceId,
                 currentEpoch = snapshot.meta.ownershipEpoch,
                 memberUids = snapshot.members.map { it.uid },
                 ownerUid = uid
             ).onSuccess {
+                photosToDelete.forEach { publicId ->
+                    runCatching { CloudinaryCropPhotoClient.deleteCropPhoto(publicId) }
+                }
                 clearCachedDevice(uid, snapshot.deviceId)
                 com.example.smartplantcare.notification.ReservoirReminderCoordinator.clearDeviceState(appCtx, snapshot.deviceId)
-                minuteHistoryJob?.cancel()
-                observedMinuteKeyToken = null
-                rawCloudMinutesByDate.clear()
-                sessionLiveMinutesByDate.clear()
+                disconnectActiveDeviceListeners()
                 _uiState.update {
                     it.copy(
                         isSubmittingAction = false,
@@ -2892,8 +3071,10 @@ class MyPlantsViewModel(
                         step = MyPlantsStep.SCAN_ESP32,
                         liveSnapshot = null,
                         pendingCommandId = null,
+                        pendingCommandCreatedAtMs = 0L,
                         pendingWaterCrop = null,
                         pendingCommandPhase = PendingCommandPhase.IDLE,
+                        latestGeneratedInvite = null,
                         snackbarMessage = "Device reset started. Your Smart Care Hub will stop watering, clear Wi-Fi, and return to Setup Mode."
                     )
                 }
@@ -2918,11 +3099,10 @@ class MyPlantsViewModel(
 
     override fun onCleared() {
         espScanJob?.cancel()
+        setupGpsPrefetchJob?.cancel()
         userDevicesJob?.cancel()
-        liveDeviceJob?.cancel()
-        liveWatchdogJob?.cancel()
-        historyJob?.cancel()
-        minuteHistoryJob?.cancel()
+        userRevocationsJob?.cancel()
+        disconnectActiveDeviceListeners()
         provClient.disconnectFromEspHotspot()
         super.onCleared()
     }

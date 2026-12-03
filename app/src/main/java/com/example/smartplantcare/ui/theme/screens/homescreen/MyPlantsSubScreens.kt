@@ -360,9 +360,11 @@ internal fun MyPlantsShareScreen(
                             }
                         }
                         if (member.role != DeviceRole.OWNER && (currentUserRole.canManageSharing || isSelf)) {
+                            var showRevokeConfirm by remember(member.uid) { mutableStateOf(false) }
                             Spacer(modifier = Modifier.width(6.dp))
                             TextButton(
-                                onClick = { onRevokeMember(member.uid) },
+                                onClick = { showRevokeConfirm = true },
+                                enabled = !isBusy,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -372,6 +374,46 @@ internal fun MyPlantsShareScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = HomeColors.AlertRed,
                                     maxLines = 1
+                                )
+                            }
+                            if (showRevokeConfirm) {
+                                AlertDialog(
+                                    onDismissRequest = { showRevokeConfirm = false },
+                                    title = {
+                                        Text(
+                                            text = if (isSelf) "Leave Shared Plant Box?" else "Remove Member Access?",
+                                            fontFamily = HomeInterFont,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            text = if (isSelf) {
+                                                "You will lose monitoring access to this plant box until the owner invites you again."
+                                            } else {
+                                                "Remove ${member.displayName.ifBlank { member.email.ifBlank { "this member" } }}'s access to this plant box?"
+                                            },
+                                            fontFamily = HomeInterFont
+                                        )
+                                    },
+                                    confirmButton = {
+                                        Button(
+                                            onClick = {
+                                                showRevokeConfirm = false
+                                                onRevokeMember(member.uid)
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = HomeColors.AlertRed)
+                                        ) {
+                                            Text(if (isSelf) "Leave" else "Remove", color = Color.White)
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { showRevokeConfirm = false }) {
+                                            Text("Cancel", color = HomeColors.TextSecondary)
+                                        }
+                                    },
+                                    containerColor = HomeColors.SurfaceWhite,
+                                    shape = RoundedCornerShape(20.dp)
                                 )
                             }
                         }
@@ -632,8 +674,15 @@ internal fun MyPlantsSettingsScreen(
     onSaveConfig: (DeviceConfig) -> Unit,
     onUnclaimDevice: () -> Unit
 ) {
-    var boxName by remember(snapshot.meta.displayName) { mutableStateOf(snapshot.meta.displayName) }
-    var draft by remember(snapshot.config) { mutableStateOf(snapshot.config) }
+    var boxName by remember(snapshot.deviceId, snapshot.meta.displayName) { mutableStateOf(snapshot.meta.displayName) }
+    var lastAppliedConfig by remember(snapshot.deviceId) { mutableStateOf(snapshot.config) }
+    var draft by remember(snapshot.deviceId) { mutableStateOf(snapshot.config) }
+    LaunchedEffect(snapshot.config) {
+        if (draft == lastAppliedConfig || draft == snapshot.config) {
+            draft = snapshot.config
+            lastAppliedConfig = snapshot.config
+        }
+    }
     var showUnclaimConfirm by remember { mutableStateOf(false) }
 
     val isPhoneOnline by NetworkMonitor.isOnlineFlow.collectAsState()
@@ -718,7 +767,8 @@ internal fun MyPlantsSettingsScreen(
             }
         }
 
-        // 1. Rename Plant Box Card
+        // 1. Rename Plant Box Card (Owner-only write per RTDB rules)
+        val canRenameBox = role == DeviceRole.OWNER && isDeviceOnline && isPhoneOnline
         Surface(
             color = HomeColors.SurfaceWhite,
             shape = RoundedCornerShape(20.dp),
@@ -741,7 +791,7 @@ internal fun MyPlantsSettingsScreen(
                     OutlinedTextField(
                         value = boxName,
                         onValueChange = { boxName = it.take(35) },
-                        enabled = canEditSettings,
+                        enabled = canRenameBox,
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -751,18 +801,20 @@ internal fun MyPlantsSettingsScreen(
                         ),
                         modifier = Modifier.weight(1f)
                     )
-                    Button(
-                        onClick = { onRenameBox(boxName) },
-                        enabled = canEditSettings && boxName.isNotBlank() && boxName.trim() != snapshot.meta.displayName,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.height(52.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = HomeColors.ForestPrimary,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Icon(Icons.Filled.Edit, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    if (role == DeviceRole.OWNER) {
+                        Button(
+                            onClick = { onRenameBox(boxName) },
+                            enabled = canRenameBox && boxName.isNotBlank() && boxName.trim() != snapshot.meta.displayName,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.height(52.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HomeColors.ForestPrimary,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Icon(Icons.Filled.Edit, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -1027,7 +1079,10 @@ internal fun MyPlantsSettingsScreen(
 
         if (role.canControl) {
             Button(
-                onClick = { onSaveConfig(draft) },
+                onClick = {
+                    lastAppliedConfig = draft
+                    onSaveConfig(draft)
+                },
                 enabled = canEditSettings && !isBusy,
                 modifier = Modifier
                     .fillMaxWidth()

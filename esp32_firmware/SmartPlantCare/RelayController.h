@@ -21,10 +21,10 @@ class RelayController {
              bool loadsEnabled = Config::ENABLE_PHYSICAL_LOAD_OUTPUTS);
 
   // Immediately forces Pump OFF and all 3 Valves OFF
-  void emergencyAllOff();
+  void emergencyAllOff(const char* callerTag = nullptr);
 
   // Enable/disable physical coil actuation (keep false during unloaded bench testing)
-  void setPhysicalLoadsEnabled(bool enabled);
+  void setPhysicalLoadsEnabled(bool enabled, const char* callerTag = nullptr);
   bool isPhysicalLoadsEnabled() const { return physicalLoadsEnabled_; }
 
   // Configure active-LOW (default for 4-ch optocoupled boards) vs active-HIGH relay trigger
@@ -36,11 +36,11 @@ class RelayController {
   void runZonePairTest(CropZoneId zone, uint32_t holdMs = 3000);
 
   // Open only the specified crop valve (closes any other valve first if different)
-  bool openSingleValve(CropZoneId zone);
-  void closeAllValves();
+  bool openSingleValve(CropZoneId zone, const char* callerTag = nullptr);
+  void closeAllValves(const char* callerTag = nullptr);
 
   // Energize or de-energize the shared pump (refuses to turn ON if no valve is open)
-  bool setPump(bool on);
+  bool setPump(bool on, const char* callerTag = nullptr);
 
   // Periodic hardware consistency verification (called every 25ms from safety loop)
   bool verifyHardwareConsistency();
@@ -48,6 +48,8 @@ class RelayController {
   bool isPumpOn() const { return pumpCommandedOn_; }
   bool isValveOn(CropZoneId zone) const;
   CropZoneId activeValveZone() const { return activeValve_; }
+  uint32_t lastValveOnAtMs() const { return lastValveOnAtMs_; }
+  uint32_t lastPumpOnAtMs() const { return lastPumpOnAtMs_; }
 
  private:
   void writeRelayPin(int pin, bool energize);
@@ -58,4 +60,6 @@ class RelayController {
   bool       pumpCommandedOn_      = false;
   bool       valveOn_[3]           = {false, false, false};
   CropZoneId activeValve_          = CropZoneId::NONE;
+  uint32_t   lastValveOnAtMs_      = 0;
+  uint32_t   lastPumpOnAtMs_       = 0;
 };

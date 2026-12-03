@@ -66,9 +66,9 @@ class Esp32ProvisioningClient(private val appContext: Context) {
     private val locationManager =
         appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
 
-    private var activeNetworkCallback: ConnectivityManager.NetworkCallback? = null
-    private var boundNetwork: Network? = null
-    private var boundHttpClient: OkHttpClient = buildHttpClient(null)
+    @Volatile private var activeNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var boundNetwork: Network? = null
+    @Volatile private var boundHttpClient: OkHttpClient = buildHttpClient(null)
 
     private fun buildHttpClient(
         network: Network?,
@@ -262,10 +262,11 @@ class Esp32ProvisioningClient(private val appContext: Context) {
     ): Result<EspDeviceInfo> = withContext(Dispatchers.IO) {
         disconnectFromEspHotspot()
 
-        // Fast pre-check (1.2s timeout) in case user already joined 192.168.4.1 in Phone Wi-Fi Settings
+        // Fast pre-check (1.2s timeout) ONLY if phone is already on the 192.168.4.x ESP32 SoftAP subnet
         val activeWifiNet = connectivityManager.allNetworks.firstOrNull { net ->
             connectivityManager.getNetworkCapabilities(net)
-                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                isEspSoftApNetwork(net)
         }
         if (activeWifiNet != null) {
             val quickClient = buildHttpClient(activeWifiNet, connectTimeoutMs = 1200L, readTimeoutMs = 1500L)
@@ -275,6 +276,14 @@ class Esp32ProvisioningClient(private val appContext: Context) {
                 boundHttpClient = buildHttpClient(activeWifiNet)
                 return@withContext directInfo
             }
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "On Android 9 or earlier, open Phone Wi-Fi Settings, connect to \"$ssid\" (password: $passphrase), then tap Check Again."
+                )
+            )
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

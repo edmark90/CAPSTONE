@@ -304,8 +304,10 @@ fun LoginScreen(
                         ),
                         keyboardActions = KeyboardActions(
                             onDone = {
-                                focusManager.clearFocus()
-                                onSignIn(email, password)
+                                if (!isLoading) {
+                                    focusManager.clearFocus()
+                                    onSignIn(email, password)
+                                }
                             }
                         ),
                         shape                = RoundedCornerShape(16.dp),

@@ -73,6 +73,12 @@ class TreatmentPlanRepository(
     }
 
     suspend fun deleteAllPlans() {
+        val allPlans = runCatching { getAllPlans() }.getOrDefault(emptyList())
+        allPlans.forEach { plan ->
+            if (plan.imageUrl.isNotBlank()) {
+                ImageUtils.deleteImage(plan.imageUrl)
+            }
+        }
         roomDao.deleteAllPlans()
         Log.d("TreatmentPlanRepository", "All saved plant records deleted")
     }

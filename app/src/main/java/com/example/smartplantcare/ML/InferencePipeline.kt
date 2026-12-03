@@ -8,6 +8,8 @@ import com.example.smartplantcare.data.ClassificationResult
 import com.example.smartplantcare.data.PredictionResult.PredictionResult
 import com.example.smartplantcare.data.RejectedReason
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -21,6 +23,7 @@ class InferencePipeline private constructor(context: Context) {
 
     private val plantIdentifier: PlantIdentifier
     private val classifier: LeafClassifier
+    private val inferenceMutex = Mutex()
 
     init {
         try {
@@ -59,7 +62,8 @@ class InferencePipeline private constructor(context: Context) {
 
     suspend fun runPipeline(bitmap: Bitmap, rotationDegrees: Int = 0): PipelineResult =
         withContext(Dispatchers.Default) {
-            try {
+            inferenceMutex.withLock {
+                try {
                 android.util.Log.d("InferencePipeline", "Starting 2-stage pipeline with bitmap: ${bitmap.width}x${bitmap.height}")
                 
                 // Stage 1: Plant Species Identification
@@ -132,12 +136,14 @@ class InferencePipeline private constructor(context: Context) {
                     debugInfo = mapOf("error" to (e.message ?: "Unknown error"))
                 )
             }
+            }
         }
 
     suspend fun runPipelineFromUri(context: Context, uri: Uri): PipelineResult =
         withContext(Dispatchers.Default) {
+            var bitmap: Bitmap? = null
             try {
-                val bitmap = ImageProcessor.loadBitmapFromUri(context, uri)
+                bitmap = ImageProcessor.loadBitmapFromUri(context, uri)
                 runPipeline(bitmap, rotationDegrees = 0)
             } catch (e: Exception) {
                 android.util.Log.e("InferencePipeline", "Failed to run pipeline from URI", e)
@@ -147,6 +153,10 @@ class InferencePipeline private constructor(context: Context) {
                     classification = null,
                     message = "Failed to process image: ${e.message}"
                 )
+            } finally {
+                if (bitmap != null && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
             }
         }
 
@@ -165,6 +175,11 @@ class InferencePipeline private constructor(context: Context) {
     }
 
     fun cleanup() {
+        synchronized(Companion) {
+            if (instance === this) {
+                instance = null
+            }
+        }
         try {
             plantIdentifier.cleanup()
             classifier.cleanup()

@@ -63,12 +63,24 @@ class IrrigationController {
   bool clearEmergencyStop();
 
   IrrigationState state() const { return state_; }
+  bool            isIrrigationCycleActive() const {
+    return state_ == IrrigationState::QUEUED ||
+           state_ == IrrigationState::OPENING_SELECTED_VALVE ||
+           state_ == IrrigationState::PUMP_WATERING ||
+           state_ == IrrigationState::PUMP_STOPPING ||
+           state_ == IrrigationState::CLOSING_VALVE;
+  }
   CropZoneId      activeZone() const { return activeZone_; }
   bool            isActiveRunManual() const { return activeRunIsManual_; }
   bool            isEmergencyStopped() const { return emergencyStopLatched_; }
   bool            isFaultLocked() const { return faultLockoutLatched_; }
   bool            wasBootInterruptedWatering() const { return bootInterruptedWatering_; }
   CropZoneId      bootInterruptedZone() const { return bootInterruptedZone_; }
+  bool            consumeMuteBuzzerRequested() {
+    const bool v = muteBuzzerRequested_;
+    muteBuzzerRequested_ = false;
+    return v;
+  }
   bool            isZoneSoaking(CropZoneId zone, uint32_t nowMs, const RuntimeConfig& cfg) const;
   const char*     lastAbortReason() const { return lastAbortReason_; }
   uint32_t        activePumpElapsedSec(uint32_t nowMs) const;
@@ -152,11 +164,15 @@ class IrrigationController {
   uint32_t                  stateEnteredAtMs_         = 0;
   uint32_t                  pumpStartedAtMs_          = 0;
   uint32_t                  pumpStoppedAtMs_          = 0;
+  uint32_t                  activeCycleCmdReceivedAtMs_ = 0;
+  uint32_t                  activeCycleAckQueuedAtMs_ = 0;
   uint32_t                  lastProgressLogAtMs_      = 0;
   uint64_t                  pumpStartedEpochMs_       = 0;
   uint64_t                  latestKnownEpochMs_       = 0;
   float                     pumpStartMoisturePct_     = NAN;
   bool                      pumpRanThisCycle_         = false;
+  bool                      pumpStopRecorded_         = false;
+  bool                      muteBuzzerRequested_      = false;
   uint32_t                  currentTargetDurationMs_  = Config::DEFAULT_WATER_PULSE_MS;
   bool                      zoneSoaking_[3]           = {false, false, false};
   uint32_t                  zoneSoakStartMs_[3]       = {0, 0, 0};

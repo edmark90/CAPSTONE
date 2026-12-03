@@ -14,12 +14,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class NotificationHistoryViewModel(
-    private val context: Context
+    context: Context
 ) : ViewModel() {
+
+    private val appContext: Context = context.applicationContext
 
     private val repository: NotificationHistoryRepository by lazy {
         try {
-            NotificationHistoryRepository(context)
+            NotificationHistoryRepository(appContext)
         } catch (e: Exception) {
             Log.e("NotificationHistoryViewModel", "Failed to initialize repository", e)
             throw e
@@ -65,9 +67,10 @@ class NotificationHistoryViewModel(
 
     fun markAsRead(id: String) {
         viewModelScope.launch {
+            val prevItems = _notifications.value
+            val prevUnread = _unreadCount.value
             try {
-                // Optimistic local UI update for instant zero-lag feedback
-                val updated = _notifications.value.map {
+                val updated = prevItems.map {
                     if (it.id == id) it.copy(isRead = true) else it
                 }
                 _notifications.value = updated
@@ -75,43 +78,57 @@ class NotificationHistoryViewModel(
                 withContext(Dispatchers.IO) { repository.markAsRead(id) }
             } catch (e: Exception) {
                 Log.e("NotificationHistoryViewModel", "Failed to mark as read", e)
+                _notifications.value = prevItems
+                _unreadCount.value = prevUnread
             }
         }
     }
 
     fun markAllAsRead() {
         viewModelScope.launch {
+            val prevItems = _notifications.value
+            val prevUnread = _unreadCount.value
             try {
-                _notifications.value = _notifications.value.map { it.copy(isRead = true) }
+                _notifications.value = prevItems.map { it.copy(isRead = true) }
                 _unreadCount.value = 0
                 withContext(Dispatchers.IO) { repository.markAllAsRead() }
             } catch (e: Exception) {
                 Log.e("NotificationHistoryViewModel", "Failed to mark all as read", e)
+                _notifications.value = prevItems
+                _unreadCount.value = prevUnread
             }
         }
     }
 
     fun deleteNotification(id: String) {
         viewModelScope.launch {
+            val prevItems = _notifications.value
+            val prevUnread = _unreadCount.value
             try {
-                val filtered = _notifications.value.filter { it.id != id }
+                val filtered = prevItems.filter { it.id != id }
                 _notifications.value = filtered
                 _unreadCount.value = filtered.count { !it.isRead }
                 withContext(Dispatchers.IO) { repository.deleteNotification(id) }
             } catch (e: Exception) {
                 Log.e("NotificationHistoryViewModel", "Failed to delete notification", e)
+                _notifications.value = prevItems
+                _unreadCount.value = prevUnread
             }
         }
     }
 
     fun deleteAllNotifications() {
         viewModelScope.launch {
+            val prevItems = _notifications.value
+            val prevUnread = _unreadCount.value
             try {
                 _notifications.value = emptyList()
                 _unreadCount.value = 0
                 withContext(Dispatchers.IO) { repository.deleteAllNotifications() }
             } catch (e: Exception) {
                 Log.e("NotificationHistoryViewModel", "Failed to delete all notifications", e)
+                _notifications.value = prevItems
+                _unreadCount.value = prevUnread
             }
         }
     }

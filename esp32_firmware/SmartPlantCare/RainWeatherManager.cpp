@@ -3,6 +3,7 @@
 #include <esp_system.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 namespace {
 constexpr const char* RAIN_NVS_NS    = "spc_rain";
@@ -95,8 +96,11 @@ void RainWeatherManager::sampleRainSensor(uint32_t nowMs, const RuntimeConfig& c
   const uint32_t dryRecoverTarget =
       (cfg.dryRecoverMs >= 15000UL) ? cfg.dryRecoverMs : Config::DEFAULT_RAIN_DRY_RECOVER_MS;
 
+  constexpr uint32_t MAX_SATURATED_DURATION_MS = 0x7FFFFFFFUL;
   if (isWet) {
-    status_.wetDurationMs += dt;
+    status_.wetDurationMs = (dt > MAX_SATURATED_DURATION_MS - status_.wetDurationMs)
+                                ? MAX_SATURATED_DURATION_MS
+                                : (status_.wetDurationMs + dt);
     status_.dryDurationMs  = 0;
     status_.dryRecovered   = false;
 
@@ -108,7 +112,9 @@ void RainWeatherManager::sampleRainSensor(uint32_t nowMs, const RuntimeConfig& c
       status_.sensorState  = RainSensorState::WET_UNCONFIRMED;
     }
   } else {
-    status_.dryDurationMs += dt;
+    status_.dryDurationMs = (dt > MAX_SATURATED_DURATION_MS - status_.dryDurationMs)
+                                ? MAX_SATURATED_DURATION_MS
+                                : (status_.dryDurationMs + dt);
     status_.wetDurationMs  = 0;
     status_.wetConfirmed   = false;
     status_.sensorState    = RainSensorState::DRY;
@@ -160,17 +166,26 @@ bool RainWeatherManager::evaluateRainGate(uint32_t nowMs,
                                           const RuntimeConfig& cfg,
                                           BuzzerManager& buzzer,
                                           EventNotificationManager& events) {
-  // 1. Evaluate weather freshness (never treat missing/stale weather as 0%)
+  // 1. Evaluate weather freshness using BOTH local uptime age and cloud validUntilEpochMs
   if (weather_.valid) {
     const uint32_t ageMs = uint32_t(nowMs - weather_.receivedAtUptimeMs);
-    weather_.fresh = (ageMs <= Config::DEFAULT_WEATHER_MAX_AGE_MS);
+    bool withinLocalTtl  = (ageMs <= Config::DEFAULT_WEATHER_MAX_AGE_MS);
+    bool withinCloudTtl  = true;
+    if (weather_.validUntilEpochMs > 1700000000000ULL) {
+      time_t nowSec = time(nullptr);
+      if (nowSec > 1700000000L) {
+        const uint64_t nowEpochMs = static_cast<uint64_t>(nowSec) * 1000ULL;
+        withinCloudTtl = (nowEpochMs <= weather_.validUntilEpochMs);
+      }
+    }
+    weather_.fresh = withinLocalTtl && withinCloudTtl;
   } else {
     weather_.fresh = false;
   }
 
-  // 2. Indoor mode clears outdoor rain states cleanly
+  // 2. Indoor mode clears outdoor rain states cleanly (including if booted directly in Indoor mode)
   if (cfg.mode == DeviceMode::INDOOR) {
-    if (lastEvaluatedMode_ == DeviceMode::OUTDOOR && status_.rainSuspensionLatched) {
+    if (status_.rainSuspensionLatched) {
       status_.rainSuspensionLatched = false;
       status_.offlineRainSuspended  = false;
       status_.recoveryRemainingSec  = 0;

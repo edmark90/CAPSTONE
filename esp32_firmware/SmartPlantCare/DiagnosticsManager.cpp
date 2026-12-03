@@ -8,6 +8,7 @@
 #include <esp_system.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 namespace {
 const char* decodeEspResetReason(esp_reset_reason_t reason) {
@@ -339,7 +340,6 @@ void DiagnosticsManager::processCliLine(
     relays.setPhysicalLoadsEnabled(false);
     Serial.println(F("[CLI] Physical relay loads DISABLED (safe bench mode)."));
   } else if (strcmp(cmd, "testrelay") == 0) {
-    ioConfig.physicalLoadsEnabled = true;
     relays.runSequentialPinTest(1200);
   } else if (strcmp(cmd, "testzone") == 0) {
     char* cropStr = strtok(nullptr, " ");
@@ -347,7 +347,6 @@ void DiagnosticsManager::processCliLine(
     if (cropStr && strcmp(cropStr, "tomato") == 0) z = CropZoneId::TOMATO;
     else if (cropStr && strcmp(cropStr, "chili") == 0) z = CropZoneId::CHILI;
     else if (cropStr && strcmp(cropStr, "eggplant") == 0) z = CropZoneId::EGGPLANT;
-    ioConfig.physicalLoadsEnabled = true;
     relays.runZonePairTest(z, 3000);
   } else if (strcmp(cmd, "relaypolarity") == 0) {
     char* arg = strtok(nullptr, " ");
@@ -372,20 +371,32 @@ void DiagnosticsManager::processCliLine(
     req.durationMs     = durStr ? static_cast<uint32_t>(strtoul(durStr, nullptr, 10))
                                 : Config::DEFAULT_WATER_PULSE_MS;
     req.ownershipEpoch = provisioning.ownershipEpoch();
-    req.createdAtMs    = nowMs;
-    req.expiresAtMs    = nowMs + 30000UL;
+    const time_t nowSec = time(nullptr);
+    const uint64_t wallEpochMs =
+        (nowSec > 1700000000L) ? (static_cast<uint64_t>(nowSec) * 1000ULL + (nowMs % 1000ULL)) : 0ULL;
+    if (wallEpochMs == 0ULL) {
+      Serial.println(F("[CLI] Clock not yet synced; wait for Wi-Fi/NTP before running CLI water."));
+    }
+    req.createdAtMs = wallEpochMs;
+    req.expiresAtMs = (wallEpochMs > 0ULL) ? (wallEpochMs + 30000ULL) : 0ULL;
     irrigation.handleCommand(
-        req, nowMs, nowMs, provisioning.ownershipEpoch(), ioConfig, provisioning.ownershipState());
+        req, nowMs, wallEpochMs, provisioning.ownershipEpoch(), ioConfig, provisioning.ownershipState());
   } else if (strcmp(cmd, "stop") == 0) {
     CommandRequest req;
     req.valid          = true;
     snprintf(req.commandId, sizeof(req.commandId), "cli-stop-%lu", static_cast<unsigned long>(nowMs));
     req.type           = CommandType::STOP_WATERING;
     req.ownershipEpoch = provisioning.ownershipEpoch();
-    req.createdAtMs    = nowMs;
-    req.expiresAtMs    = nowMs + 30000UL;
+    const time_t nowSec = time(nullptr);
+    const uint64_t wallEpochMs =
+        (nowSec > 1700000000L) ? (static_cast<uint64_t>(nowSec) * 1000ULL + (nowMs % 1000ULL)) : 0ULL;
+    if (wallEpochMs == 0ULL) {
+      Serial.println(F("[CLI] Clock not yet synced; wait for Wi-Fi/NTP before running CLI water."));
+    }
+    req.createdAtMs = wallEpochMs;
+    req.expiresAtMs = (wallEpochMs > 0ULL) ? (wallEpochMs + 30000ULL) : 0ULL;
     irrigation.handleCommand(
-        req, nowMs, nowMs, provisioning.ownershipEpoch(), ioConfig, provisioning.ownershipState());
+        req, nowMs, wallEpochMs, provisioning.ownershipEpoch(), ioConfig, provisioning.ownershipState());
   } else if (strcmp(cmd, "estop") == 0) {
     irrigation.triggerEmergencyStop("CLI_EMERGENCY_STOP");
     Serial.println(F("[CLI] Emergency stop triggered!"));
@@ -396,9 +407,11 @@ void DiagnosticsManager::processCliLine(
       Serial.println(F("[CLI] FAILED to clear lockout: hardware relays did not verify OFF!"));
     }
   } else if (strcmp(cmd, "mute") == 0) {
+    ioConfig.buzzerMuted = true;
     buzzer.setMuted(true);
     Serial.println(F("[CLI] Buzzer muted."));
   } else if (strcmp(cmd, "unmute") == 0) {
+    ioConfig.buzzerMuted = false;
     buzzer.setMuted(false);
     Serial.println(F("[CLI] Buzzer unmuted."));
   } else if (strcmp(cmd, "testbuzzer") == 0) {

@@ -27,25 +27,37 @@ class ReservoirReminderWorker(
         if (FirebaseAuth.getInstance().currentUser == null) return Result.success()
 
         val repo = IotFirebaseRepository()
-        val snapshot = repo.fetchDeviceSnapshotViaRest(deviceId = deviceId).getOrNull()
+        val fetchRes = repo.fetchDeviceSnapshotViaRest(deviceId = deviceId)
+        val snapshot = fetchRes.getOrNull()
         if (snapshot == null) {
+            val errMsg = fetchRes.exceptionOrNull()?.message.orEmpty()
+            if (errMsg.contains("HTTP 401") || errMsg.contains("HTTP 403")) {
+                Log.w(TAG, "Reservoir worker lost access to $deviceId ($errMsg); stopping reminders.")
+                ReservoirReminderCoordinator.clearDeviceState(applicationContext, deviceId)
+                return Result.success()
+            }
+            if (runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                Log.w(TAG, "Reservoir worker exceeded $MAX_RETRY_ATTEMPTS retry attempts for $deviceId.")
+                return Result.failure()
+            }
             Log.d(TAG, "Reservoir worker could not reach live snapshot for $deviceId; retrying later.")
             return Result.retry()
         }
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = IotDomainLogic.estimatedServerNowMs()
         if (!IotDomainLogic.isDeviceOnlineFresh(snapshot, nowMs)) {
-            // Re-check cleanly later without firing stale/offline false alarms
+            // Re-check cleanly later using APPEND_OR_REPLACE so we don't cancel this running worker
             ReservoirReminderCoordinator.scheduleWorker(
                 context = applicationContext,
                 deviceId = deviceId,
                 boxName = snapshot.meta.displayName.ifBlank { fallbackBoxName },
-                delayMs = 30L * 60_000L
+                delayMs = 30L * 60_000L,
+                appendChain = true
             )
             return Result.success()
         }
 
-        ReservoirReminderCoordinator.onLiveReservoirStateObserved(
+        ReservoirReminderCoordinator.onLiveReservoirStateObservedSuspend(
             context = applicationContext,
             snapshot = snapshot,
             nowMs = nowMs,
@@ -56,6 +68,7 @@ class ReservoirReminderWorker(
 
     companion object {
         private const val TAG = "SpcReservoirWorker"
+        private const val MAX_RETRY_ATTEMPTS = 5
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_BOX_NAME = "box_name"
     }

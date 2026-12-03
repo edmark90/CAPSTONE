@@ -61,6 +61,8 @@ object DiseaseFilter {
      * @param plantType The detected plant type
      * @return Filtered probabilities with invalid classes set to 0.0
      */
+    const val MIN_VALID_PLANT_MASS = 0.15f
+
     fun filterProbabilities(probabilities: FloatArray, plantType: PlantType): FloatArray {
         val validIndices = getValidClassIndices(plantType)
         val filtered = FloatArray(probabilities.size)
@@ -72,20 +74,25 @@ object DiseaseFilter {
 
         var sum = 0.0f
         for (i in probabilities.indices) {
+            val raw = probabilities[i]
+            val safeProb = if (raw.isFinite() && raw > 0.0f) raw else 0.0f
             if (i in validIndices) {
-                filtered[i] = probabilities[i]
-                sum += probabilities[i]
+                filtered[i] = safeProb
+                sum += safeProb
             } else {
                 filtered[i] = 0.0f
             }
         }
 
-        if (sum > 0.0f) {
+        // Prevent amplifying near-zero out-of-plant noise into 80-100% false confidence
+        if (sum >= MIN_VALID_PLANT_MASS) {
             for (i in validIndices) {
                 if (i in filtered.indices) {
                     filtered[i] /= sum
                 }
             }
+        } else {
+            logWarn("Skipping renormalization for $plantType due to low pre-norm probability mass ($sum < $MIN_VALID_PLANT_MASS)")
         }
 
         logDebug("Filtered probabilities for $plantType: valid indices=${validIndices.contentToString()}, preNormSum=$sum")

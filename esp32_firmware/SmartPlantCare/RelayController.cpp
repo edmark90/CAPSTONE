@@ -30,7 +30,12 @@ void RelayController::begin(bool activeLow, bool loadsEnabled) {
   activeValve_     = CropZoneId::NONE;
 }
 
-void RelayController::emergencyAllOff() {
+void RelayController::emergencyAllOff(const char* callerTag) {
+  const bool anyWasOn = pumpCommandedOn_ || valveOn_[0] || valveOn_[1] || valveOn_[2];
+  const uint32_t nowMs = millis();
+  const uint32_t pumpRanMs = pumpCommandedOn_ ? uint32_t(nowMs - lastPumpOnAtMs_) : 0UL;
+  const CropZoneId prevZone = activeValve_;
+
   // Always de-energize pump FIRST, then all three valves
   writeRelayPin(Pins::RELAY_PUMP_IN4, false);
   writeRelayPin(Pins::RELAY_TOMATO_IN1, false);
@@ -42,24 +47,32 @@ void RelayController::emergencyAllOff() {
   valveOn_[1]      = false;
   valveOn_[2]      = false;
   activeValve_     = CropZoneId::NONE;
+
+  if (anyWasOn) {
+    Serial.printf("[RELAY-DIAG] ALL_OFF t=%lu ms caller=%s prevZone=%s pumpRan=%lu ms\n",
+                  static_cast<unsigned long>(nowMs),
+                  callerTag ? callerTag : "unspecified",
+                  cropZoneDisplayName(prevZone),
+                  static_cast<unsigned long>(pumpRanMs));
+  }
 }
 
-void RelayController::setPhysicalLoadsEnabled(bool enabled) {
+void RelayController::setPhysicalLoadsEnabled(bool enabled, const char* callerTag) {
   if (!enabled) {
-    emergencyAllOff();
+    emergencyAllOff(callerTag ? callerTag : "setPhysicalLoadsEnabled(false)");
   }
   physicalLoadsEnabled_ = enabled;
 }
 
-bool RelayController::openSingleValve(CropZoneId zone) {
+bool RelayController::openSingleValve(CropZoneId zone, const char* callerTag) {
   if (zone == CropZoneId::NONE) {
-    closeAllValves();
+    closeAllValves(callerTag ? callerTag : "openSingleValve(NONE)");
     return false;
   }
 
   const uint8_t idx = static_cast<uint8_t>(zone);
   if (idx > 2) {
-    emergencyAllOff();
+    emergencyAllOff("openSingleValve(invalidIdx)");
     return false;
   }
 
@@ -78,19 +91,26 @@ bool RelayController::openSingleValve(CropZoneId zone) {
   }
 
   const int valvePin = valvePinForZone(zone);
+  const uint32_t nowMs = millis();
   writeRelayPin(valvePin, physicalLoadsEnabled_);
-  valveOn_[idx] = true;
-  activeValve_  = zone;
-  Serial.printf("[RELAY] OPEN Valve %s (GPIO%d) -> %s (loadsEnabled=%s)\n",
+  valveOn_[idx]    = true;
+  activeValve_     = zone;
+  lastValveOnAtMs_ = nowMs;
+  Serial.printf("[RELAY-DIAG] VALVE_ON t=%lu ms zone=%s gpio=%d level=%s loads=%s caller=%s\n",
+                static_cast<unsigned long>(nowMs),
                 cropZoneDisplayName(zone),
                 valvePin,
-                (physicalLoadsEnabled_ ? (activeLow_ ? "ON [LOW]" : "ON [HIGH]") : "OFF [BENCH_SAFE]"),
-                physicalLoadsEnabled_ ? "YES" : "NO");
+                (physicalLoadsEnabled_ ? (activeLow_ ? "LOW(ON)" : "HIGH(ON)") : "OFF(BENCH_SAFE)"),
+                physicalLoadsEnabled_ ? "YES" : "NO",
+                callerTag ? callerTag : "unspecified");
   return true;
 }
 
-void RelayController::closeAllValves() {
+void RelayController::closeAllValves(const char* callerTag) {
   const bool anyWasOpen = (valveOn_[0] || valveOn_[1] || valveOn_[2] || pumpCommandedOn_);
+  const uint32_t nowMs = millis();
+  const uint32_t valveOpenMs = (activeValve_ != CropZoneId::NONE) ? uint32_t(nowMs - lastValveOnAtMs_) : 0UL;
+  const CropZoneId prevZone = activeValve_;
   // Never leave pump running against closed valves
   if (pumpCommandedOn_) {
     writeRelayPin(Pins::RELAY_PUMP_IN4, false);
@@ -105,17 +125,27 @@ void RelayController::closeAllValves() {
   valveOn_[2]  = false;
   activeValve_ = CropZoneId::NONE;
   if (anyWasOpen) {
-    Serial.println(F("[RELAY] CLOSE All Valves (GPIO25/26/27) & Pump (GPIO23) -> OFF"));
+    Serial.printf("[RELAY-DIAG] VALVES_OFF t=%lu ms prevZone=%s openDur=%lu ms caller=%s\n",
+                  static_cast<unsigned long>(nowMs),
+                  cropZoneDisplayName(prevZone),
+                  static_cast<unsigned long>(valveOpenMs),
+                  callerTag ? callerTag : "unspecified");
   }
 }
 
-bool RelayController::setPump(bool on) {
+bool RelayController::setPump(bool on, const char* callerTag) {
+  const uint32_t nowMs = millis();
   if (!on) {
     const bool wasOn = pumpCommandedOn_;
+    const uint32_t ranMs = wasOn ? uint32_t(nowMs - lastPumpOnAtMs_) : 0UL;
     writeRelayPin(Pins::RELAY_PUMP_IN4, false);
     pumpCommandedOn_ = false;
     if (wasOn) {
-      Serial.println(F("[RELAY] STOP Pump IN4 (GPIO23) -> OFF (valve stays open 250ms for pressure relief)"));
+      Serial.printf("[RELAY-DIAG] PUMP_OFF t=%lu ms gpio=%d actualPumpMs=%lu caller=%s (valve holds 250ms)\n",
+                    static_cast<unsigned long>(nowMs),
+                    Pins::RELAY_PUMP_IN4,
+                    static_cast<unsigned long>(ranMs),
+                    callerTag ? callerTag : "unspecified");
     }
     return true;
   }
@@ -126,7 +156,7 @@ bool RelayController::setPump(bool on) {
     if (valveOn_[i]) ++openCount;
   }
   if (openCount != 1 || activeValve_ == CropZoneId::NONE) {
-    emergencyAllOff();
+    emergencyAllOff("setPump(true):noSingleValveOpen");
     return false;
   }
 
@@ -135,12 +165,15 @@ bool RelayController::setPump(bool on) {
   writeRelayPin(activeValvePin, physicalLoadsEnabled_);
   writeRelayPin(Pins::RELAY_PUMP_IN4, physicalLoadsEnabled_);
   pumpCommandedOn_ = true;
-  Serial.printf("[RELAY] WATERING %s: Valve (GPIO%d)=ON + Pump (GPIO%d)=ON [%s, loadsEnabled=%s]\n",
+  lastPumpOnAtMs_  = nowMs;
+  Serial.printf("[RELAY-DIAG] PUMP_ON t=%lu ms zone=%s valveGpio=%d pumpGpio=%d level=%s loads=%s caller=%s\n",
+                static_cast<unsigned long>(nowMs),
                 cropZoneDisplayName(activeValve_),
                 activeValvePin,
                 Pins::RELAY_PUMP_IN4,
-                activeLow_ ? "LOW" : "HIGH",
-                physicalLoadsEnabled_ ? "YES" : "NO");
+                activeLow_ ? "LOW(ON)" : "HIGH(ON)",
+                physicalLoadsEnabled_ ? "YES" : "NO",
+                callerTag ? callerTag : "unspecified");
   return true;
 }
 
@@ -164,36 +197,49 @@ void RelayController::setActiveLow(bool activeLow) {
 }
 
 void RelayController::runSequentialPinTest(uint32_t holdMs) {
+  const bool prevLoadsEnabled = physicalLoadsEnabled_;
   emergencyAllOff();
   physicalLoadsEnabled_ = true;
-  const int pins[4] = {
+  const int valvePins[3] = {
       Pins::RELAY_TOMATO_IN1,
       Pins::RELAY_CHILI_IN2,
-      Pins::RELAY_EGGPLANT_IN3,
-      Pins::RELAY_PUMP_IN4
+      Pins::RELAY_EGGPLANT_IN3
   };
-  const char* labels[4] = {
+  const char* valveLabels[3] = {
       "IN1 Tomato Valve (GPIO25)",
       "IN2 Chili Valve (GPIO26)",
-      "IN3 Eggplant Valve (GPIO27)",
-      "IN4 Water Pump (GPIO23)"
+      "IN3 Eggplant Valve (GPIO27)"
   };
-  Serial.printf("[RELAY-TEST] Pulsing all 4 channels one by one (polarity=%s)...\n",
+  Serial.printf("[RELAY-TEST] Pulsing valves safely then paired pump test (polarity=%s)...\n",
                 activeLow_ ? "ACTIVE-LOW" : "ACTIVE-HIGH");
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 3; ++i) {
     Serial.printf("  -> CH%d: %s ON (%s) for %lu ms\n",
-                  i + 1, labels[i], activeLow_ ? "LOW" : "HIGH",
+                  i + 1, valveLabels[i], activeLow_ ? "LOW" : "HIGH",
                   static_cast<unsigned long>(holdMs));
-    writeRelayPin(pins[i], true);
+    writeRelayPin(valvePins[i], true);
     delay(holdMs);
-    writeRelayPin(pins[i], false);
+    writeRelayPin(valvePins[i], false);
     delay(300);
   }
+  // SAFETY: Never dead-head pump against closed valves — open Tomato valve 150ms before pump,
+  // stop pump 250ms before closing valve.
+  Serial.printf("  -> CH4: IN4 Water Pump (GPIO23) + IN1 Tomato Valve paired ON for %lu ms\n",
+                static_cast<unsigned long>(holdMs));
+  writeRelayPin(Pins::RELAY_TOMATO_IN1, true);
+  delay(Config::VALVE_OPEN_SETTLE_MS);
+  writeRelayPin(Pins::RELAY_PUMP_IN4, true);
+  delay(holdMs);
+  writeRelayPin(Pins::RELAY_PUMP_IN4, false);
+  delay(Config::PUMP_STOP_SETTLE_MS);
+  writeRelayPin(Pins::RELAY_TOMATO_IN1, false);
+
   emergencyAllOff();
-  Serial.println(F("[RELAY-TEST] Done — all 4 channels OFF."));
+  physicalLoadsEnabled_ = prevLoadsEnabled;
+  Serial.println(F("[RELAY-TEST] Done — all 4 channels OFF (previous loadsEnabled restored)."));
 }
 
 void RelayController::runZonePairTest(CropZoneId zone, uint32_t holdMs) {
+  const bool prevLoadsEnabled = physicalLoadsEnabled_;
   emergencyAllOff();
   if (zone == CropZoneId::NONE) {
     Serial.println(F("[RELAY-TEST] Usage: testzone <tomato|chili|eggplant>"));
@@ -205,14 +251,15 @@ void RelayController::runZonePairTest(CropZoneId zone, uint32_t holdMs) {
                 cropZoneDisplayName(zone), vPin, Pins::RELAY_PUMP_IN4,
                 static_cast<unsigned long>(holdMs));
   writeRelayPin(vPin, true);
-  delay(150);
+  delay(Config::VALVE_OPEN_SETTLE_MS);
   writeRelayPin(Pins::RELAY_PUMP_IN4, true);
   delay(holdMs);
   writeRelayPin(Pins::RELAY_PUMP_IN4, false);
-  delay(250);
+  delay(Config::PUMP_STOP_SETTLE_MS);
   writeRelayPin(vPin, false);
   emergencyAllOff();
-  Serial.println(F("[RELAY-TEST] Pair test complete — Valve & Pump OFF."));
+  physicalLoadsEnabled_ = prevLoadsEnabled;
+  Serial.println(F("[RELAY-TEST] Pair test complete — Valve & Pump OFF (previous loadsEnabled restored)."));
 }
 
 bool RelayController::verifyHardwareConsistency() {
@@ -223,7 +270,7 @@ bool RelayController::verifyHardwareConsistency() {
 
   // Violation: more than 1 valve open, or pump on with 0 valves open
   if (openCount > 1 || (pumpCommandedOn_ && openCount != 1)) {
-    emergencyAllOff();
+    emergencyAllOff("verifyHardwareConsistency");
     return false;
   }
 

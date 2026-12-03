@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.smartplantcare.data.local.AppDatabase
 import com.example.smartplantcare.data.local.NotificationHistoryDao
 import com.example.smartplantcare.data.local.NotificationHistoryEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -45,6 +46,8 @@ class NotificationHistoryRepository(
             notificationDao.pruneOldNotifications()
             Log.d("NotificationHistoryRepository", "Notification saved to local database: $id")
             id
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to save notification", e)
             ""
@@ -54,6 +57,8 @@ class NotificationHistoryRepository(
     suspend fun pruneHistory() {
         try {
             notificationDao.pruneOldNotifications()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to prune notification history", e)
         }
@@ -76,6 +81,8 @@ class NotificationHistoryRepository(
                     isCompleted = entity.isCompleted
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to get all notifications", e)
             emptyList()
@@ -99,6 +106,8 @@ class NotificationHistoryRepository(
                     isCompleted = entity.isCompleted
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to get unread notifications", e)
             emptyList()
@@ -108,6 +117,8 @@ class NotificationHistoryRepository(
     suspend fun getUnreadCount(): Int {
         return try {
             notificationDao.getUnreadCount()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to get unread count", e)
             0
@@ -129,6 +140,8 @@ class NotificationHistoryRepository(
                 isRead = entity.isRead,
                 isCompleted = entity.isCompleted
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to get notification by id", e)
             null
@@ -152,6 +165,8 @@ class NotificationHistoryRepository(
                     isCompleted = entity.isCompleted
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to get notifications by plant id", e)
             emptyList()
@@ -162,8 +177,11 @@ class NotificationHistoryRepository(
         try {
             notificationDao.markAsReadById(id)
             Log.d("NotificationHistoryRepository", "Notification marked as read: $id")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to mark as read", e)
+            throw e
         }
     }
 
@@ -171,8 +189,11 @@ class NotificationHistoryRepository(
         try {
             notificationDao.markAllAsRead()
             Log.d("NotificationHistoryRepository", "All notifications marked as read")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to mark all as read", e)
+            throw e
         }
     }
 
@@ -180,8 +201,11 @@ class NotificationHistoryRepository(
         try {
             notificationDao.deleteNotification(id)
             Log.d("NotificationHistoryRepository", "Notification deleted: $id")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to delete notification", e)
+            throw e
         }
     }
 
@@ -189,8 +213,11 @@ class NotificationHistoryRepository(
         try {
             notificationDao.deleteAllNotifications()
             Log.d("NotificationHistoryRepository", "All notifications deleted")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NotificationHistoryRepository", "Failed to delete all notifications", e)
+            throw e
         }
     }
 

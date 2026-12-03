@@ -76,15 +76,17 @@ fun MyPlantsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Automatically re-attach Firebase stream & fetch fresh ESP32 heartbeat whenever user returns to app
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                vm.resyncLiveDevice(silent = true)
+    // Attach ON_RESUME resync ONLY when standalone (MainScreen already handles debounced ON_RESUME when shared)
+    if (sharedViewModel == null) {
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    vm.resyncLiveDevice(silent = true)
+                }
             }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(userId, userEmail, userName, isGuest, isAuthenticated) {

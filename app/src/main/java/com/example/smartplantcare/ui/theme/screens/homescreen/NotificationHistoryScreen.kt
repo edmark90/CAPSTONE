@@ -74,7 +74,8 @@ import java.io.File
 fun NotificationHistoryScreen(
     viewModel: NotificationHistoryViewModel,
     onBackClick: () -> Unit,
-    onPlanClick: (String) -> Unit = {}
+    onPlanClick: (String) -> Unit = {},
+    onOpenMyPlants: () -> Unit = {}
 ) {
     val notifications by viewModel.notifications.collectAsState()
     val unreadCount by viewModel.unreadCount.collectAsState()
@@ -372,9 +373,14 @@ fun NotificationHistoryScreen(
                                     notification = notification,
                                     onClick = {
                                         viewModel.markAsRead(notification.id)
-                                        val plantId = notification.plantId
-                                        if (plantId.isNotBlank()) {
-                                            onPlanClick(plantId)
+                                        val isRevocation = notification.id.startsWith("revocation_")
+                                        val isIotAlert = notification.plantId.startsWith("iot:") ||
+                                            notification.id.startsWith("iot_") ||
+                                            notification.id.startsWith("res_")
+                                        when {
+                                            isRevocation -> Unit
+                                            isIotAlert -> onOpenMyPlants()
+                                            notification.plantId.isNotBlank() -> onPlanClick(notification.plantId)
                                         }
                                     },
                                     onDelete = { viewModel.deleteNotification(notification.id) }
@@ -495,7 +501,11 @@ fun NotificationItem(
     }
 
     val isOverdue = notification.title.contains("Overdue", ignoreCase = true)
-    val isGeneralDaily = notification.plantId.isBlank()
+    val isRevocation = notification.id.startsWith("revocation_")
+    val isIotAlert = notification.plantId.startsWith("iot:") ||
+        notification.id.startsWith("iot_") ||
+        notification.id.startsWith("res_")
+    val isGeneralDaily = !isRevocation && !isIotAlert && notification.plantId.isBlank()
 
     val imageRequest = remember(notification.plantImageUrl) {
         if (notification.plantImageUrl.isNotBlank()) {
@@ -626,7 +636,37 @@ fun NotificationItem(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (isGeneralDaily) {
+                    if (isRevocation) {
+                        Surface(
+                            color = HomeColors.AlertBg,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "Access",
+                                fontFamily = HomeInterFont,
+                                fontSize = 10.5.sp,
+                                color = HomeColors.AlertRed,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (isIotAlert) {
+                        Surface(
+                            color = HomeColors.SoftMint,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "Smart Hub",
+                                fontFamily = HomeInterFont,
+                                fontSize = 10.5.sp,
+                                color = HomeColors.ForestPrimary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (isGeneralDaily) {
                         Surface(
                             color = HomeColors.SoftMint,
                             shape = RoundedCornerShape(50)

@@ -121,6 +121,7 @@ class FirebaseClientManager {
   bool consumeWifiConnectedBeep();
   bool consumeWifiVerifiedMarkerSent();
   bool consumeResetAckCompleted();
+  void requestBuzzerMuteSync(bool muted);
 
   bool     isWifiConnected() const { return wifiConnectedFlag_; }
   bool     isFirebaseAuthenticated() const { return authReadyFlag_; }
@@ -152,12 +153,13 @@ class FirebaseClientManager {
   bool   sendResetAckToBackend(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
 
   bool   publishStatusAndTelemetryCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
-  void   flushStagedReportAndEventCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  bool   flushStagedCommandReportCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  void   flushStagedEventCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   syncMetaNodeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   syncWeatherNodeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   bool   fetchOpenMeteoDirectAndCache(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   syncConfigNodeCore0(const Core1ToCore0Snapshot& snap);
-  void   syncPendingCommandsCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  size_t syncPendingCommandsCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
 
   bool   isCmdInSnapshotProcessed(const Core1ToCore0Snapshot& snap, const char* cmdId) const;
   bool   enqueueInboundCommandFromCore0(const CommandRequest& cmd);
@@ -239,6 +241,8 @@ class FirebaseClientManager {
   bool                        wifiConnectedBeepPending_     = false;
   bool                        wifiVerifiedMarkerSentEvent_  = false;
   bool                        resetAckCompletedEvent_       = false;
+  bool                        pendingBuzzerMuteSync_        = false;
+  bool                        pendingBuzzerMuteValue_       = false;
 
   CommandExecutionReport      stagedReport_;
   StagedStatus                stagedReportStatus_           = StagedStatus::EMPTY;
@@ -280,6 +284,7 @@ class FirebaseClientManager {
   uint32_t                    lastAuthAttemptAtMs_          = 0;
   uint32_t                    lastDirectWeatherAtMs_        = 0;
   uint32_t                    lastDirectWeatherRetryMs_     = 0;
+  uint8_t                     weatherDirectFailStreak_      = 0;
   uint64_t                    lastCloudWeatherFetched_      = 0;
   bool                        ownerLocationLoaded_          = false;
   bool                        weatherRefreshRequested_      = false;
@@ -290,6 +295,7 @@ class FirebaseClientManager {
   uint32_t                    lastMetaPollAtMs_             = 0;
   uint32_t                    lastTelemetryAtMs_            = 0;
   uint32_t                    lastCommandPollAtMs_          = 0;
+  uint32_t                    lastCommandActivityAtMs_      = 0;
   uint32_t                    lastConfigPollAtMs_           = 0;
   uint32_t                    lastWeatherPollAtMs_          = 0;
   uint32_t                    lastHistoryServiceAtMs_       = 0;
@@ -310,6 +316,13 @@ class FirebaseClientManager {
   bool                        activeMinuteValid_            = false;
   bool                        activeMinuteDirty_            = false;
   bool                        completedMinutePending_       = false;
+  bool                        pendingHourFlush_             = false;
+  char                        pendingHourDateKey_[12]       = {0};
+  uint8_t                     pendingHourVal_               = 0;
+  uint8_t                     pendingHourSegIdx_            = 0;
+  uint8_t                     pendingHourGapCount_          = 0;
+  HourlySensorAccumulator     pendingHourAcc_;
+  HourlySensorAccumulator     pendingHourSegAcc_;
   bool                        activeSegNeedsImmediateFlush_ = false;
   bool                        cloudHourInspectedForBoot_    = false;
   uint32_t                    lastHistoryFlushAtMs_         = 0;

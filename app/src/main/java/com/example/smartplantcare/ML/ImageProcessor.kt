@@ -26,6 +26,7 @@ object ImageProcessor {
     private const val RGB_MAX_VALUE = 255
     private const val MOBILENET_NORMALIZATION_FACTOR = 127.5f
     private const val MOBILENET_NORMALIZATION_OFFSET = 1.0f
+    private const val MAX_GALLERY_DECODE_DIM = 1080
 
     /**
      * Decode a gallery URI and apply EXIF orientation so the bitmap is upright.
@@ -38,11 +39,14 @@ object ImageProcessor {
             val decoded = decodeBitmap(context, uri)
             val result = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                 val rotation = readExifRotationDegrees(context, uri)
-                orientBitmap(decoded, rotation)
+                val oriented = orientBitmap(decoded, rotation)
+                if (oriented !== decoded && !decoded.isRecycled) {
+                    decoded.recycle()
+                }
+                oriented
             } else {
                 decoded
             }
-            // Don't recycle - let GC handle it to prevent "recycled bitmap" crashes
             result
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load bitmap from URI", e)
@@ -73,26 +77,28 @@ object ImageProcessor {
         rotationDegrees: Int,
         inputSpec: LeafClassifier.TensorSpec
     ): ByteBuffer {
+        var oriented: Bitmap? = null
+        var cropped: Bitmap? = null
+        var argb: Bitmap? = null
+        var resized: Bitmap? = null
         try {
             android.util.Log.d(TAG, "Building model input from ${source.width}x${source.height} bitmap")
-            
-            var working = orientBitmap(source, rotationDegrees)
-            working = centerCropSquare(working)
+
+            val step1 = orientBitmap(source, rotationDegrees).also { if (it !== source) oriented = it }
+            val step2 = centerCropSquare(step1).also { if (it !== step1) cropped = it }
 
             // Training uses RGB 3-channel images; Android Bitmaps are ARGB — drop alpha.
-            working = ensureArgb8888(working, recycleSource = false)
+            val step3 = ensureArgb8888(step2, recycleSource = false).also { if (it !== step2) argb = it }
 
-            val resized = Bitmap.createScaledBitmap(
-                working,
+            val step4 = Bitmap.createScaledBitmap(
+                step3,
                 ModelConfig.INPUT_WIDTH,
                 ModelConfig.INPUT_HEIGHT,
                 true
-            )
-            // Don't recycle - let GC handle it to prevent "recycled bitmap" crashes
+            ).also { if (it !== step3) resized = it }
 
             val buffer = allocateInputBuffer(inputSpec.dataType)
-            fillInputBuffer(resized, buffer, inputSpec)
-            // Don't recycle - let GC handle it to prevent "recycled bitmap" crashes
+            fillInputBuffer(step4, buffer, inputSpec)
 
             buffer.rewind()
 
@@ -105,8 +111,12 @@ object ImageProcessor {
             return buffer
         } catch (e: Exception) {
             Log.e(TAG, "Failed to build model input", e)
-            e.printStackTrace()
             throw RuntimeException("Failed to build model input: ${e.message}", e)
+        } finally {
+            resized?.let { if (!it.isRecycled) it.recycle() }
+            argb?.let { if (!it.isRecycled) it.recycle() }
+            cropped?.let { if (!it.isRecycled) it.recycle() }
+            oriented?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -159,13 +169,42 @@ object ImageProcessor {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val source = ImageDecoder.createSource(context.contentResolver, uri)
-                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     decoder.isMutableRequired = true
+                    val maxDim = maxOf(info.size.width, info.size.height)
+                    if (maxDim > MAX_GALLERY_DECODE_DIM) {
+                        var sample = 1
+                        while (maxDim / (sample * 2) >= MAX_GALLERY_DECODE_DIM) {
+                            sample *= 2
+                        }
+                        if (sample > 1) {
+                            decoder.setTargetSampleSize(sample)
+                        }
+                    }
                 }
             } else {
-                @Suppress("DEPRECATION")
-                MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                if (maxDim > MAX_GALLERY_DECODE_DIM) {
+                    while (maxDim / (sample * 2) >= MAX_GALLERY_DECODE_DIM) {
+                        sample *= 2
+                    }
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                } ?: run {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to decode bitmap from URI", e)
@@ -247,8 +286,9 @@ object ImageProcessor {
     }
 
     private fun quantizeChannel(pixelValue: Int, spec: LeafClassifier.TensorSpec): Byte {
+        val safeScale = if (spec.scale > 0f && spec.scale.isFinite()) spec.scale else 1f
         val realValue = pixelValue / MOBILENET_NORMALIZATION_FACTOR - MOBILENET_NORMALIZATION_OFFSET
-        val quantized = (realValue / spec.scale + spec.zeroPoint).roundToInt()
+        val quantized = (realValue / safeScale + spec.zeroPoint).roundToInt()
         return when (spec.dataType) {
             DataType.UINT8 -> quantized.coerceIn(0, RGB_MAX_VALUE).toByte()
             DataType.INT8 -> quantized.coerceIn(-128, 127).toByte()

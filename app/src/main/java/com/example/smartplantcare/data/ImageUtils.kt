@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.util.UUID
 
 object ImageUtils {
 
@@ -19,11 +21,16 @@ object ImageUtils {
         if (!dir.exists()) {
             dir.mkdirs()
         }
-        val filename = FILENAME_PREFIX + System.currentTimeMillis().toString() + FILENAME_SUFFIX
+        val filename = FILENAME_PREFIX + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().take(8) + FILENAME_SUFFIX
         val file = File(dir, filename)
-        FileOutputStream(file).use { outputStream ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, outputStream)
+        val compressed = FileOutputStream(file).use { outputStream ->
+            val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, outputStream)
             outputStream.flush()
+            ok
+        }
+        if (!compressed) {
+            runCatching { file.delete() }
+            throw IOException("Failed to compress bitmap to $filename")
         }
         return file.absolutePath
     }
@@ -63,7 +70,7 @@ object ImageUtils {
                 BitmapFactory.decodeFile(imagePathOrUri, options)
             }
 
-            options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
+            options.inSampleSize = calculateInSampleSize(options.outWidth, options.outHeight, reqWidth, reqHeight)
             options.inJustDecodeBounds = false
 
             val decoded = if (isUri) {
@@ -104,13 +111,19 @@ object ImageUtils {
         }
     }
 
-    private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
-        val (height: Int, width: Int) = options.outHeight to options.outWidth
+    internal fun calculateInSampleSize(
+        outWidth: Int,
+        outHeight: Int,
+        reqWidth: Int,
+        reqHeight: Int
+    ): Int {
+        if (reqWidth <= 0 || reqHeight <= 0 || outWidth <= 0 || outHeight <= 0) {
+            return 1
+        }
         var inSampleSize = 1
-
-        if (height > reqHeight || width > reqWidth) {
-            val halfHeight: Int = height / 2
-            val halfWidth: Int = width / 2
+        if (outHeight > reqHeight || outWidth > reqWidth) {
+            val halfHeight: Int = outHeight / 2
+            val halfWidth: Int = outWidth / 2
 
             while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
                 inSampleSize *= 2

@@ -67,6 +67,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -482,18 +485,25 @@ fun DiseaseInformationSection(
         )
     }
 
-    DisposableEffect(context, ttsSections.allSpans) {
-        lateinit var textToSpeech: TextToSpeech
-        textToSpeech = TextToSpeech(context) { status ->
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(context, lifecycleOwner, ttsSections.allSpans) {
+        var isDisposed = false
+        var localTts: TextToSpeech? = null
+        val createdTts = TextToSpeech(context.applicationContext) { status ->
+            if (isDisposed) return@TextToSpeech
             if (status == TextToSpeech.SUCCESS) {
-                textToSpeech.language = Locale.US
-                mainHandler.post { ttsInitialized = true }
+                runCatching { localTts?.language = Locale.US }
+                mainHandler.post {
+                    if (!isDisposed) ttsInitialized = true
+                }
             }
         }
+        localTts = createdTts
 
-        textToSpeech.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+        createdTts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 mainHandler.post {
+                    if (isDisposed) return@post
                     currentWordIndex = 0
                     isSpeaking = true
                 }
@@ -501,6 +511,7 @@ fun DiseaseInformationSection(
 
             override fun onDone(utteranceId: String?) {
                 mainHandler.post {
+                    if (isDisposed) return@post
                     currentWordIndex = -1
                     isSpeaking = false
                 }
@@ -508,6 +519,7 @@ fun DiseaseInformationSection(
 
             override fun onError(utteranceId: String?) {
                 mainHandler.post {
+                    if (isDisposed) return@post
                     currentWordIndex = -1
                     isSpeaking = false
                 }
@@ -516,17 +528,32 @@ fun DiseaseInformationSection(
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
                 val match = ttsSections.allSpans.firstOrNull { start >= it.startChar && start < it.endChar }
                 if (match != null) {
-                    mainHandler.post { currentWordIndex = match.globalIndex }
+                    mainHandler.post {
+                        if (!isDisposed) currentWordIndex = match.globalIndex
+                    }
                 }
             }
         })
 
-        tts = textToSpeech
+        tts = createdTts
+
+        val stopObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !isDisposed) {
+                runCatching { localTts?.stop() }
+                currentWordIndex = -1
+                isSpeaking = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(stopObserver)
 
         onDispose {
+            isDisposed = true
+            lifecycleOwner.lifecycle.removeObserver(stopObserver)
             mainHandler.removeCallbacksAndMessages(null)
-            textToSpeech.stop()
-            textToSpeech.shutdown()
+            runCatching { localTts?.stop() }
+            runCatching { localTts?.shutdown() }
+            localTts = null
+            tts = null
             currentWordIndex = -1
             isSpeaking = false
             ttsInitialized = false

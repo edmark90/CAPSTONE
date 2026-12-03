@@ -124,9 +124,8 @@ fun MainScreen(
     onNavigateToSignUp: (() -> Unit)? = null
 ) {
 
-    val activity = LocalContext.current as Activity
+    val activity = LocalContext.current as? Activity
     val appContext = LocalContext.current.applicationContext
-    LaunchedEffect(Unit) { SystemUiController.hideSystemBars(activity) }
 
     val userProfile      by authViewModel.userProfile.collectAsState()
     val uiState          by authViewModel.uiState.collectAsState()
@@ -143,12 +142,13 @@ fun MainScreen(
 
     // ─── Language Switch: observe SharedPreferences & force full recomposition ───
     var refreshKey by remember { mutableStateOf(0L) }
-    DisposableEffect(Unit) {
-        val prefs = activity.getSharedPreferences("smartplantcare_settings", android.content.Context.MODE_PRIVATE)
+    DisposableEffect(activity) {
+        val act = activity ?: return@DisposableEffect onDispose {}
+        val prefs = act.getSharedPreferences("smartplantcare_settings", android.content.Context.MODE_PRIVATE)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "language") {
                 // Apply locale using the Activity context so stringResource() picks it up
-                SettingsViewModel.applyAppLocale(activity)
+                SettingsViewModel.applyAppLocale(act)
                 // Force the entire composable tree to recompose
                 refreshKey = System.currentTimeMillis()
             }
@@ -217,10 +217,16 @@ fun MainScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    var lastResumeResyncMs by remember { mutableLongStateOf(0L) }
+    DisposableEffect(lifecycleOwner, activity) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                myPlantsViewModel.resyncLiveDevice(silent = true)
+                activity?.let { SystemUiController.hideSystemBars(it) }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastResumeResyncMs >= 3_000L) {
+                    lastResumeResyncMs = now
+                    myPlantsViewModel.resyncLiveDevice(silent = true)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -476,6 +482,9 @@ fun MainScreen(
                             myPlantsUiState = myPlantsUiState,
                             onOpenMyPlants = {
                                 goToTab(tabNavController, BottomTab.MyPlants.route)
+                            },
+                            onProfileNameSaved = {
+                                authViewModel.refreshAuthState()
                             }
                         )
                     }
@@ -490,9 +499,11 @@ fun MainScreen(
                             planId = planId,
                             viewModel = treatmentPlanViewModel,
                             onBackClick = {
-                                tabNavController.navigate(BottomTab.AIDoctor.route) {
-                                    popUpTo(ROUTE_TREATMENT_DETAIL) { inclusive = true }
-                                    launchSingleTop = true
+                                if (!tabNavController.popBackStack()) {
+                                    tabNavController.navigate(BottomTab.AIDoctor.route) {
+                                        popUpTo(ROUTE_TREATMENT_DETAIL) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
                                 }
                             }
                         )
@@ -507,6 +518,10 @@ fun MainScreen(
                             },
                             onPlanClick = { planId ->
                                 tabNavController.navigate(treatmentDetailRoute(planId))
+                            },
+                            onOpenMyPlants = {
+                                myPlantsViewModel.closeSubPage()
+                                goToTab(tabNavController, BottomTab.MyPlants.route)
                             }
                         )
                     }
@@ -515,10 +530,12 @@ fun MainScreen(
 
         if (!isCameraFocused && !isResultFocused && !isDetailFocused && !isPlantIdentifyFocused && !isNotificationHistoryFocused) {
             Box(modifier = Modifier.align(Alignment.BottomCenter)) {
-                FloatingBottomBar(
-                    navController = tabNavController,
-                    currentRoute = currentRoute
-                )
+                key(refreshKey) {
+                    FloatingBottomBar(
+                        navController = tabNavController,
+                        currentRoute = currentRoute
+                    )
+                }
             }
         }
 

@@ -54,29 +54,41 @@ class MainActivity : ComponentActivity() {
             LegacyTreatmentCleanup.runOnceIfNeeded(applicationContext)
         }
 
-        // Configure Coil ImageLoader with optimized caching
-        val imageLoader = ImageLoader.Builder(this)
-            .memoryCache {
-                coil.memory.MemoryCache.Builder(this)
-                    .maxSizePercent(0.2)
-                    .build()
-            }
-            .diskCache {
-                coil.disk.DiskCache.Builder()
-                    .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(50 * 1024 * 1024)
-                    .build()
-            }
-            .crossfade(true)
-            .allowHardware(true)
-            .build()
-
-        // Set the singleton ImageLoader
-        coil.Coil.setImageLoader(imageLoader)
+        // Configure Coil singleton ImageLoader once using applicationContext (avoids Activity leak on rotation)
+        ensureCoilImageLoaderInitialized(applicationContext)
 
         setContent {
             SmartPlantCareTheme {
                 AppNavigation()
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var coilInitialized = false
+
+        private fun ensureCoilImageLoaderInitialized(appContext: android.content.Context) {
+            if (coilInitialized) return
+            synchronized(this) {
+                if (coilInitialized) return
+                val imageLoader = ImageLoader.Builder(appContext)
+                    .memoryCache {
+                        coil.memory.MemoryCache.Builder(appContext)
+                            .maxSizePercent(0.2)
+                            .build()
+                    }
+                    .diskCache {
+                        coil.disk.DiskCache.Builder()
+                            .directory(appContext.cacheDir.resolve("image_cache"))
+                            .maxSizeBytes(50 * 1024 * 1024)
+                            .build()
+                    }
+                    .crossfade(true)
+                    .allowHardware(true)
+                    .build()
+                coil.Coil.setImageLoader(imageLoader)
+                coilInitialized = true
             }
         }
     }

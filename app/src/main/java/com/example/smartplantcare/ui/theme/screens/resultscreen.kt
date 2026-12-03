@@ -93,6 +93,10 @@ fun ResultScreen(
         isHealthy -> "Optimal Leaf Health"
         prediction.className.contains("Virus", ignoreCase = true) -> "Viral Pathogen Identification"
         prediction.className.contains("Bacterial", ignoreCase = true) -> "Bacterial Pathogen Identification"
+        prediction.className.contains("Insect", ignoreCase = true) ||
+            prediction.className.contains("Mite", ignoreCase = true) ||
+            prediction.className.contains("Pest", ignoreCase = true) ||
+            prediction.className.contains("Spider", ignoreCase = true) -> "Insect / Mite Pest Analysis"
         prediction.className.contains("Deficiency", ignoreCase = true) -> "Nutritional Deficiency Analysis"
         else -> "Fungal Pathogen Identification"
     }

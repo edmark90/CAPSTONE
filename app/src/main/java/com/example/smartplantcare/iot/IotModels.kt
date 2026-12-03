@@ -636,6 +636,91 @@ object IotDomainLogic {
     fun clampPulseDurationMs(requestedMs: Long): Long = requestedMs.coerceIn(MIN_PULSE_MS, MAX_PULSE_MS)
 
     /**
+     * Separates device acknowledgment timeout from total irrigation execution timeout so
+     * longer watering pulses (4s / 8s / 12s) are never confused with command ack latency.
+     * Returns Pair(ackTimeoutMs, hardCompletionTimeoutMs).
+     */
+    fun computeCommandTimeouts(durationMs: Long): Pair<Long, Long> {
+        val clampedDuration = clampPulseDurationMs(durationMs)
+        val ackTimeoutMs = 25_000L
+        val completionTimeoutMs = ackTimeoutMs + clampedDuration + 15_000L
+        return ackTimeoutMs to completionTimeoutMs
+    }
+
+    /**
+     * Clamps reservoir ultrasonic air-gap calibration ensuring `emptyGapIn` is bounded first
+     * so `fullGapIn` can never exceed `emptyGapIn - 0.5f`.
+     */
+    fun clampReservoirGapRange(fullGapIn: Float, emptyGapIn: Float): Pair<Float, Float> {
+        val clampedEmpty = emptyGapIn.coerceIn(3.0f, 12.0f)
+        val clampedFull = fullGapIn.coerceIn(0.6f, (clampedEmpty - 0.5f).coerceAtLeast(0.6f))
+        return clampedFull to clampedEmpty
+    }
+
+    /**
+     * Clamps per-crop moisture start/stop thresholds ensuring `startPct` is bounded first
+     * so `stopPct` always satisfies `stopPct >= startPct + 5f` without throwing.
+     */
+    fun clampCropMoistureRange(startPct: Float, stopPct: Float): Pair<Float, Float> {
+        val clampedStart = startPct.coerceIn(10f, 80f)
+        val clampedStop = stopPct.coerceIn(clampedStart + 5f, 95f)
+        return clampedStart to clampedStop
+    }
+
+    /**
+     * Monotonic freshness & state-change check so stale REST/WebSocket snapshots can NEVER
+     * overwrite newer live data, while still accepting legitimate reboot/status/meta/config updates.
+     */
+    fun isSnapshotNewerOrChanged(candidate: LiveDeviceSnapshot, current: LiveDeviceSnapshot?): Boolean {
+        if (current == null || current.isFromLocalCache) return true
+        val sameBoot = candidate.status.bootId.isBlank() ||
+            current.status.bootId.isBlank() ||
+            candidate.status.bootId == current.status.bootId
+        val onlineChanged = candidate.status.online != current.status.online
+        val commandResultsChanged = candidate.commandResults != current.commandResults
+        val candLastSeen = candidate.status.lastSeenAt
+        val curLastSeen = current.status.lastSeenAt
+        val candTelTs = candidate.telemetry.updatedAt
+        val curTelTs = current.telemetry.updatedAt
+        // Never discard a snapshot carrying a new commandResult for an in-flight command!
+        if (commandResultsChanged) return true
+        // Reject regressive server timestamps within the same boot when online flag did not change
+        if (sameBoot && !onlineChanged) {
+            if (curLastSeen >= 1_700_000_000_000L && candLastSeen in 1_700_000_000_000L until curLastSeen) {
+                return false
+            }
+            if (curTelTs >= 1_700_000_000_000L && candTelTs in 1_700_000_000_000L until curTelTs) {
+                return false
+            }
+        }
+        return !sameBoot ||
+            onlineChanged ||
+            candLastSeen > curLastSeen ||
+            candTelTs > curTelTs ||
+            candidate.status.mode != current.status.mode ||
+            candidate.status.irrigationState != current.status.irrigationState ||
+            candidate.status.pumpState != current.status.pumpState ||
+            candidate.status.physicalLoadsEnabled != current.status.physicalLoadsEnabled ||
+            candidate.status.rainSuspensionActive != current.status.rainSuspensionActive ||
+            candidate.status.rainIntegrationState != current.status.rainIntegrationState ||
+            candidate.status.rainRecoveryRemainingSec != current.status.rainRecoveryRemainingSec ||
+            candidate.status.reservoirSysState != current.status.reservoirSysState ||
+            candidate.status.waitingForRefill != current.status.waitingForRefill ||
+            candidate.status.activeCommandId != current.status.activeCommandId ||
+            candidate.status.activePumpRemainingSec != current.status.activePumpRemainingSec ||
+            candidate.status.emergencyStop != current.status.emergencyStop ||
+            candidate.status.faultLockout != current.status.faultLockout ||
+            candidate.telemetry.rainRawWet != current.telemetry.rainRawWet ||
+            candidate.telemetry.rainWetConfirmed != current.telemetry.rainWetConfirmed ||
+            candidate.telemetry.rainAccidentalWet != current.telemetry.rainAccidentalWet ||
+            candidate.meta != current.meta ||
+            candidate.config != current.config ||
+            candidate.weather.fetchedAt > current.weather.fetchedAt ||
+            candidate.cropPhotos != current.cropPhotos ||
+            candidate.commandResults != current.commandResults
+    }
+
+    /**
      * Generates a compact, collision-resistant deterministic command ID strictly <= 36 chars
      * (fitting ESP32's 40-byte NVS & RAM command ring buffers) so REST + SDK retries are idempotent.
      */
@@ -1033,7 +1118,9 @@ object IotDomainLogic {
 
                     if (hasOutageBefore) {
                         flushSegment()
-                        if (lastValidPointX >= 0f && xHour > lastValidPointX) {
+                        if (lastValidPointX >= 0f && xHour > lastValidPointX &&
+                            gaps.lastOrNull()?.startXHour != lastValidPointX
+                        ) {
                             gaps.add(OfflineGapWindow(lastValidPointX, xHour))
                         }
                     }
@@ -1073,7 +1160,9 @@ object IotDomainLogic {
 
                 if (hasBoundaryOutage || skippedFullHours) {
                     flushSegment()
-                    if (lastValidPointX >= 0f && xHour > lastValidPointX) {
+                    if (lastValidPointX >= 0f && xHour > lastValidPointX &&
+                        gaps.lastOrNull()?.startXHour != lastValidPointX
+                    ) {
                         gaps.add(OfflineGapWindow(lastValidPointX, xHour))
                     }
                 }
@@ -1288,7 +1377,9 @@ object IotDomainLogic {
 
             if (missedAtLeastOneMinute || timestampOutage) {
                 flushSegment()
-                if (lastValidX >= 0f && xVal > lastValidX) {
+                if (lastValidX >= 0f && xVal > lastValidX &&
+                    gaps.lastOrNull()?.startXHour != lastValidX
+                ) {
                     gaps.add(OfflineGapWindow(lastValidX, xVal))
                 }
             }
@@ -1522,7 +1613,7 @@ object IotDomainLogic {
                 startedAt = (ev.createdAt - 4_000L).coerceAtLeast(0L),
                 endedAt = ev.createdAt,
                 hour = phHourOfDay(ev.createdAt),
-                minuteOfDay = phMinuteOfDay((ev.createdAt - 4_000L).coerceAtLeast(ev.createdAt)),
+                minuteOfDay = phMinuteOfDay((ev.createdAt - 4_000L).coerceAtLeast(0L)),
                 durationMs = 4_000L,
                 startMoisturePct = null,
                 endMoisturePct = null,

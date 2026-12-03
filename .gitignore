@@ -16,3 +16,9 @@ local.properties
 
 # Sentry Config File
 sentry.properties
+
+# Local release binaries, backend secrets, and helper tools
+*.apk
+app/release/
+firebase_backend/functions/.env
+sentry-wizard.exe

@@ -24,7 +24,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -293,25 +295,28 @@ internal fun ModernTrendLineChart(
             Spacer(modifier = Modifier.width(6.dp))
 
             // Interactive Plot Area
+            val currentMaxSlotIndex by rememberUpdatedState(maxSlotIndex)
+            val currentInspectedSlot by rememberUpdatedState(inspectedSlot)
+            val currentOnInspectSlot by rememberUpdatedState(onInspectSlot)
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .pointerInput(series, granularity, selectedMinuteHour, inspectedSlot) {
+                    .pointerInput(granularity, selectedMinuteHour) {
                         detectTapGestures { offset ->
                             val usableW = (size.width - 16.dp.toPx()).coerceAtLeast(1f)
                             val frac = ((offset.x - 8.dp.toPx()) / usableW).coerceIn(0f, 1f)
-                            val slot = (frac * maxSlotIndex).roundToInt().coerceIn(0, maxSlotIndex)
-                            onInspectSlot(if (inspectedSlot == slot) null else slot)
+                            val slot = (frac * currentMaxSlotIndex).roundToInt().coerceIn(0, currentMaxSlotIndex)
+                            currentOnInspectSlot(if (currentInspectedSlot == slot) null else slot)
                         }
                     }
-                    .pointerInput(series, granularity, selectedMinuteHour) {
+                    .pointerInput(granularity, selectedMinuteHour) {
                         detectHorizontalDragGestures { change, _ ->
                             change.consume()
                             val usableW = (size.width - 16.dp.toPx()).coerceAtLeast(1f)
                             val frac = ((change.position.x - 8.dp.toPx()) / usableW).coerceIn(0f, 1f)
-                            val slot = (frac * maxSlotIndex).roundToInt().coerceIn(0, maxSlotIndex)
-                            onInspectSlot(slot)
+                            val slot = (frac * currentMaxSlotIndex).roundToInt().coerceIn(0, currentMaxSlotIndex)
+                            currentOnInspectSlot(slot)
                         }
                     }
             ) {

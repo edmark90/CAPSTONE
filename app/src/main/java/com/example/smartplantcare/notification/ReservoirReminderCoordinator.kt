@@ -313,10 +313,42 @@ object ReservoirReminderCoordinator {
         context: Context,
         snapshot: LiveDeviceSnapshot,
         nowMs: Long = System.currentTimeMillis(),
+        allowDirectNotification: Boolean = true,
+        fromWorker: Boolean = false
+    ) {
+        val action = evaluateAndPersistLiveState(context, snapshot, nowMs, fromWorker) ?: return
+        if (allowDirectNotification && action.stage != ReservoirReminderStage.NONE) {
+            val boxName = snapshot.meta.displayName.ifBlank { "SmartPlantCare Box" }
+            dispatchLocalReservoirNotification(context.applicationContext, snapshot.deviceId, boxName, action, nowMs)
+        }
+    }
+
+    /**
+     * Suspend variant for [ReservoirReminderWorker] so Room notification history persistence
+     * completes deterministically before `doWork()` returns and WorkManager chains follow-up work
+     * without self-cancelling the running worker.
+     */
+    suspend fun onLiveReservoirStateObservedSuspend(
+        context: Context,
+        snapshot: LiveDeviceSnapshot,
+        nowMs: Long = System.currentTimeMillis(),
         allowDirectNotification: Boolean = true
     ) {
-        if (snapshot.isFromLocalCache) return
-        if (!IotDomainLogic.isDeviceOnlineFresh(snapshot, nowMs)) return
+        val action = evaluateAndPersistLiveState(context, snapshot, nowMs, fromWorker = true) ?: return
+        if (allowDirectNotification && action.stage != ReservoirReminderStage.NONE) {
+            val boxName = snapshot.meta.displayName.ifBlank { "SmartPlantCare Box" }
+            dispatchLocalReservoirNotificationSuspend(context.applicationContext, snapshot.deviceId, boxName, action, nowMs)
+        }
+    }
+
+    private fun evaluateAndPersistLiveState(
+        context: Context,
+        snapshot: LiveDeviceSnapshot,
+        nowMs: Long,
+        fromWorker: Boolean
+    ): ReservoirNotificationAction? {
+        if (snapshot.isFromLocalCache) return null
+        if (!IotDomainLogic.isDeviceOnlineFresh(snapshot, nowMs)) return null
 
         val appCtx = context.applicationContext
         val deviceId = snapshot.deviceId
@@ -328,14 +360,13 @@ object ReservoirReminderCoordinator {
             sysState in setOf("NORMAL", "LOW_WATER", "REFILL_CONFIRMED")
 
         if (isSensorFault) {
-            return
+            return null
         }
 
-        val action: ReservoirNotificationAction
         synchronized(lock) {
             val current = loadStateLocked(appCtx, deviceId)
-            if (isConfirmedEmpty) {
-                action = ReservoirReminderPolicy.evaluateEmptyReminder(
+            return if (isConfirmedEmpty) {
+                val action = ReservoirReminderPolicy.evaluateEmptyReminder(
                     current = current,
                     nowMs = nowMs,
                     autoIrrigationEnabled = snapshot.config.autoIrrigationEnabled,
@@ -345,25 +376,25 @@ object ReservoirReminderCoordinator {
                 )
                 saveStateLocked(appCtx, deviceId, boxName, action.nextState, isActiveEmpty = true)
                 action.nextWorkDelayMs?.let { delayMs ->
-                    scheduleWorker(appCtx, deviceId, boxName, delayMs)
+                    scheduleWorker(appCtx, deviceId, boxName, delayMs, appendChain = fromWorker)
                 }
+                action
             } else if (isConfirmedRefilled) {
                 val otherRestriction = nonReservoirRestrictionReason(snapshot)
-                action = ReservoirReminderPolicy.evaluateRefillConfirmed(
+                val action = ReservoirReminderPolicy.evaluateRefillConfirmed(
                     current = current,
                     nowMs = nowMs,
                     isConfirmedRefilled = true,
                     otherRestrictionReason = otherRestriction
                 )
                 saveStateLocked(appCtx, deviceId, boxName, action.nextState, isActiveEmpty = false)
-                cancelWorker(appCtx, deviceId)
+                if (!fromWorker) {
+                    cancelWorker(appCtx, deviceId)
+                }
+                action
             } else {
-                return
+                null
             }
-        }
-
-        if (allowDirectNotification && action.stage != ReservoirReminderStage.NONE) {
-            dispatchLocalReservoirNotification(appCtx, deviceId, boxName, action, nowMs)
         }
     }
 
@@ -374,14 +405,44 @@ object ReservoirReminderCoordinator {
         action: ReservoirNotificationAction,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        if (action.stage == ReservoirReminderStage.NONE) return
+        val historyItem = postReservoirSystemNotificationAndBuildHistory(context, deviceId, boxName, action, nowMs)
+            ?: return
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                NotificationHistoryRepository(context.applicationContext).saveNotification(historyItem)
+            }
+        }
+    }
+
+    suspend fun dispatchLocalReservoirNotificationSuspend(
+        context: Context,
+        deviceId: String,
+        boxName: String,
+        action: ReservoirNotificationAction,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val historyItem = postReservoirSystemNotificationAndBuildHistory(context, deviceId, boxName, action, nowMs)
+            ?: return
+        runCatching {
+            NotificationHistoryRepository(context.applicationContext).saveNotification(historyItem)
+        }
+    }
+
+    private fun postReservoirSystemNotificationAndBuildHistory(
+        context: Context,
+        deviceId: String,
+        boxName: String,
+        action: ReservoirNotificationAction,
+        nowMs: Long
+    ): NotificationHistory? {
+        if (action.stage == ReservoirReminderStage.NONE) return null
         val eventType = when (action.stage) {
             ReservoirReminderStage.IMMEDIATE_EMPTY -> "RESERVOIR_EMPTY"
             ReservoirReminderStage.REMINDER_1H, ReservoirReminderStage.REPEAT_3H -> "RESERVOIR_REFILL_REMINDER"
             ReservoirReminderStage.REFILLED -> "RESERVOIR_REFILLED"
-            ReservoirReminderStage.NONE -> return
+            ReservoirReminderStage.NONE -> return null
         }
-        if (!AlertPreferences.isEventAllowed(context, eventType)) return
+        if (!AlertPreferences.isEventAllowed(context, eventType)) return null
 
         val notifId = IotDomainLogic.stableNotificationId(deviceId, eventType, null)
         NotificationHelper.showIotDeviceAlert(
@@ -392,24 +453,18 @@ object ReservoirReminderCoordinator {
             boxName = boxName,
             isCritical = action.isCritical
         )
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                NotificationHistoryRepository(context.applicationContext).saveNotification(
-                    NotificationHistory(
-                        id = "res_${deviceId}_${action.nextState.episodeId}_${action.stage.name}_${action.nextState.repeatCountSent}",
-                        plantId = deviceId,
-                        plantName = boxName,
-                        plantImageUrl = "",
-                        day = 1,
-                        title = action.title,
-                        message = action.message,
-                        timestamp = nowMs,
-                        isRead = false,
-                        isCompleted = action.stage == ReservoirReminderStage.REFILLED
-                    )
-                )
-            }
-        }
+        return NotificationHistory(
+            id = "res_${deviceId}_${action.nextState.episodeId}_${action.stage.name}_${action.nextState.repeatCountSent}",
+            plantId = "iot:$deviceId",
+            plantName = boxName,
+            plantImageUrl = "",
+            day = 0,
+            title = action.title,
+            message = action.message,
+            timestamp = nowMs,
+            isRead = false,
+            isCompleted = action.stage == ReservoirReminderStage.REFILLED
+        )
     }
 
     fun rescheduleActiveRemindersOnBoot(context: Context) {
@@ -454,6 +509,24 @@ object ReservoirReminderCoordinator {
         cancelWorker(appCtx, deviceId)
     }
 
+    /**
+     * Cancels all pending reservoir reminder workers and clears cached reminder/dedupe state.
+     * Invoked on user sign-out to prevent previous account's reminders from firing for the next account.
+     */
+    fun clearAllDevices(context: Context) {
+        val appCtx = context.applicationContext
+        val activeIds: Set<String>
+        synchronized(lock) {
+            val prefs = appCtx.getSharedPreferences(REMINDER_PREFS, Context.MODE_PRIVATE)
+            activeIds = prefs.getStringSet(KEY_ACTIVE_DEVICES, emptySet()).orEmpty().toSet()
+            prefs.edit().clear().apply()
+            appCtx.getSharedPreferences(SEEN_EVENTS_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        }
+        for (deviceId in activeIds) {
+            cancelWorker(appCtx, deviceId)
+        }
+    }
+
     fun nonReservoirRestrictionReason(snapshot: LiveDeviceSnapshot): String? {
         val st = snapshot.status
         return when {
@@ -464,7 +537,13 @@ object ReservoirReminderCoordinator {
         }
     }
 
-    fun scheduleWorker(context: Context, deviceId: String, boxName: String, delayMs: Long) {
+    fun scheduleWorker(
+        context: Context,
+        deviceId: String,
+        boxName: String,
+        delayMs: Long,
+        appendChain: Boolean = false
+    ) {
         runCatching {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -478,8 +557,9 @@ object ReservoirReminderCoordinator {
                 .setConstraints(constraints)
                 .setInputData(input)
                 .build()
+            val policy = if (appendChain) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(workNameForDevice(deviceId), ExistingWorkPolicy.REPLACE, req)
+                .enqueueUniqueWork(workNameForDevice(deviceId), policy, req)
         }.onFailure { err ->
             Log.w(TAG, "Failed to schedule reservoir reminder worker for $deviceId: ${err.message}")
         }

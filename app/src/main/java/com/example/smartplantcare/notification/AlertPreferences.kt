@@ -1,6 +1,7 @@
 package com.example.smartplantcare.notification
 
 import android.content.Context
+import java.util.Locale
 
 enum class IotAlertCategory {
     WATER_TANK,
@@ -22,8 +23,9 @@ object AlertPreferences {
     const val KEY_DEVICE_HEALTH = "alert_device_health_enabled"
 
     fun classifyEventCategory(eventType: String): IotAlertCategory {
-        val t = eventType.trim().uppercase()
+        val t = eventType.trim().uppercase(Locale.ROOT)
         return when {
+            t.contains("FAULT") || t.contains("ERROR") || t.contains("LOCKOUT") -> IotAlertCategory.DEVICE_HEALTH
             t.contains("RESERVOIR") || t.contains("TANK") -> IotAlertCategory.WATER_TANK
             t.contains("RAIN") ||
                 t.contains("WEATHER") ||

@@ -167,9 +167,10 @@ class ProvisioningPairingManager {
   bool           pendingApShutdown_       = false;
   uint32_t       apShutdownAtMs_          = 0;
 
-  // Live Wi-Fi Password Verification State
-  WifiTestState    wifiTestState_           = WifiTestState::IDLE;
-  WifiTestPhase    wifiTestPhase_           = WifiTestPhase::NONE;
+  // Live Wi-Fi Password Verification State (guarded across arduino_events & Core 1)
+  portMUX_TYPE          wifiEvtMux_         = portMUX_INITIALIZER_UNLOCKED;
+  volatile WifiTestState wifiTestState_     = WifiTestState::IDLE;
+  WifiTestPhase         wifiTestPhase_      = WifiTestPhase::NONE;
   uint32_t         wifiTestStartedAtMs_     = 0;
   uint32_t         wifiTestActionAtMs_      = 0;
   uint32_t         lastAttemptLaunchedAtMs_ = 0;
@@ -216,6 +217,8 @@ class ProvisioningPairingManager {
   char           displayName_[36]         = "SmartPlantCare Box";
   char           bootId_[28]              = {0};
   char           claimCode_[36]           = {0};
+  uint8_t        claimFailCount_          = 0;
+  uint32_t       claimLockoutUntilMs_     = 0;
   char           deviceAuthSecret_[48]    = {0};
   char           wifiSsid_[36]            = {0};
   char           wifiPassword_[68]        = {0};

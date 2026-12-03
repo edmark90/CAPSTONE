@@ -86,6 +86,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -112,6 +114,17 @@ fun PlantIdentifyScreen(
     onNavigateToLogin: () -> Unit = {},
     onNavigateToSignUp: () -> Unit = {}
 ) {
+    var showAuthDialog by remember(isGuest) { mutableStateOf(isGuest) }
+
+    if (showAuthDialog) {
+        PlantIdentificationAuthDialog(
+            onSignIn = onNavigateToLogin,
+            onCreateAccount = onNavigateToSignUp,
+            onDismiss = onBack
+        )
+        return
+    }
+
     val context = LocalContext.current.applicationContext
     val viewModel: PlantIdentifyViewModel = viewModel(
         factory = object : androidx.lifecycle.ViewModelProvider.Factory {
@@ -124,17 +137,6 @@ fun PlantIdentifyScreen(
             }
         }
     )
-
-    var showAuthDialog by remember(isGuest) { mutableStateOf(isGuest) }
-
-    if (showAuthDialog) {
-        PlantIdentificationAuthDialog(
-            onSignIn = onNavigateToLogin,
-            onCreateAccount = onNavigateToSignUp,
-            onDismiss = onBack
-        )
-        return
-    }
 
     val uiState = viewModel.uiState
     val usage = viewModel.usage
@@ -216,6 +218,23 @@ fun CameraScreen(
         }
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = granted
+                if (granted) {
+                    showSettingsDialog = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (!hasCameraPermission && !permissionRequested) {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -294,9 +313,42 @@ fun CameraScreen(
     }
 
     if (!hasCameraPermission && !showSettingsDialog) {
-        LaunchedEffect(permissionRequested) {
-            if (permissionRequested) {
-                onBack()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Camera Access Needed",
+                    fontFamily = HomeInterFont,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Text(
+                    text = "Allow camera permission to identify plants, or return to the previous screen.",
+                    fontFamily = HomeInterFont,
+                    fontSize = 13.sp,
+                    color = Color.White.copy(alpha = 0.78f),
+                    textAlign = TextAlign.Center
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(onClick = onBack) {
+                        Text("Back", color = Color.White)
+                    }
+                    Button(
+                        onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                        colors = ButtonDefaults.buttonColors(containerColor = HomeColors.ForestPrimary)
+                    ) {
+                        Text("Allow Camera", color = Color.White)
+                    }
+                }
             }
         }
         return
@@ -458,9 +510,14 @@ fun CameraScreen(
 
                 ShutterButton(
                     isCapturing = isCapturing,
+                    enabled = imageCapture != null && !isCapturing,
                     onClick = {
-                        if (!isCapturing) {
+                        if (!isCapturing && imageCapture != null) {
                             isCapturing = true
+                            if (isFlashOn) {
+                                isFlashOn = false
+                                runCatching { camera?.cameraControl?.enableTorch(false) }
+                            }
                             captureImage(
                                 context = context,
                                 imageCapture = imageCapture,
@@ -517,6 +574,7 @@ fun CameraScreen(
 @Composable
 private fun ShutterButton(
     isCapturing: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -529,7 +587,7 @@ private fun ShutterButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                enabled = !isCapturing,
+                enabled = enabled && !isCapturing,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
@@ -636,9 +694,11 @@ private fun AndroidViewCameraPreview(
     lifecycleOwner: LifecycleOwner
 ) {
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var isDisposed by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed = true
             try {
                 cameraProvider?.unbindAll()
             } catch (_: Exception) {
@@ -652,8 +712,10 @@ private fun AndroidViewCameraPreview(
             val previewView = PreviewView(ctx)
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
+                if (isDisposed) return@addListener
                 try {
                     val provider = cameraProviderFuture.get()
+                    if (isDisposed) return@addListener
                     cameraProvider = provider
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
@@ -728,11 +790,11 @@ private fun captureImage(
 
 private suspend fun uriToFile(context: Context, uri: Uri): File? {
     return try {
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return null
         val fileName = "upload_" + System.currentTimeMillis() + "_plant.jpg"
         val outputFile = File(context.cacheDir, fileName)
-        FileOutputStream(outputFile).use { output -> inputStream.copyTo(output) }
-        inputStream.close()
+        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+            FileOutputStream(outputFile).use { output -> inputStream.copyTo(output) }
+        } ?: return null
         outputFile
     } catch (e: Exception) {
         android.util.Log.e("PlantCamera", "Error converting URI to file", e)

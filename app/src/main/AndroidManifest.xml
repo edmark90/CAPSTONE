@@ -70,12 +70,12 @@
 
         <!-- enable automatic breadcrumbs for user interactions (clicks, swipes, scrolls) -->
         <meta-data android:name="io.sentry.traces.user-interaction.enable" android:value="true" />
-        <!-- enable screenshot for crashes (could contain sensitive/PII data) -->
-        <meta-data android:name="io.sentry.attach-screenshot" android:value="true" />
+        <!-- disabled to avoid capturing sensitive user/PII data in crash reports -->
+        <meta-data android:name="io.sentry.attach-screenshot" android:value="false" />
         <!-- enable view hierarchy for crashes -->
         <meta-data android:name="io.sentry.attach-view-hierarchy" android:value="true" />
 
-        <!-- enable the performance API by setting a sample-rate, adjust in production env -->
-        <meta-data android:name="io.sentry.traces.sample-rate" android:value="1.0" />
+        <!-- bounded performance trace sampling rate -->
+        <meta-data android:name="io.sentry.traces.sample-rate" android:value="0.2" />
     </application>
 </manifest>

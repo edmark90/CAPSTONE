@@ -11,6 +11,7 @@ import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.roundToInt
 
 /**
  * On-device plant identifier using the plantidentification.tflite model.
@@ -22,6 +23,7 @@ import java.nio.ByteOrder
 class PlantIdentifier(context: Context) {
 
     private val appContext = context.applicationContext
+    private val interpreterLock = Any()
 
     private val interpreter: Interpreter = try {
         loadInterpreter().also {
@@ -107,31 +109,35 @@ class PlantIdentifier(context: Context) {
      * Uses the same preprocessing as the disease model for consistency.
      */
     private fun buildModelInput(bitmap: Bitmap, rotationDegrees: Int): ByteBuffer {
+        var oriented: Bitmap? = null
+        var cropped: Bitmap? = null
+        var argb: Bitmap? = null
+        var resized: Bitmap? = null
         try {
             // Apply rotation if needed
-            var working = if (rotationDegrees != 0) {
-                ImageProcessor.orientBitmap(bitmap, rotationDegrees)
+            val step1 = if (rotationDegrees != 0) {
+                ImageProcessor.orientBitmap(bitmap, rotationDegrees).also { if (it !== bitmap) oriented = it }
             } else {
                 bitmap
             }
 
             // Center-crop to square so Stage 1 and Stage 2 inspect the exact same leaf region
-            working = ImageProcessor.centerCropSquare(working)
+            val step2 = ImageProcessor.centerCropSquare(step1).also { if (it !== step1) cropped = it }
 
             // Ensure ARGB_8888 format
-            working = ImageProcessor.ensureArgb8888(working, recycleSource = false)
+            val step3 = ImageProcessor.ensureArgb8888(step2, recycleSource = false).also { if (it !== step2) argb = it }
 
             // Resize to model input dimensions
-            val resized = Bitmap.createScaledBitmap(
-                working,
+            val step4 = Bitmap.createScaledBitmap(
+                step3,
                 AIConfig.PlantIdentification.INPUT_WIDTH,
                 AIConfig.PlantIdentification.INPUT_HEIGHT,
                 true
-            )
+            ).also { if (it !== step3) resized = it }
 
             // Allocate and fill input buffer
             val buffer = allocateInputBuffer(inputSpec.dataType)
-            fillInputBuffer(resized, buffer, inputSpec)
+            fillInputBuffer(step4, buffer, inputSpec)
 
             buffer.rewind()
 
@@ -146,6 +152,11 @@ class PlantIdentifier(context: Context) {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to build plant identification model input", e)
             throw RuntimeException("Failed to build model input: ${e.message}", e)
+        } finally {
+            resized?.let { if (!it.isRecycled) it.recycle() }
+            argb?.let { if (!it.isRecycled) it.recycle() }
+            cropped?.let { if (!it.isRecycled) it.recycle() }
+            oriented?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -155,23 +166,25 @@ class PlantIdentifier(context: Context) {
     private fun runInference(inputBuffer: ByteBuffer): FloatArray {
         return try {
             Log.d(TAG, "Running plant identification inference with output dtype: ${outputSpec.dataType}")
-            val probabilities = when (outputSpec.dataType) {
-                DataType.FLOAT32 -> {
-                    val output = Array(1) { FloatArray(AIConfig.PlantIdentification.NUM_CLASSES) }
-                    interpreter.run(inputBuffer, output)
-                    output[0]
+            val probabilities = synchronized(interpreterLock) {
+                when (outputSpec.dataType) {
+                    DataType.FLOAT32 -> {
+                        val output = Array(1) { FloatArray(AIConfig.PlantIdentification.NUM_CLASSES) }
+                        interpreter.run(inputBuffer, output)
+                        output[0]
+                    }
+                    DataType.UINT8 -> {
+                        val output = Array(1) { ByteArray(AIConfig.PlantIdentification.NUM_CLASSES) }
+                        interpreter.run(inputBuffer, output)
+                        dequantizeOutput(output[0], outputSpec)
+                    }
+                    DataType.INT8 -> {
+                        val output = Array(1) { ByteArray(AIConfig.PlantIdentification.NUM_CLASSES) }
+                        interpreter.run(inputBuffer, output)
+                        dequantizeOutput(output[0], outputSpec)
+                    }
+                    else -> throw IllegalStateException("Unsupported output dtype: ${outputSpec.dataType}")
                 }
-                DataType.UINT8 -> {
-                    val output = Array(1) { ByteArray(AIConfig.PlantIdentification.NUM_CLASSES) }
-                    interpreter.run(inputBuffer, output)
-                    dequantizeOutput(output[0], outputSpec)
-                }
-                DataType.INT8 -> {
-                    val output = Array(1) { ByteArray(AIConfig.PlantIdentification.NUM_CLASSES) }
-                    interpreter.run(inputBuffer, output)
-                    dequantizeOutput(output[0], outputSpec)
-                }
-                else -> throw IllegalStateException("Unsupported output dtype: ${outputSpec.dataType}")
             }
 
             Log.d(
@@ -228,14 +241,15 @@ class PlantIdentifier(context: Context) {
      */
     private fun loadModelFile(context: Context, modelName: String): MappedByteBuffer {
         return try {
-            val fileDescriptor = context.assets.openFd(modelName)
-            val inputStream = FileInputStream(fileDescriptor.fileDescriptor)
-            val fileChannel = inputStream.channel
-            fileChannel.map(
-                FileChannel.MapMode.READ_ONLY,
-                fileDescriptor.startOffset,
-                fileDescriptor.declaredLength
-            )
+            context.assets.openFd(modelName).use { fileDescriptor ->
+                FileInputStream(fileDescriptor.fileDescriptor).use { inputStream ->
+                    inputStream.channel.map(
+                        FileChannel.MapMode.READ_ONLY,
+                        fileDescriptor.startOffset,
+                        fileDescriptor.declaredLength
+                    )
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load plant identification model file: $modelName", e)
             throw Exception("Plant identification model file not found or corrupted: $modelName", e)
@@ -343,32 +357,51 @@ class PlantIdentifier(context: Context) {
      * Quantize a single color channel.
      */
     private fun quantizeChannel(
-        pixelValue: Int, 
-        spec: TensorSpec, 
-        normalizationFactor: Float, 
+        pixelValue: Int,
+        spec: TensorSpec,
+        normalizationFactor: Float,
         normalizationOffset: Float
-    ): Byte {
-        val realValue = pixelValue / normalizationFactor - normalizationOffset
-        val quantized = (realValue / spec.scale + spec.zeroPoint).toInt()
-        return when (spec.dataType) {
-            DataType.UINT8 -> quantized.coerceIn(0, 255).toByte()
-            DataType.INT8 -> quantized.coerceIn(-128, 127).toByte()
-            else -> quantized.toByte()
-        }
-    }
+    ): Byte = quantizeChannelValue(
+        pixelValue = pixelValue,
+        dataType = spec.dataType,
+        scale = spec.scale,
+        zeroPoint = spec.zeroPoint,
+        normalizationFactor = normalizationFactor,
+        normalizationOffset = normalizationOffset
+    )
 
     /**
      * Clean up resources.
      */
     fun cleanup() {
-        try {
-            interpreter.close()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error closing plant identification interpreter", e)
+        synchronized(interpreterLock) {
+            try {
+                interpreter.close()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error closing plant identification interpreter", e)
+            }
         }
     }
 
     companion object {
         private const val TAG = "PlantIdentifier"
+
+        internal fun quantizeChannelValue(
+            pixelValue: Int,
+            dataType: DataType,
+            scale: Float,
+            zeroPoint: Int,
+            normalizationFactor: Float = 255.0f,
+            normalizationOffset: Float = 0.0f
+        ): Byte {
+            val safeScale = if (scale > 0f && scale.isFinite()) scale else 1f
+            val realValue = pixelValue / normalizationFactor - normalizationOffset
+            val quantized = (realValue / safeScale + zeroPoint).roundToInt()
+            return when (dataType) {
+                DataType.UINT8 -> quantized.coerceIn(0, 255).toByte()
+                DataType.INT8 -> quantized.coerceIn(-128, 127).toByte()
+                else -> quantized.toByte()
+            }
+        }
     }
 }

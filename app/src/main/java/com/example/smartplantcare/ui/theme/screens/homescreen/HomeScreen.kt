@@ -1235,7 +1235,8 @@ private fun LiveSensorTrendsCard(
             HomeTrendTab.RESERVOIR -> if (t.reservoirValid) t.reservoirPct else null
         }
     }
-    val liveEpoch = remember(snapshot, nowMs) {
+    val chartMinuteBucket = if (isToday) (nowMs / 60_000L) else 0L
+    val liveEpoch = remember(snapshot, chartMinuteBucket) {
         val rawTs = snapshot?.let { maxOf(it.telemetry.updatedAt, it.status.lastSeenAt) } ?: 0L
         if (rawTs >= 1_700_000_000_000L) rawTs else nowMs
     }
@@ -1246,7 +1247,7 @@ private fun LiveSensorTrendsCard(
         granularity,
         selectedMinuteHour,
         isToday,
-        nowMs,
+        chartMinuteBucket,
         liveMetricValue,
         liveEpoch,
         isDeviceOnline,

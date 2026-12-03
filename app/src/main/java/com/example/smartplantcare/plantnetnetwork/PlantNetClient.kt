@@ -1,6 +1,7 @@
 package com.example.smartplantcare.plantnetnetwork
 
 
+import com.example.smartplantcare.BuildConfig
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -12,7 +13,12 @@ object PlantNetClient {
     private const val BASE_URL = "https://my-api.plantnet.org/"
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
-        level = HttpLoggingInterceptor.Level.BODY
+        level = if (BuildConfig.DEBUG) {
+            HttpLoggingInterceptor.Level.HEADERS
+        } else {
+            HttpLoggingInterceptor.Level.NONE
+        }
+        redactHeader("Authorization")
     }
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()

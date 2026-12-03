@@ -369,7 +369,9 @@ private fun RelatedImagesRow(imageUrls: List<String>) {
         state = listState,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(imageUrls.take(10), key = { it }) { url ->
+        val displayedUrls = imageUrls.take(10)
+        items(displayedUrls.size, key = { idx -> "${idx}_${displayedUrls[idx]}" }) { idx ->
+            val url = displayedUrls[idx]
             val request = remember(url) {
                 ImageRequest.Builder(context)
                     .data(url)

@@ -12,6 +12,8 @@ import com.example.smartplantcare.plantnetnetwork.PlantIdentificationSummary
 import com.example.smartplantcare.plantnetnetwork.PlantNetOutcome
 import com.example.smartplantcare.plantnetnetwork.PlantNetRepository
 import com.example.smartplantcare.util.NetworkMonitor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -45,6 +47,7 @@ class PlantIdentifyViewModel(
     private val repository = PlantNetRepository(apiKey = apiKey)
     private val usageRepository =
         com.example.smartplantcare.plantnetnetwork.PlantIdentificationUsageRepository()
+    private var identifyJob: Job? = null
 
     var uiState by mutableStateOf<IdentifyUiState>(IdentifyUiState.Idle)
         private set
@@ -79,9 +82,7 @@ class PlantIdentifyViewModel(
     private fun isNetworkAvailable(): Boolean = NetworkMonitor.isOnline()
 
     fun identifyPlant(imageFile: File) {
-        android.util.Log.d("PlantIdentify", "BuildConfig API Key: '${BuildConfig.PLANTNET_API_KEY}'")
-        android.util.Log.d("PlantIdentify", "Using API Key: '$apiKey'")
-        android.util.Log.d("PlantIdentify", "Image file: ${imageFile.absolutePath}, size: ${imageFile.length()} bytes, exists: ${imageFile.exists()}")
+        android.util.Log.d("PlantIdentify", "Image file: ${imageFile.name}, size: ${imageFile.length()} bytes, exists: ${imageFile.exists()}")
 
         // Guard: API key
         if (apiKey.isBlank()) {
@@ -118,9 +119,10 @@ class PlantIdentifyViewModel(
             return
         }
 
+        identifyJob?.cancel()
         uiState = IdentifyUiState.Scanning
 
-        viewModelScope.launch {
+        identifyJob = viewModelScope.launch {
             NetworkMonitor.notifyIfUnstable()
             try {
                 android.util.Log.d("PlantIdentify", "Starting plant identification...")
@@ -171,6 +173,7 @@ class PlantIdentifyViewModel(
                             401  -> "Invalid API key. Please check your PLANTNET_API_KEY in local.properties"
                             403  -> "API key forbidden. Please check your PlantNet account status"
                             429  -> "API rate limit exceeded. Please try again later"
+                            in 500..599 -> "PlantNet service is temporarily unavailable. Please try again shortly."
                             else -> NO_PLANT_FOUND_MESSAGE
                         }
                         uiState = IdentifyUiState.Error(errorMessage)
@@ -194,7 +197,9 @@ class PlantIdentifyViewModel(
             } catch (e: TimeoutCancellationException) {
                 android.util.Log.d("PlantIdentify", "TimeoutCancellationException")
                 // Do NOT count — request timed out / cancelled
-                uiState = IdentifyUiState.Error(NO_PLANT_FOUND_MESSAGE)
+                uiState = IdentifyUiState.Error("Identification timed out. Please check your connection and try again.")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("PlantIdentify", "Unexpected error", e)
                 // Do NOT count
@@ -205,6 +210,8 @@ class PlantIdentifyViewModel(
 
     /** Reset to Idle and refresh usage so the banner shows accurate data. */
     fun resetToIdle() {
+        identifyJob?.cancel()
+        identifyJob = null
         uiState = IdentifyUiState.Idle
         loadUsage()
     }

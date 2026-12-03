@@ -19,7 +19,7 @@ interface NotificationHistoryDao {
     @Query("SELECT * FROM notification_history WHERE isRead = 0 ORDER BY timestamp DESC LIMIT 50")
     fun getUnreadNotifications(): Flow<List<NotificationHistoryEntity>>
     
-    @Query("DELETE FROM notification_history WHERE id NOT IN (SELECT id FROM notification_history ORDER BY timestamp DESC LIMIT 50)")
+    @Query("DELETE FROM notification_history WHERE id NOT LIKE 'revocation_%' AND id NOT IN (SELECT id FROM notification_history ORDER BY timestamp DESC LIMIT 50)")
     suspend fun pruneOldNotifications()
     
     @Query("SELECT COUNT(*) FROM notification_history WHERE isRead = 0")

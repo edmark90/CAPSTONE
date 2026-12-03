@@ -11,6 +11,7 @@ import com.example.smartplantcare.data.RejectedReason
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.Tensor
+import java.util.Locale
 
 /**
  * On-device leaf disease classifier using a shared preprocessing path for
@@ -19,6 +20,7 @@ import org.tensorflow.lite.Tensor
 class LeafClassifier(context: Context) {
 
     private val appContext = context.applicationContext
+    private val interpreterLock = Any()
 
     private val labels: Map<Int, String> = try {
         LabelLoader.loadLabels(appContext).also {
@@ -161,23 +163,25 @@ class LeafClassifier(context: Context) {
     private fun runInference(inputBuffer: java.nio.ByteBuffer): FloatArray {
         return try {
             Log.d(TAG, "Running inference with output dtype: ${outputSpec.dataType}")
-            val probabilities = when (outputSpec.dataType) {
-                DataType.FLOAT32 -> {
-                    val output = Array(1) { FloatArray(ModelConfig.NUM_CLASSES) }
-                    interpreter.run(inputBuffer, output)
-                    output[0]
+            val probabilities = synchronized(interpreterLock) {
+                when (outputSpec.dataType) {
+                    DataType.FLOAT32 -> {
+                        val output = Array(1) { FloatArray(ModelConfig.NUM_CLASSES) }
+                        interpreter.run(inputBuffer, output)
+                        output[0]
+                    }
+                    DataType.UINT8 -> {
+                        val output = Array(1) { ByteArray(ModelConfig.NUM_CLASSES) }
+                        interpreter.run(inputBuffer, output)
+                        dequantizeOutput(output[0], outputSpec)
+                    }
+                    DataType.INT8 -> {
+                        val output = Array(1) { ByteArray(ModelConfig.NUM_CLASSES) }
+                        interpreter.run(inputBuffer, output)
+                        dequantizeOutput(output[0], outputSpec)
+                    }
+                    else -> throw IllegalStateException("Unsupported output dtype: ${outputSpec.dataType}")
                 }
-                DataType.UINT8 -> {
-                    val output = Array(1) { ByteArray(ModelConfig.NUM_CLASSES) }
-                    interpreter.run(inputBuffer, output)
-                    dequantizeOutput(output[0], outputSpec)
-                }
-                DataType.INT8 -> {
-                    val output = Array(1) { ByteArray(ModelConfig.NUM_CLASSES) }
-                    interpreter.run(inputBuffer, output)
-                    dequantizeOutput(output[0], outputSpec)
-                }
-                else -> throw IllegalStateException("Unsupported output dtype: ${outputSpec.dataType}")
             }
 
             Log.d(
@@ -260,7 +264,7 @@ class LeafClassifier(context: Context) {
 
         val message = when (classification) {
             is ClassificationResult.Accepted -> {
-                val percent = String.format("%.1f", top1Confidence * 100)
+                val percent = String.format(Locale.US, "%.1f", top1Confidence * 100)
                 "Prediction: ${classification.top1ClassName} ($percent%)"
             }
             is ClassificationResult.Rejected -> ClassificationMessages.messageFor(classification.reason)
@@ -285,57 +289,14 @@ class LeafClassifier(context: Context) {
         top2ClassName: String,
         top2Confidence: Float,
         margin: Float
-    ): ClassificationResult {
-        if (top1ClassName == null || top1Index < 0) {
-            return ClassificationResult.Rejected(
-                reason = RejectedReason.UnknownLeaf,
-                top1Index = top1Index,
-                top1ClassName = top1ClassName ?: "unknown",
-                top1Confidence = top1Confidence,
-                top2ClassName = top2ClassName,
-                top2Confidence = top2Confidence,
-                margin = margin
-            )
-        }
-
-        if (top1Confidence < CONFIDENCE_THRESHOLD) {
-            return ClassificationResult.Rejected(
-                reason = RejectedReason.LowConfidence,
-                top1Index = top1Index,
-                top1ClassName = top1ClassName,
-                top1Confidence = top1Confidence,
-                top2ClassName = top2ClassName,
-                top2Confidence = top2Confidence,
-                margin = margin
-            )
-        }
-
-        if (margin < MARGIN_THRESHOLD) {
-            return ClassificationResult.Rejected(
-                reason = RejectedReason.LowMargin,
-                top1Index = top1Index,
-                top1ClassName = top1ClassName,
-                top1Confidence = top1Confidence,
-                top2ClassName = top2ClassName,
-                top2Confidence = top2Confidence,
-                margin = margin
-            )
-        }
-
-        return ClassificationResult.Accepted(
-            prediction = PredictionResult(
-                classIndex = top1Index,
-                className = top1ClassName,
-                confidence = top1Confidence
-            ),
-            top1Index = top1Index,
-            top1ClassName = top1ClassName,
-            top1Confidence = top1Confidence,
-            top2ClassName = top2ClassName,
-            top2Confidence = top2Confidence,
-            margin = margin
-        )
-    }
+    ): ClassificationResult = evaluateClassificationScores(
+        top1Index = top1Index,
+        top1ClassName = top1ClassName,
+        top1Confidence = top1Confidence,
+        top2ClassName = top2ClassName,
+        top2Confidence = top2Confidence,
+        margin = margin
+    )
 
     private fun errorResult(
         message: String,
@@ -398,11 +359,76 @@ class LeafClassifier(context: Context) {
     }
 
     fun cleanup() {
-        ModelLoader.close()
+        synchronized(interpreterLock) {
+            ModelLoader.close()
+        }
     }
 
     companion object {
         private const val TAG = "LeafClassifier"
+
+        internal fun evaluateClassificationScores(
+            top1Index: Int,
+            top1ClassName: String?,
+            top1Confidence: Float,
+            top2ClassName: String,
+            top2Confidence: Float,
+            margin: Float
+        ): ClassificationResult {
+            val safeTop1 = if (top1Confidence.isFinite()) top1Confidence else 0f
+            val safeTop2 = if (top2Confidence.isFinite()) top2Confidence else 0f
+            val safeMargin = if (margin.isFinite()) margin else 0f
+
+            if (top1ClassName == null || top1Index < 0 || !top1Confidence.isFinite() || !margin.isFinite()) {
+                return ClassificationResult.Rejected(
+                    reason = RejectedReason.UnknownLeaf,
+                    top1Index = top1Index,
+                    top1ClassName = top1ClassName ?: "unknown",
+                    top1Confidence = safeTop1,
+                    top2ClassName = top2ClassName,
+                    top2Confidence = safeTop2,
+                    margin = safeMargin
+                )
+            }
+
+            if (safeTop1 < CONFIDENCE_THRESHOLD) {
+                return ClassificationResult.Rejected(
+                    reason = RejectedReason.LowConfidence,
+                    top1Index = top1Index,
+                    top1ClassName = top1ClassName,
+                    top1Confidence = safeTop1,
+                    top2ClassName = top2ClassName,
+                    top2Confidence = safeTop2,
+                    margin = safeMargin
+                )
+            }
+
+            if (safeMargin < MARGIN_THRESHOLD) {
+                return ClassificationResult.Rejected(
+                    reason = RejectedReason.LowMargin,
+                    top1Index = top1Index,
+                    top1ClassName = top1ClassName,
+                    top1Confidence = safeTop1,
+                    top2ClassName = top2ClassName,
+                    top2Confidence = safeTop2,
+                    margin = safeMargin
+                )
+            }
+
+            return ClassificationResult.Accepted(
+                prediction = PredictionResult(
+                    classIndex = top1Index,
+                    className = top1ClassName,
+                    confidence = safeTop1
+                ),
+                top1Index = top1Index,
+                top1ClassName = top1ClassName,
+                top1Confidence = safeTop1,
+                top2ClassName = top2ClassName,
+                top2Confidence = safeTop2,
+                margin = safeMargin
+            )
+        }
 
         // ------------------------------------------------
         // TEMPORARY PLACEHOLDER.

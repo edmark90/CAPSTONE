@@ -164,6 +164,10 @@ fun CameraScreen(
     }
 
     fun processAndNavigate(bitmap: Bitmap) {
+        if (isFlashOn) {
+            isFlashOn = false
+            runCatching { cameraControl?.enableTorch(false) }
+        }
         scanningBitmap = bitmap
         showScanningAnimation = true
         coroutineScope.launch {
@@ -205,7 +209,10 @@ fun CameraScreen(
                     val cropped = withContext(Dispatchers.IO) {
                         val loaded = ImageProcessor.loadBitmapFromUri(context, selectedUri)
                         val sq = ImageProcessor.centerCropSquare(loaded)
-                        downscaleForDisplay(sq, 1080)
+                        if (sq !== loaded && !loaded.isRecycled) loaded.recycle()
+                        val scaled = downscaleForDisplay(sq, 1080)
+                        if (scaled !== sq && !sq.isRecycled) sq.recycle()
+                        scaled
                     }
                     processAndNavigate(cropped)
                 } catch (e: Exception) {
@@ -493,7 +500,7 @@ fun CameraScreen(
                         .clickable(
                             interactionSource = shutterInteraction,
                             indication = null,
-                            enabled = hasCameraPermission && !showScanningAnimation && !isCapturing
+                            enabled = hasCameraPermission && cameraControl != null && !showScanningAnimation && !isCapturing
                         ) {
                             isCapturing = true
                             imageCapture.takePicture(
@@ -504,22 +511,28 @@ fun CameraScreen(
                                             try {
                                                 val prepared = withContext(Dispatchers.Default) {
                                                     val rotationDegrees = image.imageInfo.rotationDegrees
-                                                    val rawBitmap = image.toBitmap()
-                                                    image.close()
+                                                    val rawBitmap = try {
+                                                        image.toBitmap()
+                                                    } finally {
+                                                        image.close()
+                                                    }
                                                     val argb = rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                                    if (argb !== rawBitmap && !rawBitmap.isRecycled) rawBitmap.recycle()
                                                     if (argb.width == 0 || argb.height == 0) {
+                                                        if (!argb.isRecycled) argb.recycle()
                                                         throw IllegalStateException("Invalid image dimensions")
                                                     }
                                                     val oriented = ImageProcessor.orientBitmap(argb, rotationDegrees)
+                                                    if (oriented !== argb && !argb.isRecycled) argb.recycle()
                                                     val cropped = ImageProcessor.centerCropSquare(oriented)
-                                                    downscaleForDisplay(cropped, 1080)
+                                                    if (cropped !== oriented && !oriented.isRecycled) oriented.recycle()
+                                                    val scaled = downscaleForDisplay(cropped, 1080)
+                                                    if (scaled !== cropped && !cropped.isRecycled) cropped.recycle()
+                                                    scaled
                                                 }
                                                 processAndNavigate(prepared)
                                             } catch (e: Exception) {
-                                                try {
-                                                    image.close()
-                                                } catch (_: Exception) {
-                                                }
+                                                runCatching { image.close() }
                                                 android.util.Log.e("CameraScreen", "Error processing capture", e)
                                                 scanError = "Failed to process capture"
                                                 isCapturing = false
@@ -744,9 +757,11 @@ private fun CameraPreview(
 ) {
     val context = LocalContext.current
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var isDisposed by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed = true
             try {
                 cameraProvider?.unbindAll()
             } catch (_: Exception) {
@@ -760,8 +775,10 @@ private fun CameraPreview(
             PreviewView(ctx).also { previewView ->
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
+                    if (isDisposed) return@addListener
                     try {
                         val provider = future.get()
+                        if (isDisposed) return@addListener
                         cameraProvider = provider
                         val preview = Preview.Builder().build().also {
                             it.setSurfaceProvider(previewView.surfaceProvider)

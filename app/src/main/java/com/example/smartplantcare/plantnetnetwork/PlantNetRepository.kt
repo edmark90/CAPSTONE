@@ -2,6 +2,7 @@ package com.example.smartplantcare.plantnetnetwork
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -24,10 +25,17 @@ class PlantNetRepository(
     suspend fun identifyPlant(
         imageFile: File,
         organ: String = "auto"
-    ): PlantNetOutcome {
-        // Compress image to max 2048px and 85% quality for faster upload and better API acceptance
-        val compressed = compressImage(imageFile) ?: imageFile
-        return identifyPlant(listOf(compressed), listOf(organ))
+    ): PlantNetOutcome = withContext(Dispatchers.IO) {
+        // Compress image to max 1024px and 75% quality off the main thread and clean up temp file afterwards
+        val compressed = compressImage(imageFile)
+        val fileToUpload = compressed ?: imageFile
+        try {
+            identifyPlant(listOf(fileToUpload), listOf(organ))
+        } finally {
+            if (compressed != null && compressed.absolutePath != imageFile.absolutePath) {
+                runCatching { compressed.delete() }
+            }
+        }
     }
 
 
@@ -73,6 +81,8 @@ class PlantNetRepository(
                 }
                 PlantNetOutcome.ApiError(response.code(), errorMsg)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             PlantNetOutcome.NetworkError(e.message ?: "Network connection failed")
         } catch (e: Exception) {

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -40,19 +41,23 @@ sealed class Screen(val route: String) {
 @Composable
 fun AppNavigation() {
     val context = LocalContext.current
-    val authViewModel: AuthViewModel = viewModel { AuthViewModel(context) }
+    val appContext = context.applicationContext
+    val authViewModel: AuthViewModel = viewModel { AuthViewModel(appContext) }
     val uiState by authViewModel.uiState.collectAsState()
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    val googleSignInClient = GoogleSignIn.getClient(
-        context,
-        GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestIdToken(stringResource(R.string.default_web_client_id))
-            .requestEmail()
-            .build()
-    )
+    val webClientId = stringResource(R.string.default_web_client_id)
+    val googleSignInClient = remember(appContext, webClientId) {
+        GoogleSignIn.getClient(
+            appContext,
+            GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestIdToken(webClientId)
+                .requestEmail()
+                .build()
+        )
+    }
 
     val googleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()

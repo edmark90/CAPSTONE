@@ -371,6 +371,8 @@ void LcdManager::buildActiveWateringScreen(char lines[Config::LCD_ROWS][Config::
   const uint32_t elapsedSec = irrigation.activePumpElapsedSec(nowMs);
   const uint32_t remainSec  = irrigation.activePumpRemainingSec(nowMs);
   const bool isStopping     = (irrigation.state() == IrrigationState::PUMP_STOPPING);
+  const bool isOpeningValve = (irrigation.state() == IrrigationState::QUEUED ||
+                               irrigation.state() == IrrigationState::OPENING_SELECTED_VALVE);
 
   if constexpr (Config::LCD_ROWS >= 4 && Config::LCD_COLS >= 20) {
     char l1[Config::LCD_COLS + 1];
@@ -388,7 +390,8 @@ void LcdManager::buildActiveWateringScreen(char lines[Config::LCD_ROWS][Config::
       formatPaddedRow(lines[0], "  AUTO IRRIGATION");
     }
     formatPaddedRow(lines[1], l1);
-    formatPaddedRow(lines[2], isStopping ? "Status: Stopping" : "Status: Watering");
+    formatPaddedRow(lines[2], isStopping ? "Status: Stopping"
+                                         : (isOpeningValve ? "Status: Open Valve" : "Status: Watering"));
     formatPaddedRow(lines[3], l3);
   } else {
     char l0[Config::LCD_COLS + 1];
@@ -396,13 +399,13 @@ void LcdManager::buildActiveWateringScreen(char lines[Config::LCD_ROWS][Config::
     if (isManual) {
       snprintf(l0, sizeof(l0), "MAN: %s", plantName);
       snprintf(l1, sizeof(l1), "%s %02lu:%02lu",
-               isStopping ? "Stopping " : "Remain:  ",
+               isStopping ? "Stopping " : (isOpeningValve ? "OpenVlv: " : "Remain:  "),
                static_cast<unsigned long>(remainSec / 60UL),
                static_cast<unsigned long>(remainSec % 60UL));
     } else {
       snprintf(l0, sizeof(l0), "AUTO: %s", plantName);
       snprintf(l1, sizeof(l1), "%s %02lu:%02lu",
-               isStopping ? "Stopping " : "Elapsed: ",
+               isStopping ? "Stopping " : (isOpeningValve ? "OpenVlv: " : "Elapsed: "),
                static_cast<unsigned long>(elapsedSec / 60UL),
                static_cast<unsigned long>(elapsedSec % 60UL));
     }
@@ -540,9 +543,9 @@ void LcdManager::buildClimateOverviewScreen(char lines[Config::LCD_ROWS][Config:
 
     if (env.lightValid && isfinite(env.brightnessPct)) {
       int lgt = constrain(static_cast<int>(lroundf(env.brightnessPct)), 0, 100);
-      snprintf(l1, sizeof(l1), "L:%2d%% %10s", lgt, sysLabel);
+      snprintf(l1, sizeof(l1), "L:%3d%% %-9.9s", lgt, sysLabel);
     } else {
-      snprintf(l1, sizeof(l1), "L:--%% %10s", sysLabel);
+      snprintf(l1, sizeof(l1), "L: --%% %-9.9s", sysLabel);
     }
 
     formatPaddedRow(lines[0], l0);
@@ -580,7 +583,20 @@ void LcdManager::buildSoilTankScreen(char lines[Config::LCD_ROWS][Config::LCD_CO
   } else {
     char l0[Config::LCD_COLS + 1];
     char l1[Config::LCD_COLS + 1];
-    snprintf(l0, sizeof(l0), "T:%-3s C:%-3s E:%s", tom, chl, egg);
+    auto fmtNum = [](char out[4], const SoilZoneStatus& zs) {
+      if (!zs.valid || !isfinite(zs.moisturePct)) {
+        snprintf(out, 4, "--");
+      } else {
+        int pct = constrain(static_cast<int>(lroundf(zs.moisturePct)), 0, 100);
+        snprintf(out, 4, "%d", pct);
+      }
+    };
+    char tNum[4], cNum[4], eNum[4];
+    fmtNum(tNum, soil[0]);
+    fmtNum(cNum, soil[1]);
+    fmtNum(eNum, soil[2]);
+    // Fits all 3 values cleanly inside 16 chars even at 100% ("T100 C100 E100%")
+    snprintf(l0, sizeof(l0), "T%s C%s E%s%%", tNum, cNum, eNum);
     if (tankInt >= 0) {
       snprintf(l1, sizeof(l1), "Tank:%3d%% %s",
                tankInt,

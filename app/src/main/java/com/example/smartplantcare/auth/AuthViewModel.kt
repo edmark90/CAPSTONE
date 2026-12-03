@@ -7,20 +7,28 @@ import androidx.lifecycle.viewModelScope
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.example.smartplantcare.data.NotificationHistoryRepository
+import com.example.smartplantcare.notification.ReservoirReminderCoordinator
 import com.example.smartplantcare.util.NetworkMonitor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
-class AuthViewModel(private val context: Context? = null) : ViewModel() {
+class AuthViewModel(context: Context? = null) : ViewModel() {
 
+    private val appContext: Context? = context?.applicationContext
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance()
-    private val prefs: SharedPreferences? = context?.getSharedPreferences("smartplantcare_prefs", Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences? = appContext?.getSharedPreferences("smartplantcare_prefs", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
         AuthUiState(isAuthenticated = auth.currentUser != null)
@@ -30,9 +38,26 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
     private val _userProfile = MutableStateFlow(UserProfile())
     val userProfile: StateFlow<UserProfile> = _userProfile.asStateFlow()
 
+    private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        val isAuthenticated = firebaseAuth.currentUser != null
+        android.util.Log.d("AuthViewModel", "Auth state changed - isAuthenticated: $isAuthenticated, current isGuest: ${_uiState.value.isGuest}")
+
+        // Only update auth state if not in guest mode, or if Firebase auth is detected
+        if (!_uiState.value.isGuest || isAuthenticated) {
+            _uiState.value = _uiState.value.copy(isAuthenticated = isAuthenticated, isGuest = false)
+            if (isAuthenticated) {
+                // Clear guest mode when Firebase auth is detected
+                prefs?.edit()?.putBoolean("is_guest_mode", false)?.apply()
+                loadCurrentUserProfile()
+            } else {
+                _userProfile.value = UserProfile()
+            }
+        }
+    }
+
     init {
         android.util.Log.d("AuthViewModel", "AuthViewModel init started")
-        android.util.Log.d("AuthViewModel", "Context available: ${context != null}")
+        android.util.Log.d("AuthViewModel", "Context available: ${appContext != null}")
         android.util.Log.d("AuthViewModel", "Prefs available: ${prefs != null}")
 
         // Check for persisted guest mode
@@ -49,21 +74,8 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
             )
         }
 
-        // Add Firebase Auth state listener to properly handle authentication persistence
-        auth.addAuthStateListener { firebaseAuth ->
-            val isAuthenticated = firebaseAuth.currentUser != null
-            android.util.Log.d("AuthViewModel", "Auth state changed - isAuthenticated: $isAuthenticated, current isGuest: ${_uiState.value.isGuest}")
-
-            // Only update auth state if not in guest mode, or if Firebase auth is detected
-            if (!_uiState.value.isGuest || isAuthenticated) {
-                _uiState.value = _uiState.value.copy(isAuthenticated = isAuthenticated, isGuest = false)
-                if (isAuthenticated) {
-                    // Clear guest mode when Firebase auth is detected
-                    prefs?.edit()?.putBoolean("is_guest_mode", false)?.apply()
-                    loadCurrentUserProfile()
-                }
-            }
-        }
+        // Register removable Firebase Auth state listener
+        auth.addAuthStateListener(authStateListener)
 
         // Initial check
         if (auth.currentUser != null) {
@@ -74,7 +86,13 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
         android.util.Log.d("AuthViewModel", "AuthViewModel init completed - isAuthenticated: ${_uiState.value.isAuthenticated}, isGuest: ${_uiState.value.isGuest}")
     }
 
+    override fun onCleared() {
+        auth.removeAuthStateListener(authStateListener)
+        super.onCleared()
+    }
+
     fun signInWithEmail(email: String, password: String) {
+        if (_uiState.value.isLoading) return
         if (email.isBlank() || password.isBlank()) {
             _uiState.value = _uiState.value.copy(errorMessage = "Email and password are required.")
             return
@@ -98,6 +116,7 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
     }
 
     fun signUpWithEmail(name: String, email: String, password: String) {
+        if (_uiState.value.isLoading) return
         if (name.isBlank() || email.isBlank() || password.isBlank()) {
             _uiState.value = _uiState.value.copy(
                 errorMessage = "Name, email, and password are required."
@@ -108,20 +127,27 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
             NetworkMonitor.notifyIfUnstable()
+            val trimmedName = name.trim()
+            val trimmedEmail = email.trim()
             runCatching {
-                val authResult = auth.createUserWithEmailAndPassword(email.trim(), password).await()
-                val uid = authResult.user?.uid ?: error("Unable to get user UID")
-                uid to email.trim()
+                val authResult = auth.createUserWithEmailAndPassword(trimmedEmail, password).await()
+                val user = authResult.user ?: error("Unable to get user UID")
+                runCatching {
+                    user.updateProfile(
+                        UserProfileChangeRequest.Builder().setDisplayName(trimmedName).build()
+                    ).await()
+                }
+                user.uid to trimmedEmail
             }.onSuccess { result ->
                 _uiState.value = _uiState.value.copy(isLoading = false, isAuthenticated = true, isGuest = false)
-                _userProfile.value = UserProfile(name = name.trim(), email = email.trim())
+                _userProfile.value = UserProfile(name = trimmedName, email = trimmedEmail)
 
                 // Do not block navigation when Firestore write fails.
                 viewModelScope.launch {
                     runCatching {
                         saveUserToFirestore(
                             uid = result.first,
-                            name = name.trim(),
+                            name = trimmedName,
                             email = result.second
                         )
                     }
@@ -136,6 +162,7 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
     }
 
     fun signInWithGoogleAccount(account: GoogleSignInAccount) {
+        if (_uiState.value.isLoading) return
         val idToken = account.idToken
         if (idToken.isNullOrBlank()) {
             _uiState.value = _uiState.value.copy(errorMessage = "Google sign-in failed. Please try again.")
@@ -200,24 +227,36 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
 
     fun signOut() {
         val wasGuest = _uiState.value.isGuest
-        val appContext = context?.applicationContext
+        val signingOutUid = auth.currentUser?.uid
         // Clear guest mode & local UI state immediately
         prefs?.edit()?.putBoolean("is_guest_mode", false)?.apply()
         _userProfile.value = UserProfile()
         _uiState.value = AuthUiState(isAuthenticated = false, isGuest = false)
 
-        if (!wasGuest) {
-            if (appContext != null) {
-                viewModelScope.launch {
+        if (appContext != null) {
+            // Immediately cancel background reservoir reminders and wipe account-scoped alert history
+            ReservoirReminderCoordinator.clearAllDevices(appContext)
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
                     runCatching {
-                        com.example.smartplantcare.notification.FcmTokenManager
-                            .unregisterCurrentDeviceToken(appContext)
+                        NotificationHistoryRepository(appContext).deleteAllNotifications()
                     }
-                    auth.signOut()
                 }
-            } else {
-                auth.signOut()
+                if (!wasGuest) {
+                    withTimeoutOrNull(2_500L) {
+                        runCatching {
+                            com.example.smartplantcare.notification.FcmTokenManager
+                                .unregisterCurrentDeviceToken(appContext)
+                        }
+                    }
+                    // Guard against slow unregister racing with a fast re-login by another account
+                    if (signingOutUid != null && auth.currentUser?.uid == signingOutUid) {
+                        auth.signOut()
+                    }
+                }
             }
+        } else if (!wasGuest) {
+            auth.signOut()
         }
     }
 
@@ -226,6 +265,8 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
         _uiState.value = _uiState.value.copy(isAuthenticated = authenticated)
         if (authenticated) {
             loadCurrentUserProfile()
+        } else if (!_uiState.value.isGuest) {
+            _userProfile.value = UserProfile()
         }
     }
 
@@ -237,7 +278,7 @@ class AuthViewModel(private val context: Context? = null) : ViewModel() {
         )
         firestore.collection("users")
             .document(uid)
-            .set(userMap)
+            .set(userMap, SetOptions.merge())
             .await()
     }
 

@@ -78,7 +78,8 @@ fun SettingsScreen(
     onNavigateToSignUp: (() -> Unit)? = null,
     settingsViewModel: SettingsViewModel? = null,
     myPlantsUiState: com.example.smartplantcare.iot.MyPlantsUiState? = null,
-    onOpenMyPlants: () -> Unit = {}
+    onOpenMyPlants: () -> Unit = {},
+    onProfileNameSaved: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val vm = settingsViewModel ?: viewModel(
@@ -125,7 +126,7 @@ fun SettingsScreen(
             confirmColor = ErrorRed,
             onConfirm = {
                 showSignOutDialog = false
-                vm.signOut()
+                vm.clearLocalProfileOnSignOut()
                 onSignOut()
             },
             dismissText = stringResource(R.string.cancel),
@@ -247,6 +248,7 @@ fun SettingsScreen(
                         value = state.editNameText,
                         onValueChange = vm::updateEditNameText,
                         label = { Text(stringResource(R.string.edit_name_label), fontFamily = InterFont) },
+                        isError = state.editNameError != null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -258,6 +260,15 @@ fun SettingsScreen(
                             unfocusedContainerColor = PageBg
                         )
                     )
+                    state.editNameError?.let { err ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = err,
+                            fontFamily = InterFont,
+                            fontSize = 12.sp,
+                            color = ErrorRed
+                        )
+                    }
                     Spacer(modifier = Modifier.height(24.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -281,7 +292,7 @@ fun SettingsScreen(
                             )
                         }
                         Button(
-                            onClick = { vm.saveProfileName() },
+                            onClick = { vm.saveProfileName(onProfileNameSaved) },
                             enabled = !state.isLoading,
                             modifier = Modifier
                                 .weight(1f)
@@ -381,6 +392,15 @@ fun SettingsScreen(
                             label = stringResource(R.string.confirm_password)
                         )
                     }
+                    state.changePasswordError?.let { err ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = err,
+                            fontFamily = InterFont,
+                            fontSize = 12.sp,
+                            color = ErrorRed
+                        )
+                    }
                     Spacer(modifier = Modifier.height(24.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -453,6 +473,7 @@ fun SettingsScreen(
 
     // ─── Main Layout ─────────────────────────────────────────────────────────
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,

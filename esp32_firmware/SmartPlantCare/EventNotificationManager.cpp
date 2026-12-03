@@ -86,11 +86,9 @@ bool EventNotificationManager::enqueueEvent(const char* type,
   if (customDedupeKey && customDedupeKey[0] != '\0') {
     snprintf(rec.dedupeKey, sizeof(rec.dedupeKey), "%s", customDedupeKey);
   } else {
-    snprintf(rec.dedupeKey, sizeof(rec.dedupeKey), "%s:%lu:%s:%lu",
-             deviceId_,
-             static_cast<unsigned long>(ownershipEpoch_),
+    snprintf(rec.dedupeKey, sizeof(rec.dedupeKey), "%s:%s",
              type,
-             static_cast<unsigned long>(sequence_));
+             (crop && crop[0] != '\0') ? crop : "global");
   }
 
   tail_ = (tail_ + 1) % Config::EVENT_QUEUE_CAPACITY;
@@ -101,32 +99,40 @@ bool EventNotificationManager::enqueueEvent(const char* type,
 void EventNotificationManager::removePendingByTypes(const char* const* types, size_t typeCount) {
   if (!types || typeCount == 0 || count_ == 0) return;
 
-  DeviceEventRecord kept[Config::EVENT_QUEUE_CAPACITY];
-  size_t keptCount = 0;
-
+  // Compact ring buffer in-place using O(1) stack memory (zero 5.76 KB stack array on Core 1!)
+  size_t writeOffset = 0;
   for (size_t i = 0; i < count_; ++i) {
-    const size_t idx = (head_ + i) % Config::EVENT_QUEUE_CAPACITY;
-    if (!queue_[idx].occupied) continue;
+    const size_t readIdx = (head_ + i) % Config::EVENT_QUEUE_CAPACITY;
+    if (!queue_[readIdx].occupied) continue;
 
     bool shouldDrop = false;
     for (size_t t = 0; t < typeCount; ++t) {
-      if (types[t] && strcmp(queue_[idx].type, types[t]) == 0) {
+      if (types[t] && strcmp(queue_[readIdx].type, types[t]) == 0) {
         shouldDrop = true;
         break;
       }
     }
     if (!shouldDrop) {
-      kept[keptCount++] = queue_[idx];
+      const size_t writeIdx = (head_ + writeOffset) % Config::EVENT_QUEUE_CAPACITY;
+      if (writeIdx != readIdx) {
+        queue_[writeIdx] = queue_[readIdx];
+      }
+      ++writeOffset;
     }
   }
 
-  clearAllForReset();
-  for (size_t i = 0; i < keptCount; ++i) {
-    queue_[i] = kept[i];
+  for (size_t i = writeOffset; i < count_; ++i) {
+    const size_t clearIdx = (head_ + i) % Config::EVENT_QUEUE_CAPACITY;
+    queue_[clearIdx].occupied = false;
   }
-  head_  = 0;
-  tail_  = keptCount % Config::EVENT_QUEUE_CAPACITY;
-  count_ = keptCount;
+
+  count_ = writeOffset;
+  if (count_ == 0) {
+    head_ = 0;
+    tail_ = 0;
+  } else {
+    tail_ = (head_ + count_) % Config::EVENT_QUEUE_CAPACITY;
+  }
 }
 
 bool EventNotificationManager::peekNextPending(DeviceEventRecord& outRecord) const {

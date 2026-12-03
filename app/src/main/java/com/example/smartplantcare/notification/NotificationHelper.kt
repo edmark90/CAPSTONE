@@ -97,7 +97,7 @@ object NotificationHelper {
         createChannel(context)
 
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -112,8 +112,12 @@ object NotificationHelper {
             title
         }
 
+        val vibrationEnabled = context.applicationContext
+            .getSharedPreferences("smartplantcare_settings", Context.MODE_PRIVATE)
+            .getBoolean("vibration_enabled", true)
+
         val builder = NotificationCompat.Builder(context, IOT_ALERT_CHANNEL_ID)
-            .setSmallIcon(R.drawable.appsicon)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(fullTitle)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message).setBigContentTitle(fullTitle))
@@ -129,6 +133,9 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            builder.setVibrate(if (vibrationEnabled) longArrayOf(0, 250, 150, 250) else longArrayOf(0))
+        }
 
         try {
             context.getSystemService(NotificationManager::class.java)
@@ -166,8 +173,12 @@ object NotificationHelper {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val vibrationEnabled = context.applicationContext
+            .getSharedPreferences("smartplantcare_settings", Context.MODE_PRIVATE)
+            .getBoolean("vibration_enabled", true)
+
         val builder = NotificationCompat.Builder(context, ACCESS_ALERT_CHANNEL_ID)
-            .setSmallIcon(R.drawable.appsicon)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message).setBigContentTitle(title))
@@ -179,6 +190,9 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            builder.setVibrate(if (vibrationEnabled) longArrayOf(0, 250, 150, 250) else longArrayOf(0))
+        }
 
         try {
             context.getSystemService(NotificationManager::class.java)

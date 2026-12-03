@@ -7,17 +7,18 @@ import android.content.pm.PackageManager
 import android.location.Address
 import android.location.Geocoder
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.google.gson.JsonParser
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -61,7 +62,7 @@ class LocationServiceDisabledException(
 class WifiWeatherLocationClient {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
@@ -128,14 +129,14 @@ class WifiWeatherLocationClient {
             val placeName = coords.locationName
                 ?.takeIf { it.isNotBlank() }
                 ?: reverseGeocodeName(context, coords.lat, coords.lon)
-            val rainPct = fetchOpenMeteo3hMaxRainPct(coords.lat, coords.lon)
-                ?: throw IllegalStateException("Open-Meteo weather API unavailable right now.")
+            val (rainPct, provider) = fetch3hMaxRainForecast(coords.lat, coords.lon)
+                ?: throw IllegalStateException("Weather API unavailable right now. Check internet and retry.")
             WifiWeatherSnapshot(
                 locationName = placeName,
                 lat = coords.lat,
                 lon = coords.lon,
                 rainProbabilityPct = rainPct,
-                provider = "open-meteo-gps",
+                provider = provider,
                 locationSource = "owner_gps"
             )
         }
@@ -173,15 +174,15 @@ class WifiWeatherLocationClient {
                 val lat = location.latitude
                 val lon = location.longitude
                 val placeName = reverseGeocodeName(context, lat, lon)
-                val rainPct = fetchOpenMeteo3hMaxRainPct(lat, lon)
-                    ?: throw IllegalStateException("Open-Meteo weather API unavailable right now.")
+                val (rainPct, provider) = fetch3hMaxRainForecast(lat, lon)
+                    ?: throw IllegalStateException("Weather API unavailable right now. Check internet and retry.")
 
                 WifiWeatherSnapshot(
                     locationName = placeName,
                     lat = lat,
                     lon = lon,
                     rainProbabilityPct = rainPct,
-                    provider = "open-meteo-gps",
+                    provider = provider,
                     locationSource = "owner_gps"
                 )
             }
@@ -200,8 +201,8 @@ class WifiWeatherLocationClient {
         withContext(Dispatchers.IO) {
             runCatching {
                 require(lat != 0.0 || lon != 0.0) { "Box coordinates have not been set by the Owner yet." }
-                val rainPct = fetchOpenMeteo3hMaxRainPct(lat, lon)
-                    ?: throw IllegalStateException("Open-Meteo weather API unavailable right now.")
+                val (rainPct, provider) = fetch3hMaxRainForecast(lat, lon)
+                    ?: throw IllegalStateException("Weather API unavailable right now. Check internet and retry.")
                 val cleanName = locationName.trim().ifBlank {
                     String.format(Locale.US, "%.3f, %.3f", lat, lon)
                 }
@@ -210,7 +211,7 @@ class WifiWeatherLocationClient {
                     lat = lat,
                     lon = lon,
                     rainProbabilityPct = rainPct,
-                    provider = "open-meteo-gps",
+                    provider = provider,
                     locationSource = locationSource
                 )
             }
@@ -293,7 +294,7 @@ class WifiWeatherLocationClient {
         } else {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
-                    val listener = object : LocationListener {
+                    val listener = object : LocationListenerCompat {
                         override fun onLocationChanged(location: Location) {
                             runCatching { lm.removeUpdates(this) }
                             if (cont.isActive) cont.resume(location)
@@ -380,6 +381,24 @@ class WifiWeatherLocationClient {
         return fromNominatim ?: String.format(Locale.US, "%.3f, %.3f", lat, lon)
     }
 
+    /**
+     * Fetches the next-3-hour maximum rain probability (%).
+     * 1. Primary: Open-Meteo (`api.open-meteo.com`).
+     * 2. Automatic Fallback: MET Norway (`api.met.no`) whenever Open-Meteo is unreachable or
+     *    timed out on the user's ISP, keeping weather sync & ESP32 rain integration reliable.
+     */
+    private fun fetch3hMaxRainForecast(lat: Double, lon: Double): Pair<Int, String>? {
+        val openMeteo = fetchOpenMeteo3hMaxRainPct(lat, lon)
+        if (openMeteo != null) {
+            return openMeteo to "open-meteo-gps"
+        }
+        val metNo = fetchMetNo3hMaxRainPct(lat, lon)
+        if (metNo != null) {
+            return metNo to "met-no-fallback"
+        }
+        return null
+    }
+
     private fun fetchOpenMeteo3hMaxRainPct(lat: Double, lon: Double): Int? {
         return runCatching {
             val url = String.format(
@@ -390,6 +409,7 @@ class WifiWeatherLocationClient {
             )
             val req = Request.Builder()
                 .url(url)
+                .header("User-Agent", "SmartPlantCare-Android/3.2")
                 .header("Accept", "application/json")
                 .get()
                 .build()
@@ -408,6 +428,87 @@ class WifiWeatherLocationClient {
                 maxProb.coerceIn(0, 100)
             }
         }.getOrNull()
+    }
+
+    private fun fetchMetNo3hMaxRainPct(lat: Double, lon: Double): Int? {
+        return runCatching {
+            val url = String.format(
+                Locale.US,
+                "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=%.4f&lon=%.4f",
+                lat,
+                lon
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "SmartPlantCare-Android/3.2 (github.com/smartplantcare)")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                parseMetNo3hRainProbabilityPct(resp.body?.string().orEmpty())
+            }
+        }.getOrNull()
+    }
+
+    companion object {
+        /**
+         * Derives a conservative 0..100% 3-hour rain probability from MET Norway's compact
+         * Locationforecast 2.0 JSON (`timeseries[0..2]` `precipitation_amount` + `symbol_code`).
+         */
+        internal fun parseMetNo3hRainProbabilityPct(jsonBody: String): Int? {
+            if (jsonBody.isBlank()) return null
+            return runCatching {
+                val root = JsonParser.parseString(jsonBody).asJsonObject
+                val series = root.getAsJsonObject("properties")
+                    ?.getAsJsonArray("timeseries")
+                    ?: return@runCatching null
+                if (series.size() == 0) return@runCatching null
+
+                var maxProb = 0
+                val count = minOf(3, series.size())
+                for (i in 0 until count) {
+                    val data = series.get(i)?.asJsonObject?.getAsJsonObject("data") ?: continue
+                    val next1h = data.getAsJsonObject("next_1_hours")
+                    val next6h = data.getAsJsonObject("next_6_hours")
+                    val window = next1h ?: next6h ?: continue
+
+                    val symbol = window.getAsJsonObject("summary")
+                        ?.get("symbol_code")
+                        ?.takeIf { !it.isJsonNull }
+                        ?.asString
+                        ?.lowercase(Locale.ROOT)
+                        .orEmpty()
+                    val precipMm = window.getAsJsonObject("details")
+                        ?.get("precipitation_amount")
+                        ?.takeIf { !it.isJsonNull }
+                        ?.asDouble
+                        ?.takeIf { it.isFinite() && it >= 0.0 }
+                        ?: 0.0
+                    val hourlyMm = if (next1h != null) precipMm else (precipMm / 6.0)
+
+                    val precipProb = when {
+                        hourlyMm >= 2.0 -> 90
+                        hourlyMm >= 0.5 -> 75
+                        hourlyMm >= 0.1 -> 60
+                        hourlyMm > 0.0 -> 45
+                        else -> 0
+                    }
+                    val symbolProb = when {
+                        "thunder" in symbol || "heavyrain" in symbol -> 90
+                        "rainshowers" in symbol || "rain" in symbol || "sleet" in symbol -> {
+                            if ("light" in symbol) 60 else 75
+                        }
+                        "partlycloudy" in symbol -> 10
+                        "cloudy" in symbol || "fog" in symbol -> 20
+                        else -> 5
+                    }
+                    val slotProb = maxOf(precipProb, symbolProb)
+                    if (slotProb > maxProb) maxProb = slotProb
+                }
+                maxProb.coerceIn(0, 100)
+            }.getOrNull()
+        }
     }
 
     private fun formatLocationName(

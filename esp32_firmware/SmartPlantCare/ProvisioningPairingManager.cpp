@@ -120,6 +120,20 @@ bool isApNotFoundOrSecurityMismatchReason(uint8_t reason) {
   return (reason == 201 || reason == 210 || reason == 211 || reason == 212);
 }
 
+bool constantTimeEquals(const char* a, const char* b) {
+  if (!a || !b) return false;
+  const size_t lenA = strlen(a);
+  const size_t lenB = strlen(b);
+  const size_t maxLen = (lenA > lenB) ? lenA : lenB;
+  uint8_t diff = static_cast<uint8_t>(lenA ^ lenB);
+  for (size_t i = 0; i < maxLen; ++i) {
+    const uint8_t ca = (i < lenA) ? static_cast<uint8_t>(a[i]) : 0;
+    const uint8_t cb = (i < lenB) ? static_cast<uint8_t>(b[i]) : 0;
+    diff |= static_cast<uint8_t>(ca ^ cb);
+  }
+  return diff == 0;
+}
+
 void configurePhilippinesWifiCountry() {
   wifi_country_t country;
   memset(&country, 0, sizeof(country));
@@ -180,9 +194,18 @@ void ProvisioningPairingManager::begin(RuntimeConfig& ioConfig) {
 
   loadHardwareCalibration(ioConfig);
 
-  if (resetAckPendingToCloud_ && !hasWifiCredentials()) {
+  if (resetAckPendingToCloud_ && hasWifiCredentials()) {
+    // Preserve RESET_PENDING across power loss/reboot so Core 0 completes reset ACK
+    // while relays remain locked OFF (never re-promote to OWNED before reset completes!).
     ownershipState_ = OwnershipState::RESET_PENDING;
-    Serial.println(F("[PROV] Resumed incomplete RESET_PENDING checkpoint from NVS."));
+    Serial.println(F("[PROV] Resumed incomplete RESET_PENDING checkpoint from NVS (relays locked OFF until ACK)."));
+  } else if (resetAckPendingToCloud_ && !hasWifiCredentials()) {
+    // Wi-Fi already wiped; finalize cleanly into UNCLAIMED setup mode
+    ownershipState_         = OwnershipState::UNCLAIMED;
+    resetAckPendingToCloud_ = false;
+    prefs_.putUChar("ownState", static_cast<uint8_t>(OwnershipState::UNCLAIMED));
+    prefs_.putBool("rstPending", false);
+    Serial.println(F("[PROV] Finalized interrupted RESET_PENDING without Wi-Fi -> UNCLAIMED."));
   } else if (!hasWifiCredentials() && ownershipState_ != OwnershipState::UNCLAIMED) {
     // Safety invariant: without saved Wi-Fi credentials in NVS, box cannot be OWNED — reset to UNCLAIMED
     ownershipState_         = OwnershipState::UNCLAIMED;
@@ -221,7 +244,9 @@ void ProvisioningPairingManager::begin(RuntimeConfig& ioConfig) {
 // Kept ultra-lightweight & Serial-free because Arduino-ESP32 executes WiFi events
 // on a dedicated FreeRTOS background task (`arduino_events`).
 void ProvisioningPairingManager::onStaConnected() {
+  portENTER_CRITICAL(&wifiEvtMux_);
   if (wifiTestState_ != WifiTestState::TESTING || ignoreDisconnectEvents_) {
+    portEXIT_CRITICAL(&wifiEvtMux_);
     return;
   }
   staLinkConnected_ = true;
@@ -229,10 +254,13 @@ void ProvisioningPairingManager::onStaConnected() {
     const uint32_t now = millis();
     staConnectedAtMs_  = (now == 0) ? 1UL : now;
   }
+  portEXIT_CRITICAL(&wifiEvtMux_);
 }
 
 void ProvisioningPairingManager::onStaGotIp() {
+  portENTER_CRITICAL(&wifiEvtMux_);
   if (wifiTestState_ != WifiTestState::TESTING || ignoreDisconnectEvents_) {
+    portEXIT_CRITICAL(&wifiEvtMux_);
     return;
   }
   staLinkConnected_ = true;
@@ -241,14 +269,18 @@ void ProvisioningPairingManager::onStaGotIp() {
     const uint32_t now = millis();
     staConnectedAtMs_  = (now == 0) ? 1UL : now;
   }
+  portEXIT_CRITICAL(&wifiEvtMux_);
 }
 
 void ProvisioningPairingManager::onStaDisconnectReason(uint8_t reasonCode) {
+  portENTER_CRITICAL(&wifiEvtMux_);
   if (wifiTestState_ != WifiTestState::TESTING || ignoreDisconnectEvents_) {
+    portEXIT_CRITICAL(&wifiEvtMux_);
     return;
   }
   // Reason 8 (ASSOC_LEAVE) is triggered by our own esp_wifi_disconnect(); ignore it.
   if (reasonCode == 8) {
+    portEXIT_CRITICAL(&wifiEvtMux_);
     return;
   }
   staLinkConnected_        = false;
@@ -263,6 +295,7 @@ void ProvisioningPairingManager::onStaDisconnectReason(uint8_t reasonCode) {
   } else if (isApNotFoundOrSecurityMismatchReason(reasonCode)) {
     noApCount_ = static_cast<uint8_t>(noApCount_ + 1);
   }
+  portEXIT_CRITICAL(&wifiEvtMux_);
 }
 
 const ProvisioningPairingManager::CachedScanInfo*
@@ -808,6 +841,18 @@ void ProvisioningPairingManager::registerHttpRoutes(
   // 4. Android App JSON Provisioning Start (POST /api/provision)
   // IMPORTANT: Queues live Wi-Fi verification to start 300ms AFTER HTTP 202 flushes!
   setupServer_.on("/api/provision", HTTP_POST, [this, &lcd]() {
+    const uint32_t reqNowMs = millis();
+    if (claimLockoutUntilMs_ != 0 && static_cast<int32_t>(reqNowMs - claimLockoutUntilMs_) < 0) {
+      setupServer_.send(429, "application/json",
+                        "{\"error\":\"Too many invalid claim attempts. Please wait 60 seconds.\"}");
+      return;
+    }
+    if (wifiTestState_ == WifiTestState::TESTING || pendingApShutdown_) {
+      setupServer_.send(409, "application/json",
+                        "{\"error\":\"Wi-Fi verification is already in progress.\"}");
+      return;
+    }
+
     JsonDocument doc;
     if (deserializeJson(doc, setupServer_.arg("plain")) != DeserializationError::Ok) {
       setupServer_.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
@@ -824,10 +869,20 @@ void ProvisioningPairingManager::registerHttpRoutes(
       setupServer_.send(400, "application/json", "{\"error\":\"Missing Wi-Fi SSID\"}");
       return;
     }
-    if (strcmp(claim, claimCode_) != 0) {
+    if (!constantTimeEquals(claim, claimCode_)) {
+      if (claimFailCount_ < 250) ++claimFailCount_;
+      if (claimFailCount_ >= 5) {
+        claimLockoutUntilMs_ = reqNowMs + 60000UL;
+        claimFailCount_      = 0;
+        setupServer_.send(429, "application/json",
+                          "{\"error\":\"Too many invalid claim attempts. Locked for 60 seconds.\"}");
+        return;
+      }
       setupServer_.send(403, "application/json", "{\"error\":\"Invalid physical claim code\"}");
       return;
     }
+    claimFailCount_      = 0;
+    claimLockoutUntilMs_ = 0;
 
     queueLiveWifiCredentialTest(ssid, pass, boxName, nextEpoch);
     lcd.triggerTemporaryOverlay("CONNECTING WIFI", ssid, 1200);
@@ -887,6 +942,20 @@ void ProvisioningPairingManager::registerHttpRoutes(
 
   // 6. Browser Form Submission Handler (POST /provisionForm)
   setupServer_.on("/provisionForm", HTTP_POST, [this, &lcd]() {
+    const uint32_t reqNowMs = millis();
+    if (claimLockoutUntilMs_ != 0 && static_cast<int32_t>(reqNowMs - claimLockoutUntilMs_) < 0) {
+      setupServer_.send(429, "text/html",
+                        "<html><body><h3>Too many invalid claim attempts. Wait 60s.</h3>"
+                        "<a href='/'>Go Back</a></body></html>");
+      return;
+    }
+    if (wifiTestState_ == WifiTestState::TESTING || pendingApShutdown_) {
+      setupServer_.send(409, "text/html",
+                        "<html><body><h3>Wi-Fi test already in progress.</h3>"
+                        "<a href='/'>Go Back</a></body></html>");
+      return;
+    }
+
     String ssid    = setupServer_.arg("ssid");
     String pass    = setupServer_.arg("password");
     String claim   = setupServer_.arg("claimCode");
@@ -895,12 +964,19 @@ void ProvisioningPairingManager::registerHttpRoutes(
     claim.trim();
     boxName.trim();
 
-    if (ssid.length() == 0 || claim != String(claimCode_)) {
+    if (ssid.length() == 0 || !constantTimeEquals(claim.c_str(), claimCode_)) {
+      if (claimFailCount_ < 250) ++claimFailCount_;
+      if (claimFailCount_ >= 5) {
+        claimLockoutUntilMs_ = reqNowMs + 60000UL;
+        claimFailCount_      = 0;
+      }
       setupServer_.send(403, "text/html",
                         "<html><body><h3>Invalid Claim Code or Empty SSID.</h3>"
                         "<a href='/'>Go Back</a></body></html>");
       return;
     }
+    claimFailCount_      = 0;
+    claimLockoutUntilMs_ = 0;
 
     queueLiveWifiCredentialTest(ssid.c_str(), pass.c_str(), boxName.c_str(), ownershipEpoch_ + 1);
     lcd.triggerTemporaryOverlay("CONNECTING WIFI", ssid.c_str(), 1200);
@@ -1002,24 +1078,39 @@ void ProvisioningPairingManager::serviceProvisioningPortal(
     }
 
     // 3. Hardware ground-truth association check (independent of event delivery!)
-    if (!staLinkConnected_) {
+    portENTER_CRITICAL(&wifiEvtMux_);
+    bool     snapStaLink  = staLinkConnected_;
+    bool     snapStaGotIp = staGotIp_;
+    uint32_t staConnAt    = staConnectedAtMs_;
+    uint8_t  snapAuthFail = authFailCount_;
+    portEXIT_CRITICAL(&wifiEvtMux_);
+
+    if (!snapStaLink) {
       wifi_ap_record_t apInfo;
       memset(&apInfo, 0, sizeof(apInfo));
       if (esp_wifi_sta_get_ap_info(&apInfo) == ESP_OK &&
           strncmp(reinterpret_cast<const char*>(apInfo.ssid), pendingSsid_, 32) == 0) {
+        const uint32_t assocNow = millis();
+        portENTER_CRITICAL(&wifiEvtMux_);
         staLinkConnected_ = true;
-        staConnectedAtMs_ = (nowMs == 0) ? 1UL : nowMs;
+        staConnectedAtMs_ = (assocNow == 0) ? 1UL : assocNow;
+        snapStaLink       = true;
+        staConnAt         = staConnectedAtMs_;
+        portEXIT_CRITICAL(&wifiEvtMux_);
       }
     }
 
     const bool gotValidIp =
-        staGotIp_ || ((WiFi.status() == WL_CONNECTED) && (WiFi.localIP()[0] != 0));
-    const uint32_t staConnAt = staConnectedAtMs_;
+        snapStaGotIp || ((WiFi.status() == WL_CONNECTED) && (WiFi.localIP()[0] != 0));
+    // Read fresh millis() and use signed wrap-safe diff so cross-task staConnAt > nowMs
+    // can NEVER underflow uint32_t to 0xFFFFFFFF and falsely verify at 0 ms!
+    const uint32_t checkNowMs = millis();
     const bool l2PasswordVerified =
-        staLinkConnected_ &&
+        snapStaLink &&
         (staConnAt != 0) &&
-        (uint32_t(nowMs - staConnAt) >= WIFI_L2_CONFIRM_HOLD_MS) &&
-        (authFailCount_ == 0);
+        (static_cast<int32_t>(checkNowMs - staConnAt) >=
+         static_cast<int32_t>(WIFI_L2_CONFIRM_HOLD_MS)) &&
+        (snapAuthFail == 0);
 
     if (gotValidIp || l2PasswordVerified) {
       finalizeWifiTestSuccess(
@@ -1084,12 +1175,14 @@ void ProvisioningPairingManager::serviceProvisioningPortal(
         wifiTestActionAtMs_      = nowMs;  // Track Pure-STA phase start time
         connectProfileIdx_       = 0;
         pureStaRetryUsed_        = false;
+        portENTER_CRITICAL(&wifiEvtMux_);
         lastStaDisconnectReason_ = 0;
         staDisconnectCount_      = 0;
         loggedDisconnectCount_   = 0;
         authFailCount_           = 0;
         authExpireCount_         = 0;
         noApCount_               = 0;
+        portEXIT_CRITICAL(&wifiEvtMux_);
         launchWifiConnectAttempt(0, true);
         return;
       }
@@ -1100,12 +1193,14 @@ void ProvisioningPairingManager::serviceProvisioningPortal(
         wifiTestActionAtMs_      = nowMs;
         connectProfileIdx_       = 0;
         pureStaRetryUsed_        = false;
+        portENTER_CRITICAL(&wifiEvtMux_);
         lastStaDisconnectReason_ = 0;
         staDisconnectCount_      = 0;
         loggedDisconnectCount_   = 0;
         authFailCount_           = 0;
         authExpireCount_         = 0;
         noApCount_               = 0;
+        portEXIT_CRITICAL(&wifiEvtMux_);
         launchWifiConnectAttempt(0, true);
         return;
       }

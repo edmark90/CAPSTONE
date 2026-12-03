@@ -9,14 +9,17 @@ import android.os.Looper
 import android.os.SystemClock
 import android.widget.Toast
 import com.example.smartplantcare.R
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Detects whether the device has internet and whether that connection is
@@ -39,9 +42,11 @@ object NetworkMonitor {
     private const val TOAST_COOLDOWN_MS = 10000L
 
     private var appContext: Context? = null
-    private var lastProbeAt = 0L
-    private var lastSlow    = false
-    private var lastToastAt = 0L
+    @Volatile private var lastProbeAt = 0L
+    @Volatile private var lastSlow    = false
+    @Volatile private var lastToastAt = 0L
+    private val probeInFlight = AtomicBoolean(false)
+    private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _isOnlineFlow = MutableStateFlow(true)
     val isOnlineFlow: StateFlow<Boolean> = _isOnlineFlow.asStateFlow()
@@ -136,26 +141,32 @@ object NetworkMonitor {
     }
 
     /**
-     * If the device IS online but the connection is slow/unstable, shows a
-     * "Unstable connection" toast. Does nothing when there is no internet.
+     * Non-blocking check: if the device IS online but the connection is slow/unstable,
+     * shows an "Unstable connection" toast asynchronously without delaying caller workflows.
      */
-    suspend fun notifyIfUnstable() {
+    fun notifyIfUnstable() {
         val ctx = appContext ?: return
         if (!isOnline()) return
 
         val now = SystemClock.elapsedRealtime()
         val useCache = lastProbeAt != 0L && (now - lastProbeAt) < CACHE_TTL_MS
-        val slow = if (useCache) {
-            lastSlow
-        } else {
-            val result = withContext(Dispatchers.IO) { probeLatency() }
-            lastSlow = result
-            lastProbeAt = SystemClock.elapsedRealtime()
-            result
+        if (useCache) {
+            if (lastSlow) showUnstableToast(ctx)
+            return
         }
+        if (!probeInFlight.compareAndSet(false, true)) return
 
-        if (slow) {
-            showUnstableToast(ctx)
+        monitorScope.launch {
+            try {
+                val slow = probeLatency()
+                lastSlow = slow
+                lastProbeAt = SystemClock.elapsedRealtime()
+                if (slow && isOnline()) {
+                    showUnstableToast(ctx)
+                }
+            } finally {
+                probeInFlight.set(false)
+            }
         }
     }
 
@@ -163,7 +174,7 @@ object NetworkMonitor {
     private suspend fun probeLatency(): Boolean {
         return try {
             val start = SystemClock.elapsedRealtime()
-            val succeeded = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+            val probeResult = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
                 val url = URL("https://connectivitycheck.gstatic.com/generate_204")
                 val conn = url.openConnection() as HttpURLConnection
                 try {
@@ -175,11 +186,12 @@ object NetworkMonitor {
                 } finally {
                     conn.disconnect()
                 }
-            } ?: false
+            }
             val elapsed = SystemClock.elapsedRealtime() - start
-            succeeded && elapsed >= SLOW_THRESHOLD_MS
+            // Treat timeout (null) or non-2xx or slow response as unstable
+            probeResult != true || elapsed >= SLOW_THRESHOLD_MS
         } catch (e: Exception) {
-            true // probe itself failed quickly -> likely unstable
+            true // probe itself failed -> likely unstable
         }
     }
 

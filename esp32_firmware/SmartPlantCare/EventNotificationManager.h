@@ -44,6 +44,6 @@ class EventNotificationManager {
   uint32_t          sequence_       = 0;
   uint32_t          droppedCount_   = 0;
   uint32_t          ownershipEpoch_ = 0;
-  char              deviceId_[24]   = "spc-unit-0001";
-  char              bootId_[24]     = "boot-0";
+  char              deviceId_[28]   = "spc-unit-0001";
+  char              bootId_[28]     = "boot-0";
 };

@@ -216,7 +216,7 @@ object DiseaseRepository {
         // Unrecognized / Low Confidence Fallback
         "Unrecognized" to DiseaseResult(
             diseaseName = "Image Unrecognized (Low Confidence)",
-            description = "The AI model cannot confidently identify the plant or disease. Confidence is below 60%.",
+            description = "The AI model cannot confidently identify the plant or disease. Confidence is below ${(AIConfig.DISEASE_CONFIDENCE_THRESHOLD * 100).toInt()}%.",
             causes = "The plant or disease may not be in the system's database, or the image conditions are not optimal.",
             treatment = "Try capturing the photo again with the leaf clearly visible, centered, and evenly lit.",
             preventionTips = "Clean the camera lens, hold steady in bright indirect natural light, and tap to focus before capturing.",
@@ -226,7 +226,7 @@ object DiseaseRepository {
 
     private val unrecognizedResult = DiseaseResult(
         diseaseName = "Image Unrecognized (Low Confidence)",
-        description = "The AI model cannot confidently identify the plant or disease. Confidence is below 60%.",
+        description = "The AI model cannot confidently identify the plant or disease. Confidence is below ${(AIConfig.DISEASE_CONFIDENCE_THRESHOLD * 100).toInt()}%.",
         causes = "The plant or disease may not be in the system's database, or the image conditions are not optimal.",
         treatment = "Try capturing the photo again with the leaf clearly visible, centered, and evenly lit.",
         preventionTips = "Clean the camera lens, hold steady in bright indirect natural light, and tap to focus before capturing.",

@@ -52,10 +52,11 @@ fun SmartPlantCareSplashScreen(
     onSplashFinished: () -> Unit = {}
 ) {
 
-    val activity = LocalContext.current as Activity
+    val activity = LocalContext.current as? Activity
+    val currentOnSplashFinished by rememberUpdatedState(onSplashFinished)
 
-    SideEffect {
-        SystemUiController.hideSystemBars(activity)
+    LaunchedEffect(activity) {
+        activity?.let { SystemUiController.hideSystemBars(it) }
     }
     var phase by remember { mutableStateOf(SplashPhase.IDLE) }
 
@@ -108,7 +109,7 @@ fun SmartPlantCareSplashScreen(
         delay(100)
         phase = SplashPhase.FADE_OUT
         delay(300)
-        onSplashFinished()
+        currentOnSplashFinished()
     }
 
     Box(

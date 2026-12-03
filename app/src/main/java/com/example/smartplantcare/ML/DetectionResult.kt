@@ -52,7 +52,7 @@ sealed class DetectionResult {
      * Returns true if plant identification was successful (regardless of disease result).
      */
     val isPlantIdentified: Boolean
-        get() = this is PlantAccepted || this is DiseaseAccepted
+        get() = this is PlantAccepted || this is DiseaseAccepted || this is DiseaseRejected
 
     /**
      * Returns the plant prediction if available, null otherwise.

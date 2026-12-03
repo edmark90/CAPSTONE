@@ -98,7 +98,8 @@ constexpr uint8_t  RESERVOIR_REFILL_CONFIRM_SAMPLES    = 3;      // 3 consecutiv
 constexpr uint32_t RESERVOIR_REFILL_BANNER_MS          = 12000;  // Hold REFILL_CONFIRMED display state for 12 s
 constexpr uint32_t RESERVOIR_FIRST_REMINDER_MS         = 3600000UL;   // 60 minutes first empty reminder
 constexpr uint32_t RESERVOIR_REPEAT_REMINDER_MS        = 10800000UL;  // 180 minutes subsequent empty reminders
-constexpr uint32_t ULTRASONIC_ECHO_TIMEOUT_US          = 15000;  // 15 ms (~250 cm max) bounded pulseIn
+constexpr uint32_t ULTRASONIC_ECHO_TIMEOUT_US          = 4000;   // 4 ms (~27 in max, >2x 12 in cap) bounded pulseIn
+constexpr uint32_t INTERVAL_RESERVOIR_PING_MS          = 100;    // >=100 ms acoustic settle between HC-SR04 pings
 
 // ─── Soil Moisture Default Calibration & Per-Crop Thresholds ─────────────────
 constexpr int      DEFAULT_SOIL_DRY_RAW              = 3250;
@@ -118,7 +119,7 @@ constexpr float    DEFAULT_EGGPLANT_STOP_PCT         = 58.0f;
 // ─── Irrigation Valve, Pump, Pulse & Cooldown Timings (Strictly Milliseconds)
 // Evaluated for ~1.2-2.0 L/min 5V pump + 6mm drip tubing + potted vegetable root zones,
 // and 100% aligned with Firebase RTDB .validate rule (1000 ms <= durationMs <= 15000 ms).
-constexpr uint32_t VALVE_OPEN_SETTLE_MS              = 150;    // Valve ON -> 150 ms lead -> Pump ON
+constexpr uint32_t VALVE_OPEN_SETTLE_MS              = 1000;   // Valve ON -> 1000 ms (1s) lead -> Pump ON
 constexpr uint32_t PUMP_STOP_SETTLE_MS               = 250;    // Pump OFF -> 250 ms pressure relief -> Valve OFF
 constexpr uint32_t MIN_VALID_PULSE_MS                = 1000;   // Minimum valid watering pulse (1.0 s)
 constexpr uint32_t DEFAULT_WATER_PULSE_MS            = 4000;   // Default supervised pulse (4.0 s = 4000 ms)

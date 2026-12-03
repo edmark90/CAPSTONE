@@ -344,8 +344,10 @@ fun SignUpScreen(
                         ),
                         keyboardActions = KeyboardActions(
                             onDone = {
-                                focusManager.clearFocus()
-                                onSignUp(fullName, email, password)
+                                if (!isLoading) {
+                                    focusManager.clearFocus()
+                                    onSignUp(fullName, email, password)
+                                }
                             }
                         ),
                         shape                = RoundedCornerShape(16.dp),

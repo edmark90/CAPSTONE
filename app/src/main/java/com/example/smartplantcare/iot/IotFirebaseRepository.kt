@@ -8,6 +8,7 @@ import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
@@ -42,6 +43,21 @@ class IotFirebaseRepository {
         private const val RTDB_URL =
             "https://smartplantcare-7c3e5-default-rtdb.asia-southeast1.firebasedatabase.app"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val serverOffsetLock = Any()
+        @Volatile private var hasAuthoritativeRtdbOffset: Boolean = false
+        @Volatile private var serverOffsetListenerAttached: Boolean = false
+
+        private fun isCallableUnavailableError(err: Throwable): Boolean {
+            if (err is FirebaseFunctionsException) {
+                return err.code == FirebaseFunctionsException.Code.NOT_FOUND ||
+                    err.code == FirebaseFunctionsException.Code.UNIMPLEMENTED ||
+                    err.code == FirebaseFunctionsException.Code.UNAVAILABLE
+            }
+            val msg = err.message.orEmpty()
+            return msg.contains("NOT_FOUND", ignoreCase = true) ||
+                msg.contains("UNIMPLEMENTED", ignoreCase = true) ||
+                msg.contains("UNAVAILABLE", ignoreCase = true)
+        }
     }
 
     private val db: FirebaseDatabase = FirebaseDatabase.getInstance(RTDB_URL)
@@ -64,12 +80,9 @@ class IotFirebaseRepository {
         .retryOnConnectionFailure(true)
         .build()
 
-    @Volatile private var hasAuthoritativeRtdbOffset: Boolean = false
-    @Volatile private var serverOffsetListenerAttached: Boolean = false
-
     private fun ensureServerClockOffsetObserver() {
         if (serverOffsetListenerAttached) return
-        synchronized(this) {
+        synchronized(serverOffsetLock) {
             if (serverOffsetListenerAttached) return
             serverOffsetListenerAttached = true
             runCatching {
@@ -82,7 +95,9 @@ class IotFirebaseRepository {
                         IotDomainLogic.updateServerClockOffset(offset)
                     }
 
-                    override fun onCancelled(error: DatabaseError) = Unit
+                    override fun onCancelled(error: DatabaseError) {
+                        Log.w(TAG, "serverTimeOffset observer cancelled: ${error.message}")
+                    }
                 })
             }
         }
@@ -267,7 +282,9 @@ class IotFirebaseRepository {
             }
 
             override fun onCancelled(error: DatabaseError) {
-                trySend(emptyList())
+                // Do not emit emptyList() on transient auth/network cancellations so UI never wipes cached links
+                Log.w(TAG, "observeUserDevices cancelled: ${error.message}")
+                close()
             }
         }
         ref.addValueEventListener(listener)
@@ -387,7 +404,9 @@ class IotFirebaseRepository {
             }
 
             override fun onCancelled(error: DatabaseError) {
-                trySend(null)
+                // Do not emit null on transient cancellations so UI does not falsely wipe live device state
+                Log.w(TAG, "observeDevice($deviceId) cancelled: ${error.message}")
+                close()
             }
         }
         ref.addValueEventListener(listener)
@@ -578,6 +597,38 @@ class IotFirebaseRepository {
                 )
                 Log.d(TAG, "fetchDeviceSnapshotViaRest(full, id=$deviceId): completed in ${resp.durationMs}ms (${trimmed.length} bytes)")
                 parsed
+            }
+        }
+    }
+
+    /**
+     * Lightweight single-node authenticated REST read for `/devices/{deviceId}/commandResults/{commandId}`.
+     * Used by the pending-command watchdog so ACK/completion transitions are never delayed by WebSocket lag
+     * or full-snapshot fetches.
+     */
+    suspend fun fetchCommandResultViaRest(
+        deviceId: String,
+        commandId: String
+    ): Result<CommandResult?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeId = commandId.trim()
+            if (safeId.isEmpty()) return@runCatching null
+            val resp = executeAuthenticatedRest("GET", "/devices/$deviceId/commandResults/$safeId.json")
+            if (resp.code !in 200..299) {
+                throw IllegalStateException("Firebase REST commandResult returned HTTP ${resp.code}")
+            }
+            val trimmed = resp.body.trim()
+            if (trimmed.isEmpty() || trimmed == "null" || !trimmed.startsWith("{")) {
+                null
+            } else {
+                val cj = JSONObject(trimmed)
+                val cid = cj.str("commandId", safeId).ifBlank { safeId }
+                CommandResult(
+                    commandId = cid,
+                    state = cj.str("state", ""),
+                    reason = cj.str("reason", ""),
+                    updatedAt = cj.lng("updatedAt", 0L)
+                )
             }
         }
     }
@@ -1084,7 +1135,7 @@ class IotFirebaseRepository {
         cropSlug: String? = null,
         durationMs: Long? = null
     ): Result<String> = runCatching {
-        val now = System.currentTimeMillis()
+        val now = IotDomainLogic.estimatedServerNowMs()
         val expiresAt = now + IotDomainLogic.COMMAND_TTL_MS
         val cmdId = IotDomainLogic.generateDeterministicCommandId(
             uid = requestedByUid,
@@ -1152,8 +1203,10 @@ class IotFirebaseRepository {
     }
 
     suspend fun updateDeviceConfig(deviceId: String, config: DeviceConfig): Result<Unit> = runCatching {
-        val fullGap = config.reservoirFullGapIn.coerceIn(0.6f, config.reservoirEmptyGapIn - 0.5f)
-        val emptyGap = config.reservoirEmptyGapIn.coerceIn(3.0f, 12.0f)
+        val (fullGap, emptyGap) = IotDomainLogic.clampReservoirGapRange(
+            config.reservoirFullGapIn,
+            config.reservoirEmptyGapIn
+        )
 
         val map = mapOf(
             "mode" to if (config.mode.equals("INDOOR", true)) "INDOOR" else "OUTDOOR",
@@ -1242,8 +1295,10 @@ class IotFirebaseRepository {
         val explicitDeviceId = if (parts.size == 2) parts[0].trim() else null
         val inviteCode = (if (parts.size == 2) parts[1] else parts[0]).trim().uppercase()
 
-        // 0. Prefer trusted backend Cloud Function for atomic single-use invite redemption
-        val callableAttempt = runCatching {
+        // 0. Prefer trusted backend Cloud Function for atomic single-use invite redemption.
+        // Only fall back to Spark direct RTDB when Cloud Functions are undeployed/unavailable;
+        // real business rejections (expired, already used, permission denied) must propagate!
+        val callableRes = runCatching {
             val payload = mutableMapOf<String, Any>("inviteCode" to inviteCode)
             if (!explicitDeviceId.isNullOrBlank()) payload["deviceId"] = explicitDeviceId
             val res = FirebaseFunctions.getInstance()
@@ -1253,9 +1308,17 @@ class IotFirebaseRepository {
             val map = res.data as? Map<*, *>
             val devId = map?.get("deviceId") as? String
             devId?.takeIf { it.isNotBlank() }
-        }.getOrNull()
-        if (!callableAttempt.isNullOrBlank()) {
-            return@runCatching callableAttempt
+        }
+        if (callableRes.isSuccess) {
+            val devId = callableRes.getOrNull()
+            if (!devId.isNullOrBlank()) {
+                return@runCatching devId
+            }
+        } else {
+            val err = callableRes.exceptionOrNull()
+            if (err != null && !isCallableUnavailableError(err)) {
+                throw err
+            }
         }
 
         var targetDeviceId: String? = explicitDeviceId
@@ -1300,6 +1363,15 @@ class IotFirebaseRepository {
         }
         if (expiresAt > 0L && now > expiresAt) {
             error("This invite code has expired. Ask the owner for a new code.")
+        }
+
+        // Verify the device is actively OWNED in Spark fallback mode before redeeming
+        val metaState = runCatching {
+            rootRef.child("devices").child(resolvedDevId).child("meta").child("ownershipState")
+                .get().await().getValue(String::class.java)
+        }.getOrNull()
+        if (!metaState.isNullOrBlank() && !metaState.equals("OWNED", ignoreCase = true)) {
+            error("This plant box is no longer active.")
         }
 
         // 1. Mark invite accepted in /sharedInvites AND in /devices/$resolvedDevId/acl/invitations
@@ -1362,6 +1434,24 @@ class IotFirebaseRepository {
         val currentAuth = FirebaseAuth.getInstance().currentUser
         val currentAuthUid = currentAuth?.uid
             ?: throw IllegalStateException("Not authenticated")
+
+        // Prefer trusted Blaze Cloud Function (dispatches FCM push + atomic revocation) when deployed;
+        // fall back to Spark direct RTDB rules only when callable is unavailable.
+        val callableRes = runCatching {
+            FirebaseFunctions.getInstance()
+                .getHttpsCallable("revokeMemberAccess")
+                .call(mapOf("deviceId" to deviceId, "targetUid" to targetUid))
+                .await()
+        }
+        if (callableRes.isSuccess) {
+            Log.i(TAG, "Cloud Function revokeMemberAccess committed for $targetUid on $deviceId")
+            return@runCatching
+        } else {
+            val err = callableRes.exceptionOrNull()
+            if (err != null && !isCallableUnavailableError(err)) {
+                throw err
+            }
+        }
 
         // Case 1: Shared member leaving the plant box on their own
         if (targetUid == currentAuthUid) {
@@ -1462,6 +1552,18 @@ class IotFirebaseRepository {
 
         // Execute strictly in permission-valid order BEFORE removing ownerUid from /meta and /acl!
         val restSucceeded = runCatching {
+            // 0. Collect existing invite codes so we also purge orphaned root /sharedInvites/{code} entries
+            val inviteCodesToClean = runCatching {
+                val invResp = executeAuthenticatedRest("GET", "/devices/$deviceId/acl/invitations.json?shallow=true", requireAuth = true)
+                if (invResp.code in 200..299 && invResp.body.trim().startsWith("{")) {
+                    val obj = JSONObject(invResp.body.trim())
+                    buildList {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) add(keys.next())
+                    }
+                } else emptyList()
+            }.getOrDefault(emptyList())
+
             // 1. Clean 7-day history, pending commands, invitations, and shared members while still Owner
             coroutineScope {
                 val histJob = async {
@@ -1472,6 +1574,13 @@ class IotFirebaseRepository {
                 }
                 val invJob = async {
                     executeAuthenticatedRest("DELETE", "/devices/$deviceId/acl/invitations.json", requireAuth = true)
+                }
+                val sharedInvJobs = inviteCodesToClean.map { code ->
+                    async {
+                        runCatching {
+                            executeAuthenticatedRest("DELETE", "/sharedInvites/$code.json", requireAuth = true)
+                        }
+                    }
                 }
                 val photoJob = async {
                     executeAuthenticatedRest("DELETE", "/devices/$deviceId/cropPhotos.json", requireAuth = true)
@@ -1485,6 +1594,7 @@ class IotFirebaseRepository {
                 histJob.await()
                 cmdJob.await()
                 invJob.await()
+                sharedInvJobs.forEach { it.await() }
                 photoJob.await()
                 memJobs.forEach { it.await() }
             }
@@ -1509,12 +1619,21 @@ class IotFirebaseRepository {
             )
             if (metaResp.code !in 200..299) error("Unclaim meta PATCH HTTP ${metaResp.code}")
 
-            // 3. Remove owner's own ACL & device link LAST
+            // 3. Remove owner's own ACL & device link LAST (verify critical deletes succeed)
             if (ownerUid.isNotBlank()) {
-                executeAuthenticatedRest("DELETE", "/devices/$deviceId/acl/members/$ownerUid.json", requireAuth = true)
-                executeAuthenticatedRest("DELETE", "/users/$ownerUid/devices/$deviceId.json", requireAuth = true)
+                val memDel = executeAuthenticatedRest("DELETE", "/devices/$deviceId/acl/members/$ownerUid.json", requireAuth = true)
+                val linkDel = executeAuthenticatedRest("DELETE", "/users/$ownerUid/devices/$deviceId.json", requireAuth = true)
+                if (memDel.code !in 200..299 && memDel.code != 404) {
+                    Log.w(TAG, "Unclaim owner member DELETE HTTP ${memDel.code}")
+                }
+                if (linkDel.code !in 200..299 && linkDel.code != 404) {
+                    error("Unclaim user link DELETE HTTP ${linkDel.code}")
+                }
             }
-            executeAuthenticatedRest("DELETE", "/devices/$deviceId/acl/ownerUid.json", requireAuth = true)
+            val aclOwnerDel = executeAuthenticatedRest("DELETE", "/devices/$deviceId/acl/ownerUid.json", requireAuth = true)
+            if (aclOwnerDel.code !in 200..299 && aclOwnerDel.code != 404) {
+                error("Unclaim acl/ownerUid DELETE HTTP ${aclOwnerDel.code}")
+            }
             true
         }.getOrDefault(false)
 
@@ -1641,7 +1760,8 @@ class IotFirebaseRepository {
             }
 
             override fun onCancelled(error: DatabaseError) {
-                trySend(emptyMap())
+                Log.w(TAG, "observeDeviceHistory($deviceId) cancelled: ${error.message}")
+                close()
             }
         }
         ref.addValueEventListener(listener)
@@ -1695,7 +1815,8 @@ class IotFirebaseRepository {
             }
 
             override fun onCancelled(error: DatabaseError) {
-                trySend(emptyMap())
+                Log.w(TAG, "observeDeviceMinuteDay($deviceId, $dateKey) cancelled: ${error.message}")
+                close()
             }
         }
         ref.addValueEventListener(listener)
@@ -1740,6 +1861,33 @@ class IotFirebaseRepository {
         runCatching {
             var removed = 0
             for (bucket in listOf("days", "minuteDays")) {
+                // Use lightweight ?shallow=true REST query so we only fetch date keys, not 7 days of telemetry payloads
+                val shallowResp = runCatching {
+                    executeAuthenticatedRest(
+                        method = "GET",
+                        pathWithJsonAndOptionalQuery = "/deviceHistory/$deviceId/$bucket.json?shallow=true",
+                        requireAuth = true
+                    )
+                }.getOrNull()
+                if (shallowResp != null && shallowResp.code in 200..299) {
+                    val trimmed = shallowResp.body.trim()
+                    if (trimmed.startsWith("{")) {
+                        val keysObj = JSONObject(trimmed)
+                        val keys = keysObj.keys()
+                        while (keys.hasNext()) {
+                            val dateKey = keys.next()
+                            if (dateKey.length == 10 && dateKey < cutoffDateKey) {
+                                val del = executeAuthenticatedRest(
+                                    method = "DELETE",
+                                    pathWithJsonAndOptionalQuery = "/deviceHistory/$deviceId/$bucket/$dateKey.json",
+                                    requireAuth = true
+                                )
+                                if (del.code in 200..299) removed++
+                            }
+                        }
+                    }
+                    continue
+                }
                 val bucketRef = rootRef.child("deviceHistory").child(deviceId).child(bucket)
                 val snap = bucketRef.get().await()
                 for (dayChild in snap.children) {
@@ -2145,7 +2293,25 @@ class IotFirebaseRepository {
                 put("lightLowPct", snapshot.config.lightLowPct.toDouble())
                 put("buzzerMuted", snapshot.config.buzzerMuted)
                 put("physicalLoadsEnabled", snapshot.config.physicalLoadsEnabled)
+                put("crops", JSONObject().apply {
+                    put("tomato", JSONObject(cropConfigToMap(snapshot.config.tomato)))
+                    put("chili", JSONObject(cropConfigToMap(snapshot.config.chili)))
+                    put("eggplant", JSONObject(cropConfigToMap(snapshot.config.eggplant)))
+                })
             })
+            if (snapshot.cropPhotos.isNotEmpty()) {
+                put("cropPhotos", JSONObject().apply {
+                    for ((slug, photo) in snapshot.cropPhotos) {
+                        put(slug, JSONObject().apply {
+                            put("url", photo.url)
+                            put("publicId", photo.publicId)
+                            put("updatedAt", photo.updatedAt)
+                            put("updatedByUid", photo.updatedByUid)
+                            put("updatedByName", photo.updatedByName)
+                        })
+                    }
+                })
+            }
         }.toString()
     }
 
@@ -2162,16 +2328,19 @@ class IotFirebaseRepository {
         }.getOrNull()
     }
 
-    private fun cropConfigToMap(c: CropZoneConfig): Map<String, Any> = mapOf(
-        "enabled" to c.enabled,
-        "dryRaw" to c.dryRaw.coerceIn(500, 4000),
-        "wetRaw" to c.wetRaw.coerceIn(300, 3500),
-        "startPct" to c.startPct.coerceIn(10f, 80f),
-        "stopPct" to c.stopPct.coerceIn(c.startPct + 5f, 95f),
-        "pulseMs" to IotDomainLogic.clampPulseDurationMs(c.pulseMs),
-        "maxRuntimeMs" to c.maxRuntimeMs.coerceIn(4000L, 15000L),
-        "cooldownMs" to c.cooldownMs.coerceIn(30000L, 900000L)
-    )
+    private fun cropConfigToMap(c: CropZoneConfig): Map<String, Any> {
+        val (clampedStart, clampedStop) = IotDomainLogic.clampCropMoistureRange(c.startPct, c.stopPct)
+        return mapOf(
+            "enabled" to c.enabled,
+            "dryRaw" to c.dryRaw.coerceIn(500, 4000),
+            "wetRaw" to c.wetRaw.coerceIn(300, 3500),
+            "startPct" to clampedStart,
+            "stopPct" to clampedStop,
+            "pulseMs" to IotDomainLogic.clampPulseDurationMs(c.pulseMs),
+            "maxRuntimeMs" to c.maxRuntimeMs.coerceIn(4000L, 15000L),
+            "cooldownMs" to c.cooldownMs.coerceIn(30000L, 900000L)
+        )
+    }
 
     private fun defaultConfigMap(): Map<String, Any> = mapOf(
         "mode" to "OUTDOOR",

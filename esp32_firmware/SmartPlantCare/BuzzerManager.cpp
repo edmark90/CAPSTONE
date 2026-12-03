@@ -78,7 +78,7 @@ void BuzzerManager::service(uint32_t nowMs) {
   }
 
   if (outputOn_) {
-    if (uint32_t(nowMs - phaseStartedAtMs_) >= activeOnMs_) {
+    if (static_cast<int32_t>(nowMs - phaseStartedAtMs_) >= static_cast<int32_t>(activeOnMs_)) {
       setHardwareOutput(false);
       phaseStartedAtMs_ = nowMs;
       if (remainingPulses_ == 0) {
@@ -86,7 +86,7 @@ void BuzzerManager::service(uint32_t nowMs) {
       }
     }
   } else if (remainingPulses_ > 0) {
-    if (uint32_t(nowMs - phaseStartedAtMs_) >= activeGapMs_) {
+    if (static_cast<int32_t>(nowMs - phaseStartedAtMs_) >= static_cast<int32_t>(activeGapMs_)) {
       --remainingPulses_;
       phaseStartedAtMs_ = nowMs;
       setHardwareOutput(true);
