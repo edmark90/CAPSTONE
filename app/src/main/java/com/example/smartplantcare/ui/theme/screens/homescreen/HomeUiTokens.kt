@@ -36,7 +36,8 @@ object HomeColors {
 
     val TextPrimary = Color(0xFF111827)
     val TextSecondary = Color(0xFF4B5563)
-    val TextMuted = Color(0xFF9CA3AF)
+    // WCAG AA compliant (>= 4.5:1 on SurfaceWhite and PageBg)
+    val TextMuted = Color(0xFF6B7280)
 
     val SuccessGreen = Color(0xFF059669)
     val SuccessBg = Color(0xFFECFDF5)
@@ -46,12 +47,48 @@ object HomeColors {
 
     val WarningAmber = Color(0xFFD97706)
     val WarningBg = Color(0xFFFFFBEB)
+    // High-contrast dark amber badge fill (>= 7:1 contrast with white text)
+    val WarningBadgeBg = Color(0xFF92400E)
 
     val WaterBlue = Color(0xFF0284C7)
     val WaterBg = Color(0xFFF0F9FF)
 
     val PlaceholderBg = Color(0xFFEFF3F0)
-    val NavInactive = Color(0xFF94A39D)
+    // WCAG AA compliant inactive navigation tint (>= 4.5:1 on SurfaceWhite)
+    val NavInactive = Color(0xFF64746E)
+
+    // Semantic surface tints & interactive controls
+    val SwitchTrackUnchecked = Color(0xFFCDD4CD)
+    val CameraFlashActive = Color(0xFFF59E0B)
+    val SubtleRedTint = Color(0xFFFFF5F5)
+    val SubtleMintTint = Color(0xFFF1F9F4)
+    val SubtleBlueTint = Color(0xFFF4FAFF)
+    val SlateTrack = Color(0xFFCBD5E1)
+
+    // On-dark botanical hero tokens (hue-tinted rather than flat gray)
+    val HeroSurfaceTint = Color(0x16FFFFFF)
+    val HeroHairline = Color(0x24FFFFFF)
+    val HeroOnDarkMuted = Color(0xFFD1FAE5)
+    val HeroStatusErrorText = Color(0xFFFCA5A5)
+    val HeroStatusErrorBg = Color(0x33DC2626)
+    val HeroWaterAccent = Color(0xFF7DD3FC)
+    val HeroLightAccent = Color(0xFFFDE047)
+    val HeroTempAccent = Color(0xFFFCA5A5)
+
+    // Semantic chart & crop zone tokens
+    val ChartSoil = Color(0xFF10B981)
+    val ChartTemp = Color(0xFFE11D48)
+    val ChartHumidity = Color(0xFF0284C7)
+    val ChartLight = Color(0xFFD97706)
+    val ChartTank = Color(0xFF0EA5E9)
+    val ChartRain = Color(0xFF4F46E5)
+    val ChartChili = Color(0xFFDC2626)
+    val ChartEggplant = Color(0xFF7C3AED)
+
+    // Soft radar / pairing rings derived from sage surface palette
+    val RadarRingOuter = Color(0xFFE3F2E9)
+    val RadarRingMid = Color(0xFFCDE7D7)
+    val RadarRingInner = Color(0xFFB5DBC5)
 }
 
 object HomeDimens {
@@ -66,9 +103,17 @@ object HomeDimens {
     /** Extra bottom clearance so scrollable tabs never hide content behind FloatingBottomBar. */
     val BottomBarClearance = 116.dp
 
-    /** Standardized corner radii across cards, controls, and inline tags. */
+    /** Minimum accessible touch target size per Android Material 3 guidelines. */
+    val TouchTargetMin = 48.dp
+    /** Standard visual container size for top-bar back and action icons inside a 48dp hit box. */
+    val TopBarIconSize = 40.dp
+    /** Standard hairline border width for light cards and controls. */
+    val BorderWidth = 1.dp
+
+    /** Standardized corner radii across cards, dialogs, controls, and inline tags. */
     val RadiusCard = 18.dp
     val RadiusHero = 22.dp
+    val RadiusDialog = 22.dp
     val RadiusControl = 12.dp
     val RadiusTag = 8.dp
 }
