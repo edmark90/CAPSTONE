@@ -57,7 +57,7 @@ constexpr uint32_t INTERVAL_LCD_REFRESH_MS  = 500;    // 500 ms flicker-free LCD
 constexpr uint32_t INTERVAL_LCD_PAGE_MS     = 3500;   // 3.5 s calm LCD normal monitoring rotation
 
 // ─── Background Cloud Worker Cadences (Core 0 — Isolated from Irrigation) ────
-constexpr uint32_t INTERVAL_TELEMETRY_MS            = 4000;   // 4.0 s Firebase telemetry snapshot
+constexpr uint32_t INTERVAL_TELEMETRY_MS            = 3000;   // 3.0 s Firebase telemetry snapshot
 constexpr uint32_t INTERVAL_COMMAND_POLL_MS         = 2000;   // 2.0 s responsive manual/emergency poll
 constexpr uint32_t INTERVAL_CONFIG_POLL_MS          = 15000;  // 15.0 s staggered Firebase /config sync
 constexpr uint32_t INTERVAL_META_POLL_MS            = 12000;  // 12.0 s Firebase /meta sync
@@ -166,9 +166,11 @@ constexpr size_t   CMD_REPORT_QUEUE_CAPACITY         = 8;
 constexpr size_t   INBOUND_CMD_QUEUE_CAPACITY        = 6;
 constexpr uint32_t WIFI_RECONNECT_MIN_MS             = 5000;
 constexpr uint32_t WIFI_RECONNECT_MAX_MS             = 60000;
-constexpr uint32_t HTTP_TIMEOUT_MS                   = 3200;
+constexpr uint32_t HTTP_TIMEOUT_MS                   = 3500;
+constexpr uint32_t HTTP_AUTH_TIMEOUT_MS              = 7500;   // Generous cold TLS timeout for Firebase Auth
 constexpr uint32_t HTTP_ACTIVE_WATERING_TIMEOUT_MS   = 2500;
-constexpr uint32_t TLS_HANDSHAKE_TIMEOUT_SEC         = 4;
+constexpr uint32_t TLS_HANDSHAKE_TIMEOUT_SEC         = 5;
+constexpr uint32_t TLS_AUTH_HANDSHAKE_TIMEOUT_SEC    = 8;
 
 // ─── 7-Day Minute & Hourly Historical Monitoring & Retention (Asia/Manila PHT, UTC+8) ─
 constexpr uint8_t  HISTORY_RETENTION_DAYS            = 7;

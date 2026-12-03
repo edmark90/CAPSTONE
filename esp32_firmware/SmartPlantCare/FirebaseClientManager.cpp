@@ -15,7 +15,7 @@
 
 namespace {
 constexpr uint32_t ID_TOKEN_REFRESH_INTERVAL_MS   = 3000000UL;  // Refresh at 50 min
-constexpr uint32_t AUTH_RETRY_BACKOFF_MS          = 15000UL;
+constexpr uint32_t AUTH_RETRY_BACKOFF_MS          = 5000UL;     // Fast 5s retry on transient auth hiccup
 constexpr uint32_t DIRECT_WEATHER_FETCH_PERIOD_MS = 900000UL;   // Every 15 min
 constexpr uint32_t DIRECT_WEATHER_RETRY_MS        = 30000UL;    // Retry failed weather fetch after 30s
 constexpr uint32_t WORKER_STACK_BYTES             = 14336UL;    // Dedicated 14 KB stack for TLS + JSON on Core 0
@@ -774,7 +774,7 @@ bool FirebaseClientManager::ensureValidAuth(uint32_t nowMs, const Core1ToCore0Sn
     authReadyFlag_ = false;
     return false;
   }
-  if (wifiConnectedAtMs_ == 0 || uint32_t(nowMs - wifiConnectedAtMs_) < 3000UL) {
+  if (wifiConnectedAtMs_ == 0 || uint32_t(nowMs - wifiConnectedAtMs_) < 1200UL) {
     return false;
   }
   if (strncmp(Secrets::FIREBASE_RTDB_BASE_URL, "https://YOUR_", 13) == 0) {
@@ -950,7 +950,8 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs,
           String("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=") +
           Secrets::FIREBASE_WEB_API_KEY;
       String resp;
-      if (httpRequestJson("POST", signUpUrl, "{\"returnSecureToken\":true}", resp, snap.actuatorBusy)) {
+      int anonHttpCode = 0;
+      if (httpRequestJson("POST", signUpUrl, "{\"returnSecureToken\":true}", resp, snap.actuatorBusy, &anonHttpCode)) {
         JsonDocument doc;
         if (deserializeJson(doc, resp) == DeserializationError::Ok) {
           const char* tok    = doc["idToken"] | "";
@@ -968,7 +969,9 @@ bool FirebaseClientManager::requestAnonymousOrSparkAuth(uint32_t nowMs,
             return true;
           }
         }
-      } else if (WiFi.status() == WL_CONNECTED) {
+      } else if (anonHttpCode == 400 || anonHttpCode == 403) {
+        // Only disable anonymous auth fallback on explicit server rejection (e.g. OPERATION_NOT_ALLOWED),
+        // NEVER on transient network/TLS timeouts (code <= 0)!
         anonAuthUnsupported_ = true;
       }
     }
@@ -1935,19 +1938,27 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
     resetRtdbConnection();
   }
 
+  const bool isFirebaseAuthHost =
+      isHttps && (url.indexOf("googleapis.com") >= 0);
+  const uint32_t nonRtdbTimeoutMs =
+      (isFirebaseAuthHost && !actuatorBusy) ? Config::HTTP_AUTH_TIMEOUT_MS : effectiveTimeoutMs;
+  const uint32_t nonRtdbTlsSec =
+      (isFirebaseAuthHost && !actuatorBusy) ? Config::TLS_AUTH_HANDSHAKE_TIMEOUT_SEC
+                                            : Config::TLS_HANDSHAKE_TIMEOUT_SEC;
+
   WiFiClient       plainClient;
   WiFiClientSecure secureClient;
   HTTPClient       http;
-  http.setTimeout(effectiveTimeoutMs);
+  http.setTimeout(nonRtdbTimeoutMs);
 
   bool began = false;
   if (isHttps) {
     secureClient.setCACert(kSmartPlantCareRootCaPem);
-    secureClient.setHandshakeTimeout(Config::TLS_HANDSHAKE_TIMEOUT_SEC);
-    secureClient.setTimeout(effectiveTimeoutMs / 1000 + 1);
+    secureClient.setHandshakeTimeout(nonRtdbTlsSec);
+    secureClient.setTimeout(nonRtdbTimeoutMs / 1000 + 1);
     began = http.begin(secureClient, url);
   } else {
-    plainClient.setTimeout(effectiveTimeoutMs / 1000 + 1);
+    plainClient.setTimeout(nonRtdbTimeoutMs / 1000 + 1);
     began = http.begin(plainClient, url);
   }
   if (!began) {
@@ -1966,8 +1977,22 @@ bool FirebaseClientManager::httpRequestJson(const char* method,
 
   if (statusCode >= 200 && statusCode < 300) {
     outResponse = http.getString();
+    if (isFirebaseAuthHost) {
+      consecutiveTransportFailures_ = 0;
+      firstTransportFailureAtMs_    = 0;
+    }
     http.end();
     return true;
+  }
+
+  if (statusCode <= 0 && isFirebaseAuthHost) {
+    if (consecutiveTransportFailures_ < 250) {
+      consecutiveTransportFailures_++;
+    }
+    if (firstTransportFailureAtMs_ == 0) {
+      const uint32_t failNow = millis();
+      firstTransportFailureAtMs_ = (failNow == 0) ? 1UL : failNow;
+    }
   }
 
   if (isHttps && (statusCode == 401 || statusCode == 403)) {
