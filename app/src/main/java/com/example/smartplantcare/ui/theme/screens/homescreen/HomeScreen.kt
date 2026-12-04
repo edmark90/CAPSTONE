@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.WbTwilight
+import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Notifications
@@ -86,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -250,7 +252,7 @@ fun HomeScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(HomeColors.PageBg)
+            .background(BotanicalStyle.Background)
     ) {
         LazyColumn(
             modifier = Modifier
@@ -262,7 +264,7 @@ fun HomeScreen(
                 top = HomeDimens.ScreenTopPadding,
                 bottom = HomeDimens.BottomBarClearance + 12.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             // 1. Clean Top Header
             item(key = "home_header") {
@@ -362,108 +364,123 @@ private fun HomeTopHeader(
     onNotificationClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = HomeColors.SurfaceWhite,
-                border = BorderStroke(1.dp, HomeColors.CardBorder),
-                modifier = Modifier.size(46.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-                    Image(
-                        painter = painterResource(id = R.drawable.appslogo2),
-                        contentDescription = "SmartPlantCare",
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(9.dp)),
-                        contentScale = ContentScale.Fit
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = greetingLabel,
-                    fontFamily = HomeInterFont,
-                    fontSize = 12.5.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = HomeColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = userName,
-                    fontFamily = HomeInterFont,
-                    fontSize = 21.sp,
-                    lineHeight = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = HomeColors.ForestDark,
-                    letterSpacing = (-0.4).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = greetingLabel.uppercase(),
+                fontFamily = HomeInterFont,
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.3.sp,
+                color = HomeColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = userName,
+                fontFamily = HomeInterFont,
+                fontSize = 25.sp,
+                lineHeight = 29.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = HomeColors.TextPrimary,
+                letterSpacing = (-0.7).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(12.dp))
 
         Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = HomeColors.SurfaceWhite,
-                border = BorderStroke(1.dp, HomeColors.CardBorder),
-                modifier = Modifier.size(46.dp)
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(HomeColors.SurfaceWhite)
+                    .border(1.dp, HomeColors.CardBorder, CircleShape)
+                    .clickable(onClick = onNotificationClick),
+                contentAlignment = Alignment.Center
             ) {
-                IconButton(onClick = onNotificationClick) {
-                    Icon(
-                        imageVector = if (unreadCount > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
-                        contentDescription = "Notifications",
-                        tint = HomeColors.TextPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                Icon(
+                    imageVector = if (unreadCount > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
+                    contentDescription = "Notifications",
+                    tint = HomeColors.TextPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
             }
 
             if (unreadCount > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = 0.dp, y = 0.dp)
-                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                        .offset(x = (-2).dp, y = 2.dp)
+                        .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
                         .clip(CircleShape)
                         .background(HomeColors.AlertRed)
-                        .border(1.5.dp, HomeColors.PageBg, CircleShape)
-                        .padding(horizontal = 4.dp),
+                        .border(2.dp, HomeColors.PageBg, CircleShape)
+                        .padding(horizontal = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (unreadCount > 99) "99+" else unreadCount.toString(),
                         fontFamily = HomeInterFont,
                         color = Color.White,
-                        fontSize = 10.sp,
+                        fontSize = 9.sp,
+                        lineHeight = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(HomeColors.ForestDark),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = userName.trim().take(1).uppercase().ifBlank { "G" },
+                fontFamily = HomeInterFont,
+                fontSize = 15.sp, lineHeight = 19.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White
+            )
+        }
     }
 }
 
-// ─── 2. Minimalist Botanical Hero Card (Sync + Live/Cached Status + 2x2 Grid) ─
+@Composable
+private fun HomeSectionHeader(
+    title: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(title, fontFamily = HomeInterFont, fontSize = 18.sp, lineHeight = 23.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, color = BotanicalStyle.Ink)
+        if (actionLabel != null && onAction != null) {
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(actionLabel, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.6.sp, color = BotanicalStyle.Green)
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(16.dp), tint = BotanicalStyle.Green)
+            }
+        }
+    }
+}
 
 @Composable
 private fun SmartPlantCareHeroCard(
@@ -478,423 +495,44 @@ private fun SmartPlantCareHeroCard(
     onSyncClick: () -> Unit,
     onOpenMyPlants: () -> Unit
 ) {
-    val isVerifiedLive = isConnected && snapshot != null && !isCachedSnapshot && isDeviceOnline && isPhoneOnline
-    val canDisplayTelemetry = isVerifiedLive
-    val isAuto = snapshot?.config?.autoIrrigationEnabled ?: true
-    val latestHeartbeatMs = snapshot?.let { maxOf(it.status.lastSeenAt, it.telemetry.updatedAt) } ?: 0L
-
-    val boxTitle = if (snapshot != null) {
-        snapshot.meta.displayName.ifBlank { "My Garden Hub" }
-    } else {
-        "Smart Care Hub"
-    }
-
-    val syncStatusSubtitle = when {
-        !isConnected -> "Connect your Smart Care Hub for automated watering"
-        snapshot == null && isSyncing -> "Syncing your Smart Care Hub..."
-        !isPhoneOnline -> "No internet connection • Check Wi-Fi or mobile data"
-        !isVerifiedLive -> {
-            if (latestHeartbeatMs >= 1_700_000_000_000L) {
-                val ageMin = ((nowMs - latestHeartbeatMs) / 60_000L).coerceAtLeast(1L)
-                val ageText = if (ageMin < 60L) "${ageMin}m ago" else "${ageMin / 60L}h ago"
-                "Device offline • Last seen $ageText"
-            } else {
-                "Device offline • Check device power or Wi-Fi"
-            }
-        }
-        else -> {
-            val loc = snapshot?.meta?.locationName?.takeIf { it.isNotBlank() }
-                ?: snapshot?.weather?.locationName?.takeIf { it.isNotBlank() }
-            val diffSec = if (latestHeartbeatMs >= 1_700_000_000_000L) {
-                ((nowMs - latestHeartbeatMs) / 1000L).coerceAtLeast(0L)
-            } else 0L
-            val syncAge = when {
-                diffSec < 8L -> "Live now"
-                diffSec < 60L -> "Updated ${diffSec}s ago"
-                else -> "Updated ${diffSec / 60L}m ago"
-            }
-            if (loc != null) "$loc • $syncAge" else "Live garden status • $syncAge"
-        }
-    }
-
-    val heroGradient = remember {
-        Brush.linearGradient(
-            colors = listOf(
-                HomeColors.HeroGradientStart,
-                HomeColors.HeroGradientMid,
-                HomeColors.HeroGradientEnd
-            )
-        )
-    }
-
-    Surface(
-        shape = RoundedCornerShape(HomeDimens.RadiusHero),
-        color = Color.Transparent,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(HomeDimens.RadiusHero))
-            .background(heroGradient)
-            .clickable(onClick = onOpenMyPlants)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // Top Row: [Status Indicator]  .....  [Refresh Action]
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    val (statusBg, statusDot, statusFg, statusText) = when {
-                        !isConnected -> HeroBadgeSpec(
-                            bg = Color.White.copy(alpha = 0.14f),
-                            dot = HomeColors.MintGlow,
-                            fg = Color.White,
-                            text = "Ready to Connect"
-                        )
-                        isVerifiedLive -> HeroBadgeSpec(
-                            bg = Color(0xFF10B981).copy(alpha = 0.22f),
-                            dot = Color(0xFF34D399),
-                            fg = Color(0xFFA7F3D0),
-                            text = "Online"
-                        )
-                        !isPhoneOnline -> HeroBadgeSpec(
-                            bg = HomeColors.AlertRed.copy(alpha = 0.28f),
-                            dot = Color(0xFFFCA5A5),
-                            fg = Color(0xFFFECACA),
-                            text = "No Internet"
-                        )
-                        else -> HeroBadgeSpec(
-                            bg = HomeColors.AlertRed.copy(alpha = 0.28f),
-                            dot = Color(0xFFFCA5A5),
-                            fg = Color(0xFFFECACA),
-                            text = "Offline"
-                        )
-                    }
-
-                    Surface(
-                        color = statusBg,
-                        shape = RoundedCornerShape(HomeDimens.RadiusTag),
-                        border = BorderStroke(1.dp, statusDot.copy(alpha = 0.30f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(statusDot)
-                            )
-                            Text(
-                                text = statusText,
-                                fontFamily = HomeInterFont,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = statusFg,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                if (isConnected) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        color = Color.White.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !isSyncing, onClick = onSyncClick)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (isSyncing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = "Refresh device",
-                                    tint = HomeColors.MintGlow,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                            Text(
-                                text = if (isSyncing) "Syncing" else "Refresh",
-                                fontFamily = HomeInterFont,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Box Title, Role/Mode & Sync Subtitle
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    text = boxTitle,
-                    fontFamily = HomeInterFont,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    letterSpacing = (-0.3).sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.LocationOn,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.82f),
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (isConnected) {
-                            "$syncStatusSubtitle • ${if (isAuto) "Auto" else "Manual"} (${role.label})"
-                        } else {
-                            syncStatusSubtitle
-                        },
-                        fontFamily = HomeInterFont,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White.copy(alpha = 0.86f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Improved 2x2 Botanical Climate & Reservoir Tile Grid (Crisp Hierarchy, Zero Truncation)
-            if (isConnected && snapshot != null) {
-                val telemetry = snapshot.telemetry
-                val tempVal = if (canDisplayTelemetry && telemetry.dhtValid) telemetry.temperatureC else null
-                val humVal = if (canDisplayTelemetry && telemetry.dhtValid) telemetry.humidityPct else null
-                val lightVal = if (canDisplayTelemetry && telemetry.lightValid) telemetry.lightBrightnessPct else null
-                val tankVal = if (canDisplayTelemetry && telemetry.reservoirValid) telemetry.reservoirPct else null
-
-                val tempText = tempVal?.let { String.format(Locale.US, "%.1f°C", it) } ?: "--"
-                val humText = humVal?.let { String.format(Locale.US, "%.0f%%", it) } ?: "--"
-                val lightText = lightVal?.let { String.format(Locale.US, "%.0f%%", it) } ?: "--"
-                val tankText = tankVal?.let { String.format(Locale.US, "%.0f%%", it) } ?: "--"
-
-                val tempLevel = tempVal?.let { (it / 50f).coerceIn(0.08f, 1f) } ?: 0f
-                val humLevel = humVal?.let { (it / 100f).coerceIn(0.06f, 1f) } ?: 0f
-                val lightLevel = lightVal?.let { (it / 100f).coerceIn(0.06f, 1f) } ?: 0f
-                val tankLevel = tankVal?.let { (it / 100f).coerceIn(0.06f, 1f) } ?: 0f
-                val isLowTank = tankVal != null && tankVal <= 20f
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        HeroSensorTile(
-                            icon = Icons.Filled.Thermostat,
-                            label = "Temperature",
-                            value = tempText,
-                            levelFraction = tempLevel,
-                            accentColor = Color(0xFFFBBF24),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                        HeroSensorTile(
-                            icon = Icons.Filled.WaterDrop,
-                            label = "Humidity",
-                            value = humText,
-                            levelFraction = humLevel,
-                            accentColor = Color(0xFF38BDF8),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        HeroSensorTile(
-                            icon = Icons.Filled.WbSunny,
-                            label = "Light",
-                            value = lightText,
-                            levelFraction = lightLevel,
-                            accentColor = Color(0xFFFDE047),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                        HeroSensorTile(
-                            icon = Icons.Filled.Opacity,
-                            label = "Water Tank",
-                            value = tankText,
-                            levelFraction = tankLevel,
-                            accentColor = if (isLowTank) Color(0xFFFBBF24) else Color(0xFF34D399),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-                }
-            } else if (!isConnected) {
-                Button(
-                    onClick = onOpenMyPlants,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = HomeColors.ForestPrimary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text(
-                        text = "Connect Smart Care Hub",
-                        fontFamily = HomeInterFont,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-    }
+    BotanicalSummaryCard(snapshot = snapshot,
+        isOnline = isConnected && !isCachedSnapshot && isDeviceOnline && isPhoneOnline,
+        isConnected = isConnected, nowMs = nowMs, isSyncing = isSyncing, isHome = true,
+        onAction = onOpenMyPlants, onRefresh = onSyncClick)
 }
 
-private data class HeroBadgeSpec(
-    val bg: Color,
-    val dot: Color,
-    val fg: Color,
-    val text: String
-)
-
 @Composable
-private fun HeroSensorTile(
-    icon: ImageVector,
+private fun HeroMetric(
     label: String,
     value: String,
-    levelFraction: Float,
-    accentColor: Color,
     modifier: Modifier = Modifier
 ) {
     val isLiveValue = value != "--"
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        modifier = modifier
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(accentColor.copy(alpha = if (isLiveValue) 0.20f else 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (isLiveValue) accentColor else Color.White.copy(alpha = 0.62f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(6.dp))
-
-                Text(
-                    text = value,
-                    fontFamily = HomeInterFont,
-                    fontSize = 18.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
-                    color = if (isLiveValue) Color.White else Color.White.copy(alpha = 0.55f),
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = label,
-                    fontFamily = HomeInterFont,
-                    fontSize = 11.5.sp,
-                    lineHeight = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.84f),
-                    maxLines = 1
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.14f))
-                ) {
-                    if (isLiveValue && levelFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(levelFraction)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(50))
-                                .background(accentColor.copy(alpha = 0.90f))
-                        )
-                    }
-                }
-            }
-        }
+        Text(
+            text = label.uppercase(),
+            fontFamily = HomeInterFont,
+            fontSize = 9.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.8.sp,
+            color = Color.White.copy(alpha = 0.45f),
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            fontFamily = HomeInterFont,
+            fontSize = 19.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.4).sp,
+            color = if (isLiveValue) Color.White else Color.White.copy(alpha = 0.30f),
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -909,43 +547,12 @@ private fun HomeCropZonesSection(
 ) {
     val zones = snapshot.telemetry.zones
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Crop Zones",
-                fontFamily = HomeInterFont,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = HomeColors.TextPrimary
-            )
-
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onManageZonesClick)
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = "Manage",
-                    fontFamily = HomeInterFont,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = HomeColors.ForestPrimary
-                )
-                Icon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = null,
-                    tint = HomeColors.ForestPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        HomeSectionHeader(
+            title = "Crop Zones",
+            actionLabel = "Manage",
+            onAction = onManageZonesClick
+        )
 
         // Always horizontal side-by-side across all devices — clean typography with zero "..." truncation
         Row(
@@ -1014,172 +621,55 @@ private fun CropZoneHorizontalCard(
     val displayPctInt = if (canShowPct) zone.pct!!.roundToInt().coerceIn(0, 100) else null
     val isBelowStart = displayPctInt != null && displayPctInt < cropConfig.startPct
 
-    val (badgeLabel, _, badgeFg, dotColor, barColor) = when {
-        !isConnected -> ZoneCardStyle("Setup", HomeColors.PlaceholderBg, HomeColors.TextSecondary, HomeColors.TextMuted, HomeColors.CardBorder)
-        !isOnline -> ZoneCardStyle("Offline", HomeColors.PlaceholderBg, HomeColors.TextSecondary, HomeColors.TextMuted, HomeColors.CardBorder)
-        isWatering -> ZoneCardStyle("Watering", HomeColors.WaterBg, HomeColors.WaterBlue, HomeColors.WaterBlue, HomeColors.WaterBlue)
-        isSoaking -> ZoneCardStyle("Soaking", HomeColors.SoftMint, HomeColors.ForestPrimary, HomeColors.EmeraldAccent, HomeColors.EmeraldAccent)
-        !cropConfig.enabled -> ZoneCardStyle("Off", HomeColors.PlaceholderBg, HomeColors.TextMuted, HomeColors.TextMuted, HomeColors.CardBorder)
-        !zone.valid -> ZoneCardStyle("Sensor issue", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed, HomeColors.AlertRed)
-        zone.needsWater || isBelowStart -> ZoneCardStyle("Dry", HomeColors.WarningBg, HomeColors.WarningAmber, HomeColors.WarningAmber, HomeColors.WarningAmber)
-        else -> ZoneCardStyle("Optimal", HomeColors.SuccessBg, HomeColors.SuccessGreen, HomeColors.EmeraldAccent, HomeColors.EmeraldAccent)
+    val (statusLabel, statusColor, barColor) = when {
+        !isConnected -> Triple("Setup", HomeColors.TextMuted, HomeColors.CardBorder)
+        !isOnline -> Triple("Offline", HomeColors.TextMuted, HomeColors.CardBorder)
+        isWatering -> Triple("Watering", HomeColors.WaterBlue, HomeColors.WaterBlue)
+        isSoaking -> Triple("Soaking", HomeColors.SuccessGreen, HomeColors.EmeraldAccent)
+        !cropConfig.enabled -> Triple("Off", HomeColors.TextMuted, HomeColors.CardBorder)
+        !zone.valid -> Triple("Sensor issue", HomeColors.AlertRed, HomeColors.AlertRed)
+        zone.needsWater || isBelowStart -> Triple("Dry", HomeColors.WarningAmber, HomeColors.WarningAmber)
+        else -> Triple("Optimal", HomeColors.SuccessGreen, HomeColors.EmeraldAccent)
     }
 
     val progressFraction = when {
-        displayPctInt != null -> (displayPctInt / 100f).coerceIn(0.06f, 1f)
+        displayPctInt != null -> (displayPctInt / 100f).coerceIn(0.04f, 1f)
         !zone.valid && isOnline && isConnected -> 0.25f
         else -> 0f
     }
 
-    val context = LocalContext.current
-    val hasPhoto = !photoUrl.isNullOrBlank()
 
-    Surface(
-        color = HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(HomeDimens.RadiusCard),
-        border = BorderStroke(1.dp, HomeColors.CardBorder),
-        modifier = modifier
-            .clip(RoundedCornerShape(HomeDimens.RadiusCard))
-            .clickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Top Row: Clean Small Crop Photo Thumbnail (30.dp) + Live Moisture %
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (hasPhoto) HomeColors.PlaceholderBg else HomeColors.SoftMint,
-                    border = BorderStroke(
-                        1.dp,
-                        if (hasPhoto) HomeColors.CardBorder else HomeColors.SoftMintStrong
-                    ),
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    if (hasPhoto) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(photoUrl)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = "${zone.displayName} photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Icon(
-                                imageVector = Icons.Outlined.Spa,
-                                contentDescription = null,
-                                tint = HomeColors.ForestMedium,
-                                modifier = Modifier.size(16.dp)
-                            )
+    Surface(color = Color.White, shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.7.dp, BotanicalStyle.Border), shadowElevation = 1.dp,
+        modifier = modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.fillMaxWidth()) {
+                val compact = LocalConfiguration.current.screenWidthDp < 390 || LocalDensity.current.fontScale > 1.2f
+                if (compact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        BotanicalCropPhoto(zone.slug, photoUrl, Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)))
+                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.6.sp,
+                            fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
+                        Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BotanicalCropPhoto(zone.slug, photoUrl, Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
+                        Column {
+                            Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 11.5.sp, lineHeight = 15.sp,
+                                fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
+                            Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
                         }
                     }
                 }
-
-                Text(
-                    text = if (displayPctInt != null) "$displayPctInt%" else "--",
-                    fontFamily = HomeInterFont,
-                    fontSize = 17.5.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.4).sp,
-                    color = if (displayPctInt != null) HomeColors.TextPrimary else HomeColors.TextMuted,
-                    maxLines = 1,
-                    softWrap = false
-                )
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Full-width crop name + quiet inline status below (zero "..." truncation, no pill clutter)
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = zone.displayName,
-                    fontFamily = HomeInterFont,
-                    fontSize = 13.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = HomeColors.TextPrimary,
-                    maxLines = 1,
-                    softWrap = false
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Text(
-                        text = badgeLabel,
-                        fontFamily = HomeInterFont,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = badgeFg,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Clean moisture progress track + compact target range (no ellipsis)
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(HomeColors.PillTrackBg)
-                ) {
-                    if (progressFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progressFraction)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(50))
-                                .background(barColor)
-                        )
-                    }
-                }
-
-                Text(
-                    text = "${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}% goal",
-                    fontFamily = HomeInterFont,
-                    fontSize = 10.5.sp,
-                    lineHeight = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = HomeColors.TextSecondary,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
+            Text("${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}% target",
+                fontFamily = HomeInterFont, fontSize = 11.sp, lineHeight = 14.3.sp, color = BotanicalStyle.Muted, maxLines = 1)
+            LinearProgressIndicator(progress = { progressFraction }, Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                color = barColor, trackColor = BotanicalStyle.Track, drawStopIndicator = {})
         }
     }
 }
-
-private data class ZoneCardStyle(
-    val label: String,
-    val badgeBg: Color,
-    val badgeFg: Color,
-    val dot: Color,
-    val bar: Color
-)
 
 // ─── 4. Live Sensor Trends (Hours 12 AM–11 PM & Minutes All Day / :00–:59) ──
 
@@ -1351,66 +841,44 @@ private fun LiveSensorTrendsCard(
     }
     val gapCount = displaySeries.gaps.size
 
-    Surface(
-        color = HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, HomeColors.CardBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 3.dp,
-                shape = RoundedCornerShape(22.dp),
-                spotColor = HomeColors.ForestDark.copy(alpha = 0.05f)
-            )
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+    Column {
             // Top Row: Sensor Trends + Date Picker
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                Text(
+                    text = "Sensor Trends",
+                    fontFamily = HomeInterFont,
+                    fontSize = 18.sp, lineHeight = 23.4.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
+                    color = HomeColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ShowChart,
-                        contentDescription = null,
-                        tint = HomeColors.ForestPrimary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Text(
-                        text = "Sensor Trends",
-                        fontFamily = HomeInterFont,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = HomeColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                )
 
                 Box {
                     Surface(
                         color = HomeColors.PageBg,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, HomeColors.CardBorder),
+                        shape = CircleShape,
+                        border = BorderStroke(0.7.dp, BotanicalStyle.Border),
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .clip(RoundedCornerShape(50))
+                            .defaultMinSize(minHeight = 28.dp)
+                            .clip(CircleShape)
                             .clickable { dateMenuExpanded = true }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = dropdownLabel,
                                 fontFamily = HomeInterFont,
-                                fontSize = 12.sp,
+                                fontSize = 12.sp, lineHeight = 15.6.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = HomeColors.TextPrimary,
                                 maxLines = 1
@@ -1444,7 +912,7 @@ private fun LiveSensorTrendsCard(
                                                 "${option.dayOfWeekShort}, ${option.monthShort} ${option.dayOfMonth}"
                                             },
                                             fontFamily = HomeInterFont,
-                                            fontSize = 13.sp,
+                                            fontSize = 13.sp, lineHeight = 16.9.sp,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (isSelected) HomeColors.ForestPrimary else HomeColors.TextPrimary
                                         )
@@ -1464,13 +932,18 @@ private fun LiveSensorTrendsCard(
                                 }
                             )
                         }
+
+                        HistoryGranularity.entries.forEach { mode ->
+                            DropdownMenuItem(text = { Text(if (mode == HistoryGranularity.BY_HOURS) "By Hours" else "By Minutes", fontFamily = HomeInterFont) },
+                                onClick = { onSelectGranularity(mode); dateMenuExpanded = false })
+                        }
                         HorizontalDivider(color = HomeColors.DividerLine)
                         DropdownMenuItem(
                             text = {
                                 Text(
                                     text = "Open 7-Day Records",
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = HomeColors.ForestPrimary
                                 )
@@ -1486,49 +959,10 @@ private fun LiveSensorTrendsCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // By Hours / By Minutes Segmented Toggle (Clean, Zero-Ellipsis Labels)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(HomeColors.PillTrackBg)
-                    .padding(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(
-                    HistoryGranularity.BY_HOURS to ("By Hours" to "12 AM – 11 PM"),
-                    HistoryGranularity.BY_MINUTES to ("By Minutes" to ":00 – :59")
-                ).forEach { (mode, labels) ->
-                    val selected = granularity == mode
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) HomeColors.ForestPrimary else Color.Transparent)
-                            .clickable { onSelectGranularity(mode) }
-                            .padding(vertical = 7.dp, horizontal = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = labels.first,
-                            fontFamily = HomeInterFont,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (selected) Color.White else HomeColors.TextPrimary,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = labels.second,
-                            fontFamily = HomeInterFont,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (selected) Color.White.copy(alpha = 0.84f) else HomeColors.TextSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
 
+        Surface(color = Color.White, shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(0.7.dp, BotanicalStyle.Border), shadowElevation = 1.dp) {
+          Column(Modifier.padding(10.dp)) {
             // Hour zoom strip when By Minutes is active (All Day + 12 AM..11 PM)
             if (granularity == HistoryGranularity.BY_MINUTES) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1549,7 +983,7 @@ private fun LiveSensorTrendsCard(
                             Text(
                                 text = "All Day",
                                 fontFamily = HomeInterFont,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.5.sp, lineHeight = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (allChosen) Color.White else HomeColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1571,11 +1005,7 @@ private fun LiveSensorTrendsCard(
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(
                                 1.dp,
-                                when {
-                                    chosen -> HomeColors.ForestPrimary
-                                    hasData -> HomeColors.EmeraldAccent.copy(alpha = 0.45f)
-                                    else -> HomeColors.CardBorder
-                                }
+                                if (chosen) HomeColors.ForestPrimary else HomeColors.CardBorder
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -1597,7 +1027,7 @@ private fun LiveSensorTrendsCard(
                                 Text(
                                     text = shortLbl,
                                     fontFamily = HomeInterFont,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.5.sp, lineHeight = 15.sp,
                                     fontWeight = if (chosen || hasData) FontWeight.Bold else FontWeight.Medium,
                                     color = if (chosen) Color.White else HomeColors.TextPrimary
                                 )
@@ -1609,36 +1039,31 @@ private fun LiveSensorTrendsCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Scrollable Sensor Metric Chips (Zero Truncation at Any Font Scale)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 items(HomeTrendTab.entries, key = { it.name }) { tab ->
                     val selected = tab == activeTab
-                    Surface(
-                        color = if (selected) HomeColors.ForestPrimary else HomeColors.PageBg,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) HomeColors.ForestPrimary else HomeColors.CardBorder
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { activeTab = tab }
-                    ) {
-                        Text(
-                            text = tab.label,
-                            fontFamily = HomeInterFont,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (selected) Color.White else HomeColors.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
+                    Surface(color = if (selected) BotanicalStyle.Green else Color.Transparent, shape = CircleShape,
+                        modifier = Modifier.clip(CircleShape).clickable { activeTab = tab }) {
+                        Row(Modifier.padding(horizontal = 6.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(when (tab) {
+                                HomeTrendTab.TEMPERATURE -> Icons.Filled.Thermostat
+                                HomeTrendTab.HUMIDITY -> Icons.Filled.Opacity
+                                HomeTrendTab.MOISTURE -> Icons.Outlined.Spa
+                                HomeTrendTab.LIGHT -> Icons.Filled.WbSunny
+                                HomeTrendTab.RESERVOIR -> Icons.Filled.WaterDrop
+                            }, null, Modifier.size(16.dp), tint = if (selected) Color.White else BotanicalStyle.Muted)
+                            Text(tab.label, fontFamily = HomeInterFont, fontSize = 9.5.sp, lineHeight = 12.3.sp,
+                                color = if (selected) Color.White else BotanicalStyle.Muted)
+                        }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
+            Spacer(Modifier.height(9.dp))
             ModernTrendLineChart(
+                plotHeight = 100.dp,
+                emptyTitle = if (!isDeviceOnline && isConnected) "Device offline" else null,
                 series = displaySeries,
                 granularity = granularity,
                 selectedMinuteHour = selectedMinuteHour,
@@ -1693,7 +1118,7 @@ private fun LiveSensorTrendsCard(
                     granularity == HistoryGranularity.BY_MINUTES && selectedMinuteHour != null ->
                         "No ${activeTab.label.lowercase(Locale.US)} readings for ${IotDomainLogic.formatHourRangeLabel(selectedMinuteHour)}."
                     isToday && !isDeviceOnline ->
-                        "Device offline — no ${activeTab.label.lowercase(Locale.US)} readings recorded yet today."
+                        "No ${activeTab.label.lowercase(Locale.US)} readings yet today."
                     else -> "No ${activeTab.label.lowercase(Locale.US)} readings recorded on this date."
                 }
             )
@@ -1741,9 +1166,9 @@ private fun LiveSensorTrendsCard(
                         .padding(horizontal = 6.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = "7-Day History",
+                        text = "View history",
                         fontFamily = HomeInterFont,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.5.sp, lineHeight = 16.2.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = HomeColors.ForestPrimary
                     )
@@ -1758,6 +1183,7 @@ private fun LiveSensorTrendsCard(
         }
     }
 }
+}
 
 // ─── 5. Redesigned Full-Width Care Guides Section ────────────────────────────
 
@@ -1769,291 +1195,38 @@ private fun HomeCareGuidesSection(
     onDoctorClick: () -> Unit
 ) {
     val topPlan = savedPlants.firstOrNull()
-    val context = LocalContext.current
-
+    val careSummary = if (topPlan != null) {
+        val key = resolveDiseaseRepositoryKey(topPlan.className, topPlan.diseaseName, topPlan.isHealthy)
+        com.example.smartplantcare.ML.DiseaseRepository.getDiseaseInfo(key).careTips
+    } else "Scan a leaf to save its diagnosis and tailored care steps."
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Care Guides",
-                fontFamily = HomeInterFont,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = HomeColors.TextPrimary
-            )
-
-            if (savedPlants.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onDoctorClick)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "View all (${savedPlants.size})",
-                        fontFamily = HomeInterFont,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = HomeColors.ForestPrimary
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.ChevronRight,
-                        contentDescription = null,
-                        tint = HomeColors.ForestPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
+        HomeSectionHeader("Care Guides", "View all", onDoctorClick)
+        Surface(color = Color.White, shape = RoundedCornerShape(14.dp), shadowElevation = 1.dp,
+            border = BorderStroke(0.7.dp, BotanicalStyle.Border),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                if (topPlan != null) onPlanClick(topPlan.id) else onScanClick()
+            }) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)).background(BotanicalStyle.Mint), contentAlignment = Alignment.Center) {
+                    if (topPlan != null && topPlan.imageUrl.isNotBlank()) {
+                        AsyncImage(model = if (topPlan.imageUrl.startsWith("/")) File(topPlan.imageUrl) else topPlan.imageUrl,
+                            contentDescription = topPlan.plantName, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    } else Icon(Icons.Outlined.Spa, null, Modifier.size(28.dp), tint = BotanicalStyle.Green)
                 }
-            }
-        }
-
-        Surface(
-            color = HomeColors.SurfaceWhite,
-            shape = RoundedCornerShape(HomeDimens.RadiusCard),
-            border = BorderStroke(1.dp, HomeColors.CardBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(HomeDimens.RadiusCard))
-                .clickable {
-                    if (topPlan != null) onPlanClick(topPlan.id) else onScanClick()
-                }
-        ) {
-            if (topPlan == null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(HomeColors.SoftMint),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Spa,
-                                contentDescription = null,
-                                tint = HomeColors.ForestPrimary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = "No saved care guides yet",
-                                fontFamily = HomeInterFont,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = HomeColors.TextPrimary
-                            )
-                            Text(
-                                text = "Scan a plant leaf to save its diagnosis, causes, and tailored care tips.",
-                                fontFamily = HomeInterFont,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp,
-                                color = HomeColors.TextSecondary
-                            )
-                        }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(topPlan?.plantName?.ifBlank { "Saved plant" } ?: "No care guides yet", fontFamily = HomeInterFont,
+                        fontSize = 14.sp, lineHeight = 18.2.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                    if (topPlan != null) Surface(color = if (topPlan.isHealthy) HomeColors.SuccessBg else Color(0xFFFFE1DE), shape = CircleShape) {
+                        Text(if (topPlan.isHealthy) "Healthy" else "Needs care", fontFamily = HomeInterFont, fontSize = 10.5.sp, lineHeight = 13.7.sp,
+                            color = if (topPlan.isHealthy) BotanicalStyle.Green else HomeColors.AlertRed,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                     }
-
-                    Button(
-                        onClick = onScanClick,
-                        shape = RoundedCornerShape(13.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = HomeColors.ForestPrimary,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CenterFocusWeak,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Scan a Leaf",
-                            fontFamily = HomeInterFont,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
+                    Text(careSummary, fontFamily = HomeInterFont, fontSize = 11.sp, lineHeight = 15.sp,
+                        color = BotanicalStyle.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-            } else {
-                val diseaseKey = remember(topPlan.className, topPlan.diseaseName, topPlan.isHealthy) {
-                    resolveDiseaseRepositoryKey(topPlan.className, topPlan.diseaseName, topPlan.isHealthy)
-                }
-                val careSummary = remember(diseaseKey) {
-                    com.example.smartplantcare.ML.DiseaseRepository.getDiseaseInfo(diseaseKey).careTips
-                }
-                val imageRequest = remember(topPlan.imageUrl) {
-                    if (topPlan.imageUrl.isNotBlank()) {
-                        val data: Any = if (topPlan.imageUrl.startsWith("/")) File(topPlan.imageUrl) else topPlan.imageUrl
-                        ImageRequest.Builder(context)
-                            .data(data)
-                            .size(200)
-                            .crossfade(false)
-                            .build()
-                    } else null
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(HomeColors.SoftMint),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (imageRequest != null) {
-                                AsyncImage(
-                                    model = imageRequest,
-                                    contentDescription = topPlan.plantName,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.LocalFlorist,
-                                    contentDescription = null,
-                                    tint = HomeColors.ForestPrimary,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = topPlan.plantName.ifBlank { "Saved Plant" },
-                                    fontFamily = HomeInterFont,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = HomeColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Surface(
-                                    color = if (topPlan.isHealthy) HomeColors.SuccessBg else HomeColors.AlertBg,
-                                    shape = RoundedCornerShape(50)
-                                ) {
-                                    Text(
-                                        text = if (topPlan.isHealthy) "Healthy" else "Needs Care",
-                                        fontFamily = HomeInterFont,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (topPlan.isHealthy) HomeColors.SuccessGreen else HomeColors.AlertRed,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-
-                            if (!topPlan.isHealthy && topPlan.diseaseName.isNotBlank()) {
-                                Text(
-                                    text = topPlan.diseaseName,
-                                    fontFamily = HomeInterFont,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = HomeColors.ForestMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Text(
-                                text = careSummary,
-                                fontFamily = HomeInterFont,
-                                fontSize = 12.sp,
-                                color = HomeColors.TextSecondary,
-                                lineHeight = 17.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = HomeColors.DividerLine, thickness = 1.dp)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (savedPlants.size > 1) {
-                                "Latest guide • +${savedPlants.size - 1} more in AI Doctor"
-                            } else {
-                                "Tap to read full guide or listen"
-                            },
-                            fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = HomeColors.TextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Open Guide",
-                                fontFamily = HomeInterFont,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = HomeColors.ForestPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Icon(
-                                imageVector = Icons.Filled.ChevronRight,
-                                contentDescription = null,
-                                tint = HomeColors.ForestPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
+                Box(Modifier.size(28.dp).clip(CircleShape).background(BotanicalStyle.Mint), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.ChevronRight, null, Modifier.size(20.dp), tint = BotanicalStyle.Green)
                 }
             }
         }
@@ -2068,200 +1241,33 @@ private fun HomePlantAiToolsSection(
     onIdentifyClick: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = "Plant Tools",
-            fontFamily = HomeInterFont,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = HomeColors.TextPrimary
-        )
-
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val fontScale = LocalDensity.current.fontScale
-            val stackTools = maxWidth < 340.dp || fontScale >= 1.25f
-
-            if (stackTools) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AiToolActionCard(
-                        icon = Icons.Filled.CenterFocusWeak,
-                        iconBg = HomeColors.ForestPrimary,
-                        iconTint = Color.White,
-                        title = "Scan Leaf Health",
-                        subtitle = "Check leaf symptoms & care tips",
-                        horizontalLayout = true,
-                        onClick = onScanClick,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    AiToolActionCard(
-                        icon = Icons.Filled.LocalFlorist,
-                        iconBg = HomeColors.SoftMint,
-                        iconTint = HomeColors.ForestPrimary,
-                        title = "Identify Species",
-                        subtitle = "Camera plant lookup",
-                        horizontalLayout = true,
-                        onClick = onIdentifyClick,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    AiToolActionCard(
-                        icon = Icons.Filled.CenterFocusWeak,
-                        iconBg = HomeColors.ForestPrimary,
-                        iconTint = Color.White,
-                        title = "Scan Leaf Health",
-                        subtitle = "Symptoms & care tips",
-                        horizontalLayout = false,
-                        onClick = onScanClick,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-                    AiToolActionCard(
-                        icon = Icons.Filled.LocalFlorist,
-                        iconBg = HomeColors.SoftMint,
-                        iconTint = HomeColors.ForestPrimary,
-                        title = "Identify Species",
-                        subtitle = "Camera plant lookup",
-                        horizontalLayout = false,
-                        onClick = onIdentifyClick,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-                }
-            }
+        HomeSectionHeader("Plant Tools")
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            HomeToolRow(Icons.Filled.CenterFocusWeak, "Scan leaf health", "Diagnose symptoms and get care steps", onScanClick, Modifier.weight(1f).fillMaxHeight())
+            HomeToolRow(Icons.Outlined.Eco, "Identify species", "Match a photo against the plant library", onIdentifyClick, Modifier.weight(1f).fillMaxHeight())
         }
     }
 }
 
 @Composable
-private fun AiToolActionCard(
+private fun HomeToolRow(
     icon: ImageVector,
-    iconBg: Color,
-    iconTint: Color,
     title: String,
     subtitle: String,
-    horizontalLayout: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(HomeDimens.RadiusCard),
-        border = BorderStroke(1.dp, HomeColors.CardBorder),
-        modifier = modifier
-            .defaultMinSize(minHeight = 68.dp)
-            .clip(RoundedCornerShape(HomeDimens.RadiusCard))
-            .clickable(onClick = onClick)
-    ) {
-        if (horizontalLayout) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(iconBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        fontFamily = HomeInterFont,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = HomeColors.TextPrimary,
-                        maxLines = 2
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = subtitle,
-                        fontFamily = HomeInterFont,
-                        fontSize = 11.5.sp,
-                        color = HomeColors.TextSecondary,
-                        lineHeight = 15.sp,
-                        maxLines = 2
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = null,
-                    tint = HomeColors.TextMuted,
-                    modifier = Modifier.size(18.dp)
-                )
+    Surface(color = Color.White, shape = RoundedCornerShape(14.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
+        modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BotanicalIconTile(icon, Modifier.size(38.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.sp,
+                    fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                Text(subtitle, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
             }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(iconBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Filled.ChevronRight,
-                        contentDescription = null,
-                        tint = HomeColors.TextMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = title,
-                        fontFamily = HomeInterFont,
-                        fontSize = 13.5.sp,
-                        lineHeight = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = HomeColors.TextPrimary,
-                        maxLines = 2
-                    )
-                    Text(
-                        text = subtitle,
-                        fontFamily = HomeInterFont,
-                        fontSize = 11.5.sp,
-                        color = HomeColors.TextSecondary,
-                        lineHeight = 15.sp,
-                        maxLines = 2
-                    )
-                }
-            }
+            Icon(Icons.Filled.ChevronRight, null, Modifier.size(12.dp), tint = BotanicalStyle.Muted)
         }
     }
 }

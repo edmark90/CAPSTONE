@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.smartplantcare.iot.ChartDataPoint
@@ -185,7 +186,9 @@ internal fun ModernTrendLineChart(
     onInspectSlot: (Int?) -> Unit,
     resolveMissingStatus: ((Int) -> PointInspectionStatus)? = null,
     emptyMessage: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    plotHeight: Dp = 176.dp,
+    emptyTitle: String? = null
 ) {
     val allPoints = remember(series) { series.segments.flatten() }
     val hasPoints = allPoints.isNotEmpty()
@@ -268,7 +271,7 @@ internal fun ModernTrendLineChart(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(176.dp),
+                .height(plotHeight),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Left Y-Axis Labels
@@ -285,6 +288,7 @@ internal fun ModernTrendLineChart(
                         text = "${tick.roundToInt()}$yAxisUnit",
                         fontFamily = HomeInterFont,
                         fontSize = 11.sp,
+                        lineHeight = if (plotHeight < 176.dp) 14.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                         fontWeight = FontWeight.SemiBold,
                         color = HomeColors.TextSecondary.copy(alpha = 0.82f),
                         maxLines = 1
@@ -579,6 +583,11 @@ internal fun ModernTrendLineChart(
                                 modifier = Modifier.size(22.dp)
                             )
                             Spacer(modifier = Modifier.height(6.dp))
+                            if (emptyTitle != null) {
+                                Text(emptyTitle, fontFamily = HomeInterFont, fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold, color = HomeColors.TextSecondary)
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
                             Text(
                                 text = emptyMessage,
                                 fontFamily = HomeInterFont,

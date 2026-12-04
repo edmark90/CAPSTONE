@@ -93,6 +93,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -146,7 +148,7 @@ internal fun MyPlantsDashboardScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(HomeColors.PageBg)
+                .background(BotanicalStyle.Background)
                 .statusBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
@@ -160,7 +162,7 @@ internal fun MyPlantsDashboardScreen(
                 Text(
                     text = "Syncing with your SmartPlantCare box...",
                     fontFamily = HomeInterFont,
-                    fontSize = 13.sp,
+                    fontSize = 13.sp, lineHeight = 16.9.sp,
                     fontWeight = FontWeight.Medium,
                     color = HomeColors.TextSecondary
                 )
@@ -233,33 +235,19 @@ internal fun MyPlantsDashboardScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(HomeColors.PageBg)
+            .background(BotanicalStyle.Background)
     ) {
-        // Subtle Top & Bottom Organic Botanical Wave Accents (matching reference image)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                color = HomeColors.SoftMintStrong.copy(alpha = 0.55f),
-                radius = size.width * 0.28f,
-                center = Offset(size.width * 0.02f, -size.width * 0.12f)
-            )
-            drawCircle(
-                color = HomeColors.SoftMint.copy(alpha = 0.7f),
-                radius = size.width * 0.24f,
-                center = Offset(size.width * 0.98f, size.height * 0.04f)
-            )
-        }
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
+                start = 14.dp,
+                end = 14.dp,
                 top = 14.dp,
                 bottom = HomeDimens.BottomBarClearance + 10.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 1. Minimal Editorial Top App Bar
             item(key = "top_bar") {
@@ -293,7 +281,7 @@ internal fun MyPlantsDashboardScreen(
                                 Text(
                                     text = link.deviceId,
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.sp,
+                                    fontSize = 12.sp, lineHeight = 15.6.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (selected) Color.White else HomeColors.TextPrimary,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -371,7 +359,7 @@ internal fun MyPlantsDashboardScreen(
                                     Text(
                                         text = "Watering Output Paused",
                                         fontFamily = HomeInterFont,
-                                        fontSize = 13.sp,
+                                        fontSize = 13.sp, lineHeight = 16.9.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = HomeColors.TextPrimary
                                     )
@@ -396,7 +384,7 @@ internal fun MyPlantsDashboardScreen(
                                     Text(
                                         text = "Enable",
                                         fontFamily = HomeInterFont,
-                                        fontSize = 12.sp,
+                                        fontSize = 12.sp, lineHeight = 15.6.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
                                     )
@@ -740,8 +728,8 @@ private fun DashboardTopBar(
             Text(
                 text = "My Plants",
                 fontFamily = HomeInterFont,
-                fontSize = 22.sp,
-                lineHeight = 26.sp,
+                fontSize = 25.sp,
+                lineHeight = 30.sp,
                 fontWeight = FontWeight.Bold,
                 color = HomeColors.TextPrimary,
                 letterSpacing = (-0.4).sp,
@@ -759,7 +747,7 @@ private fun DashboardTopBar(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             TopBarActionButton(
                 icon = Icons.Filled.Add,
                 contentDescription = "Pair New Box",
@@ -811,7 +799,7 @@ private fun TopBarActionButton(
         shape = RoundedCornerShape(13.dp),
         border = BorderStroke(1.dp, HomeColors.CardBorder),
         modifier = Modifier
-            .size(42.dp)
+            .size(38.dp)
             .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
     ) {
@@ -841,381 +829,8 @@ private fun BotanicalHeroCard(
     onResyncClick: () -> Unit,
     onLocationRefreshClick: () -> Unit
 ) {
-    val status = snapshot.status
-    val telemetry = snapshot.telemetry
-    val isCachedSnapshot = snapshot.isFromLocalCache
-    val latestHeartbeatMs = maxOf(status.lastSeenAt, telemetry.updatedAt)
-    val isOnlineFresh = isDeviceOnline && !isCachedSnapshot
-    val canShowValues = isOnlineFresh && isPhoneOnline
-    val isNoInternetWhileOnline = isOnlineFresh && !isPhoneOnline
-
-    val pulseAlpha = if (isOnlineFresh && isPhoneOnline) {
-        val infinite = rememberInfiniteTransition(label = "online_dot")
-        val a by infinite.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "alpha"
-        )
-        a
-    } else {
-        1f
-    }
-
-    val heroResState = IotDomainLogic.resolvedReservoirSystemState(status, telemetry, snapshot.config)
-    val summaryStatus = when {
-        !isPhoneOnline -> "No Internet"
-        !isOnlineFresh -> "Device Offline"
-        status.emergencyStop || status.faultLockout -> "System Locked"
-        status.isActivelyIrrigating -> {
-            val crop = status.activeValve.takeIf { it.isNotBlank() && !it.equals("none", true) }
-                ?.replaceFirstChar { it.uppercase() } ?: "Plant"
-            "Watering $crop"
-        }
-        status.isInSoakSettle -> "Soaking Soil"
-        status.rainSuspensionActive -> "Rain Paused"
-        heroResState == "WAITING_FOR_REFILL" -> "Wait Refill"
-        heroResState == "EMPTY" -> "Tank Empty"
-        heroResState == "SENSOR_FAULT" -> "Tank Sensor"
-        isAutoIrrigation -> "Auto Ready"
-        else -> "Manual Ready"
-    }
-
-    val statusPillIcon = when {
-        isAutoIrrigation -> Icons.Filled.AutoAwesome
-        else -> Icons.Filled.TouchApp
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(HomeDimens.RadiusHero))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF0A2E1F),
-                        HomeColors.ForestPrimary,
-                        Color(0xFF1F573E)
-                    )
-                )
-            )
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            // Top Status Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        color = if (isOnlineFresh && isPhoneOnline) {
-                            Color(0xFF10B981).copy(alpha = 0.22f)
-                        } else {
-                            HomeColors.AlertRed.copy(alpha = 0.28f)
-                        },
-                        shape = RoundedCornerShape(HomeDimens.RadiusTag),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isOnlineFresh && isPhoneOnline) {
-                                HomeColors.MintGlow.copy(alpha = 0.28f)
-                            } else {
-                                Color(0xFFFCA5A5).copy(alpha = 0.35f)
-                            }
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isOnlineFresh && isPhoneOnline) {
-                                            HomeColors.MintGlow.copy(alpha = pulseAlpha)
-                                        } else {
-                                            Color(0xFFFCA5A5)
-                                        }
-                                    )
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = when {
-                                    isOnlineFresh && isPhoneOnline -> "Online"
-                                    !isPhoneOnline -> "No Internet"
-                                    else -> "Offline"
-                                },
-                                fontFamily = HomeInterFont,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isOnlineFresh && isPhoneOnline) {
-                                    HomeColors.MintGlow
-                                } else {
-                                    Color(0xFFFCA5A5)
-                                },
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(6.dp))
-
-                Surface(
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(HomeDimens.RadiusTag),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = statusPillIcon,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.90f),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = summaryStatus,
-                            fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.94f),
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Device Title + Subtitle on Left, Refresh Button on Right
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 10.dp)
-                ) {
-                    Text(
-                        text = snapshot.meta.displayName.ifBlank { "My Garden Hub" },
-                        fontFamily = HomeInterFont,
-                        fontSize = 20.sp,
-                        lineHeight = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = buildString {
-                            append(role.label)
-                            append(" • ")
-                            append(if (isOutdoor) "Outdoor" else "Indoor")
-                            append(" • ")
-                            append(
-                                when {
-                                    latestHeartbeatMs > 0L || snapshot.receivedAtClientMs > 0L ->
-                                        formatRelativeAge(latestHeartbeatMs, snapshot.receivedAtClientMs, nowMs)
-                                    else -> "Offline"
-                                }
-                            )
-                        },
-                        fontFamily = HomeInterFont,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        color = Color.White.copy(alpha = 0.84f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Surface(
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = !isSyncing, onClick = onResyncClick)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (isSyncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(12.dp),
-                                strokeWidth = 1.8.dp,
-                                color = Color.White
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Refresh device",
-                                tint = HomeColors.MintGlow,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Text(
-                            text = if (isSyncing) "Syncing" else "Refresh",
-                            fontFamily = HomeInterFont,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-
-            // Location | Rain Forecast Strip
-            val isOwnerRole = IotDomainLogic.canRequestDeviceLocationPermission(role)
-            val heroLocation = if (!isOnlineFresh) {
-                "--"
-            } else {
-                snapshot.meta.locationName
-                    .ifBlank { snapshot.weather.locationName }
-                    .ifBlank { if (isOwnerRole) "Tap to set location" else "Location not set" }
-            }
-            val heroRainText = if (isOnlineFresh && snapshot.weather.valid && snapshot.weather.rainProbabilityPct >= 0) {
-                "Rain ${snapshot.weather.rainProbabilityPct}%"
-            } else {
-                "Rain --"
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Surface(
-                color = Color.White.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onLocationRefreshClick)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LocationOn,
-                            contentDescription = "Box GPS Location",
-                            tint = if (isOnlineFresh) HomeColors.MintGlow else Color.White.copy(alpha = 0.55f),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = heroLocation,
-                            fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            lineHeight = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White.copy(alpha = if (isOnlineFresh) 0.95f else 0.72f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 10.dp)
-                            .width(1.dp)
-                            .height(14.dp)
-                            .background(Color.White.copy(alpha = 0.26f))
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Cloud,
-                            contentDescription = "Rain Forecast",
-                            tint = if (isOnlineFresh) Color(0xFF93C5FD) else Color.White.copy(alpha = 0.55f),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = heroRainText,
-                            fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = if (isOnlineFresh) 0.95f else 0.72f),
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Frosted Climate Summary Strip (Temperature | Humidity | Light)
-            Surface(
-                color = Color.White.copy(alpha = 0.11f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp, horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HeroClimateCell(
-                        icon = Icons.Filled.Thermostat,
-                        label = "Temperature",
-                        value = if (canShowValues && telemetry.dhtValid && telemetry.temperatureC != null) {
-                            String.format(Locale.US, "%.1f°C", telemetry.temperatureC)
-                        } else "--",
-                        dotColor = if (isOnlineFresh) HomeColors.MintGlow else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.weight(1f)
-                    )
-                    HeroClimateDivider()
-                    HeroClimateCell(
-                        icon = Icons.Filled.WaterDrop,
-                        label = "Humidity",
-                        value = if (canShowValues && telemetry.dhtValid && telemetry.humidityPct != null) {
-                            String.format(Locale.US, "%.0f%%", telemetry.humidityPct)
-                        } else "--",
-                        dotColor = if (isOnlineFresh) HomeColors.MintGlow else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.weight(1f)
-                    )
-                    HeroClimateDivider()
-                    HeroClimateCell(
-                        icon = Icons.Filled.WbSunny,
-                        label = "Light",
-                        value = if (canShowValues && telemetry.lightValid && telemetry.lightBrightnessPct != null) {
-                            String.format(Locale.US, "%.0f%%", telemetry.lightBrightnessPct)
-                        } else "--",
-                        dotColor = if (isOnlineFresh) Color(0xFFFACC15) else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-    }
+    BotanicalSummaryCard(snapshot, isDeviceOnline && isPhoneOnline && !snapshot.isFromLocalCache,
+        true, nowMs, isSyncing, onAction = onResyncClick, onRefresh = onLocationRefreshClick)
 }
 
 @Composable
@@ -1243,7 +858,7 @@ private fun HeroClimateCell(
         Text(
             text = label,
             fontFamily = HomeInterFont,
-            fontSize = 11.sp,
+            fontSize = 11.sp, lineHeight = 14.3.sp,
             color = Color.White.copy(alpha = 0.88f),
             maxLines = 1
         )
@@ -1259,7 +874,7 @@ private fun HeroClimateCell(
             Text(
                 text = value,
                 fontFamily = HomeInterFont,
-                fontSize = 16.5.sp,
+                fontSize = 16.5.sp, lineHeight = 21.4.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 maxLines = 1
@@ -1320,74 +935,18 @@ private fun SmartModeHorizontalTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val containerBg = if (isTintedCard) Color(0xFFE9F6EE) else HomeColors.SurfaceWhite
-    val borderColor = if (isTintedCard) Color(0xFF95D5B2) else HomeColors.CardBorder
-    val iconBoxBg = if (isTintedCard) Color(0xFFC7EAD4) else HomeColors.SoftMint
-
-    Surface(
-        color = containerBg,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, borderColor),
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 13.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(iconBoxBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = HomeColors.ForestPrimary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                Icon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = null,
-                    tint = HomeColors.ForestPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
+    Surface(color = if (isTintedCard) Color(0xFFF2F9F4) else Color.White,
+        shape = RoundedCornerShape(16.dp), border = BorderStroke(0.7.dp, if (isTintedCard) Color(0xFFCAE6D3) else BotanicalStyle.Border),
+        modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, onClick = onClick)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            BotanicalIconTile(icon, Modifier.size(34.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(valueTitle, fontFamily = HomeInterFont, fontSize = 11.5.sp, lineHeight = 15.sp,
+                    fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                Text(subtitle, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
             }
-
-            Spacer(modifier = Modifier.height(9.dp))
-
-            Column {
-                Text(
-                    text = valueTitle,
-                    fontFamily = HomeInterFont,
-                    fontSize = 13.5.sp,
-                    lineHeight = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = HomeColors.TextPrimary,
-                    maxLines = 2
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    fontFamily = HomeInterFont,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = HomeColors.TextSecondary,
-                    maxLines = 2
-                )
-            }
+            Icon(Icons.Filled.ChevronRight, null, Modifier.size(16.dp), tint = BotanicalStyle.Ink)
         }
     }
 }
@@ -1428,14 +987,14 @@ private fun EmergencyLockoutCard(
                     Text(
                         text = "System Locked — Outputs OFF",
                         fontFamily = HomeInterFont,
-                        fontSize = 14.sp,
+                        fontSize = 14.sp, lineHeight = 18.2.sp,
                         fontWeight = FontWeight.Bold,
                         color = HomeColors.AlertRed
                     )
                     Text(
                         text = abortReason,
                         fontFamily = HomeInterFont,
-                        fontSize = 12.sp,
+                        fontSize = 12.sp, lineHeight = 15.6.sp,
                         color = HomeColors.TextSecondary
                     )
                 }
@@ -1455,7 +1014,7 @@ private fun EmergencyLockoutCard(
                         Text(
                             text = "Clear Fault",
                             fontFamily = HomeInterFont,
-                            fontSize = 12.sp,
+                            fontSize = 12.sp, lineHeight = 15.6.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
@@ -1473,7 +1032,7 @@ private fun EmergencyLockoutCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("Mute Buzzer", fontFamily = HomeInterFont, fontSize = 12.sp, color = HomeColors.AlertRed)
+                        Text("Mute Buzzer", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.6.sp, color = HomeColors.AlertRed)
                     }
                 }
             }
@@ -1518,7 +1077,7 @@ private fun InlineStatusBanner(
                 Text(
                     text = title,
                     fontFamily = HomeInterFont,
-                    fontSize = 13.sp,
+                    fontSize = 13.sp, lineHeight = 16.9.sp,
                     fontWeight = FontWeight.Bold,
                     color = HomeColors.TextPrimary
                 )
@@ -1604,6 +1163,22 @@ private fun ProCropZoneCard(
     val canTapWater = lockReason == null && !isBusy && !isStartingThisZone && !isWateringThisZone && !isSoakingThisZone
     val context = LocalContext.current
 
+    val compactActions = LocalConfiguration.current.screenWidthDp < 390 || LocalDensity.current.fontScale > 1.2f
+    val waterAction: @Composable () -> Unit = {
+                    val stopping = isWateringThisZone || isStartingThisZone
+                    Surface(color = if (stopping) HomeColors.AlertBg else BotanicalStyle.Mint, shape = CircleShape,
+                        modifier = Modifier.clip(CircleShape).clickable(enabled = if (stopping) isDeviceOnline else canTapWater,
+                            onClick = if (stopping) onStopClick else onWaterClick)) {
+                        Row(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(if (stopping) Icons.Filled.PowerSettingsNew else Icons.Filled.WaterDrop, null,
+                                Modifier.size(15.dp), tint = if (stopping) HomeColors.AlertRed else BotanicalStyle.Green)
+                            Text(if (stopping) "Stop" else if (isSoakingThisZone) "Soaking" else "Water ${zone.displayName}",
+                                fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (stopping) HomeColors.AlertRed else BotanicalStyle.Green)
+                        }
+                    }
+    }
     Surface(
         color = cardBg,
         shape = RoundedCornerShape(20.dp),
@@ -1616,178 +1191,49 @@ private fun ProCropZoneCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(15.dp)
+                .padding(12.dp)
         ) {
-            // ── Top Tier: Crop Photo Thumbnail + Crop Identity + Circular Moisture Gauge ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Uploadable / Shared Cloudinary Crop Image Tile (Owner & Operator can edit; Viewer is read-only)
-                val hasPhoto = cropPhoto != null && cropPhoto.url.isNotBlank()
-                val tileClickable = !isPhotoBusy && (hasPhoto || canManagePhoto)
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .then(if (tileClickable) Modifier.clickable(onClick = onPhotoClick) else Modifier)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (hasPhoto) HomeColors.PlaceholderBg else HomeColors.SoftMint,
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasPhoto) HomeColors.CardBorder else HomeColors.SoftMintStrong
-                        ),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        if (hasPhoto) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(cropPhoto!!.url)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = "${zone.displayName} photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Spa,
-                                    contentDescription = if (canManagePhoto) "Add ${zone.displayName} photo" else zone.displayName,
-                                    tint = HomeColors.ForestMedium,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
+                    .clickable(enabled = !isPhotoBusy && (cropPhoto != null || canManagePhoto), onClick = onPhotoClick)) {
+                    BotanicalCropPhoto(zone.slug, cropPhoto?.url, Modifier.fillMaxSize())
+                    if (isPhotoBusy) CircularProgressIndicator(Modifier.align(Alignment.Center).size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 14.sp, lineHeight = 18.2.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                        Surface(color = if (!isDeviceOnline) BotanicalStyle.Track else badgeBg, shape = CircleShape) {
+                            Text(statusLabel, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                                color = badgeFg, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
                         }
                     }
-
-                    if (isPhotoBusy) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.42f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    } else if (canManagePhoto) {
-                        // Subtle camera badge shown ONLY for Owner & Operator
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(3.dp)
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(HomeColors.ForestPrimary)
-                                .border(1.5.dp, Color.White, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PhotoCamera,
-                                contentDescription = "Upload photo",
-                                tint = Color.White,
-                                modifier = Modifier.size(10.5.dp)
-                            )
-                        }
+                    Text(if (isAutoIrrigation) "Auto dry ≤${cropConfig.startPct.toInt()}% → stop ${cropConfig.stopPct.toInt()}%"
+                        else "Target ${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}% moisture",
+                        fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+                    Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(BotanicalStyle.Track)) {
+                        Box(Modifier.fillMaxWidth(if (validMoisture) animatedSweep.coerceIn(0.01f, 1f) else cropConfig.startPct / 100f)
+                            .fillMaxHeight().clip(CircleShape).background(BotanicalStyle.Green))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (validMoisture) "Soil Moisture: ${zone.pct?.toInt()}%" else "Soil Moisture: --",
+                            fontFamily = HomeInterFont, fontSize = 9.sp, lineHeight = 11.7.sp, color = BotanicalStyle.Muted)
+                        Text("Target: ${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}%",
+                            fontFamily = HomeInterFont, fontSize = 9.sp, lineHeight = 11.7.sp, color = BotanicalStyle.Muted)
                     }
                 }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                // Crop Name + Status Pill + Target Range + Progress Bar
-                Column(modifier = Modifier.weight(1f)) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = zone.displayName,
-                            fontFamily = HomeInterFont,
-                            fontSize = 16.5.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = HomeColors.TextPrimary
-                        )
-
-                        Surface(
-                            color = badgeBg,
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = statusLabel,
-                                fontFamily = HomeInterFont,
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeFg,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Text(
-                        text = if (isAutoIrrigation) {
-                            "Auto dry ≤${cropConfig.startPct.toInt()}% → stop ${cropConfig.stopPct.toInt()}%"
-                        } else {
-                            "Target ${cropConfig.startPct.toInt()}% – ${cropConfig.stopPct.toInt()}% moisture"
-                        },
-                        fontFamily = HomeInterFont,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = HomeColors.TextSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Sleek Linear Moisture Progress Track
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(HomeColors.PageBg)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(animatedSweep.coerceIn(0.04f, 1f))
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(50))
-                                .background(
-                                    if (validMoisture) accentColor else HomeColors.CardBorder
-                                )
-                        )
-                    }
+                if (canControl && isAutoIrrigation && !compactActions) {
+                    waterAction()
+                    Icon(Icons.Filled.ChevronRight, null, Modifier.size(14.dp), tint = BotanicalStyle.Muted)
                 }
-
-                Spacer(modifier = Modifier.width(10.dp))
-
-                // Compact Circular Moisture Ring Gauge on Right
-                CircularMoistureRing(
-                    progress = animatedSweep,
-                    ringColor = accentColor,
-                    isPulsingWater = isWateringThisZone || isStartingThisZone,
-                    valueText = if (validMoisture) {
-                        String.format(Locale.US, "%.0f%%", zone.pct)
-                    } else "--",
-                    ringSize = 52.dp
-                )
             }
-
+            if (canControl && isAutoIrrigation && compactActions) {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { waterAction() }
+            }
             // ── Bottom Tier: Full-Size Watering Controls ──────────────────────────
-            if (canControl) {
+            if (canControl && !isAutoIrrigation) {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Box(
@@ -1816,7 +1262,7 @@ private fun ProCropZoneCard(
                                         .fillMaxWidth()
                                         .height(42.dp)
                                         .clip(RoundedCornerShape(13.dp))
-                                        .background(HomeColors.PageBg)
+                                        .background(BotanicalStyle.Background)
                                         .padding(3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -1836,7 +1282,7 @@ private fun ProCropZoneCard(
                                                 Text(
                                                     text = "${sec}s",
                                                     fontFamily = HomeInterFont,
-                                                    fontSize = 13.sp,
+                                                    fontSize = 13.sp, lineHeight = 16.9.sp,
                                                     fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                                                     color = if (chosen) Color.White else HomeColors.TextSecondary
                                                 )
@@ -1882,7 +1328,7 @@ private fun ProCropZoneCard(
                                             else -> "Water ${zone.displayName}"
                                         },
                                         fontFamily = HomeInterFont,
-                                        fontSize = 13.sp,
+                                        fontSize = 13.sp, lineHeight = 16.9.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -1897,7 +1343,7 @@ private fun ProCropZoneCard(
                                     modifier = Modifier
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(13.dp))
-                                        .background(HomeColors.PageBg)
+                                        .background(BotanicalStyle.Background)
                                         .padding(3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -1919,7 +1365,7 @@ private fun ProCropZoneCard(
                                                 Text(
                                                     text = "${sec}s",
                                                     fontFamily = HomeInterFont,
-                                                    fontSize = 12.5.sp,
+                                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
                                                     fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                                                     color = if (chosen) Color.White else HomeColors.TextSecondary
                                                 )
@@ -1966,7 +1412,7 @@ private fun ProCropZoneCard(
                                             else -> "Water ${zone.displayName}"
                                         },
                                         fontFamily = HomeInterFont,
-                                        fontSize = 12.5.sp,
+                                        fontSize = 12.5.sp, lineHeight = 16.2.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
                                     )
@@ -2001,7 +1447,7 @@ private fun ProCropZoneCard(
                             Text(
                                 text = "Stop Watering Now",
                                 fontFamily = HomeInterFont,
-                                fontSize = 13.sp,
+                                fontSize = 13.sp, lineHeight = 16.9.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -2078,7 +1524,7 @@ private fun ProCropZoneCard(
                                 Text(
                                     text = "Stop",
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
@@ -2107,7 +1553,7 @@ private fun ProCropZoneCard(
                                 Text(
                                     text = if (isSoakingThisZone) "Soaking" else "Water ${zone.displayName}",
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                                 )
@@ -2152,7 +1598,7 @@ private fun CropZonePhotoPreviewDialog(
                         Text(
                             text = "$cropName Photo",
                             fontFamily = HomeInterFont,
-                            fontSize = 17.sp,
+                            fontSize = 17.sp, lineHeight = 22.1.sp,
                             fontWeight = FontWeight.Bold,
                             color = HomeColors.TextPrimary
                         )
@@ -2160,7 +1606,7 @@ private fun CropZonePhotoPreviewDialog(
                             Text(
                                 text = "Updated by ${cropPhoto.updatedByName}",
                                 fontFamily = HomeInterFont,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.5.sp, lineHeight = 15.sp,
                                 color = HomeColors.TextSecondary
                             )
                         }
@@ -2214,7 +1660,7 @@ private fun CropZonePhotoPreviewDialog(
                             Text(
                                 text = "Remove",
                                 fontFamily = HomeInterFont,
-                                fontSize = 13.sp,
+                                fontSize = 13.sp, lineHeight = 16.9.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -2238,7 +1684,7 @@ private fun CropZonePhotoPreviewDialog(
                             Text(
                                 text = "Change Photo",
                                 fontFamily = HomeInterFont,
-                                fontSize = 13.sp,
+                                fontSize = 13.sp, lineHeight = 16.9.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -2318,7 +1764,7 @@ private fun CircularMoistureRing(
         Text(
             text = valueText,
             fontFamily = HomeInterFont,
-            fontSize = 13.sp,
+            fontSize = 13.sp, lineHeight = 16.9.sp,
             fontWeight = FontWeight.Bold,
             color = HomeColors.TextPrimary
         )
@@ -2358,144 +1804,28 @@ private fun ReservoirBentoCard(
         }
     }
 
-    Surface(
-        color = HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, HomeColors.CardBorder),
-        modifier = modifier
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Subtle bottom-right water wave decoration matching reference image
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val wavePath = Path().apply {
-                    moveTo(size.width * 0.45f, size.height)
-                    quadraticTo(
-                        size.width * 0.75f,
-                        size.height * 0.84f,
-                        size.width,
-                        size.height * 0.88f
-                    )
-                    lineTo(size.width, size.height)
-                    close()
+
+    Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
+        shadowElevation = 1.dp, modifier = modifier) {
+        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BotanicalIconTile(Icons.Outlined.WaterDrop, Modifier.size(42.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Water Tank", fontFamily = HomeInterFont, fontSize = 14.sp, lineHeight = 18.2.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                Surface(color = if (!isDeviceOnline) BotanicalStyle.Track else badgeBg, shape = CircleShape) {
+                    Text(statusLabel, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                        color = badgeFg, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
-                drawPath(path = wavePath, color = HomeColors.SoftMint.copy(alpha = 0.7f))
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(
-                        text = "Water Tank",
-                        fontFamily = HomeInterFont,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = HomeColors.TextPrimary,
-                        maxLines = 1
-                    )
-                    Surface(color = badgeBg, shape = RoundedCornerShape(50)) {
-                        Text(
-                            text = statusLabel,
-                            fontFamily = HomeInterFont,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = badgeFg,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Visual Glass Tank Fill + Big Percentage & Details Side-by-Side (matching image)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFFF8FAFC),
-                        border = BorderStroke(1.5.dp, Color(0xFFCBD5E1)),
-                        modifier = Modifier
-                            .width(46.dp)
-                            .height(74.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .fillMaxHeight(animatedFill)
-                                    .clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp))
-                                    .background(liquidColor)
-                            )
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                listOf(0.28f, 0.52f, 0.76f).forEach { frac ->
-                                    val y = size.height * frac
-                                    drawLine(
-                                        color = Color.White.copy(alpha = 0.65f),
-                                        start = Offset(4.dp.toPx(), y),
-                                        end = Offset(12.dp.toPx(), y),
-                                        strokeWidth = 1.5.dp.toPx()
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = when {
-                                !isDeviceOnline -> "--"
-                                valid -> String.format(Locale.US, "%.0f%%", telemetry.reservoirPct)
-                                else -> "--"
-                            },
-                            fontFamily = HomeInterFont,
-                            fontSize = 25.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = when {
-                                !isDeviceOnline -> HomeColors.TextMuted
-                                valid -> HomeColors.TextPrimary
-                                else -> HomeColors.AlertRed
-                            },
-                            maxLines = 1
-                        )
-                        Text(
-                            text = when {
-                                !isDeviceOnline -> "Status paused"
-                                resSysState == "SENSOR_FAULT" -> "Check tank sensor"
-                                resSysState == "WAITING_FOR_REFILL" -> "Auto paused"
-                                resSysState == "EMPTY" -> "Refill needed"
-                                resSysState == "REFILL_CONFIRMED" -> "Water restored"
-                                resSysState == "LOW_WATER" -> "Refill soon"
-                                else -> "Water level good"
-                            },
-                            fontFamily = HomeInterFont,
-                            fontSize = 12.sp,
-                            lineHeight = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = HomeColors.TextPrimary,
-                            maxLines = 2
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = if (!isDeviceOnline) "Device offline"
-                            else "Water reservoir",
-                            fontFamily = HomeInterFont,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            color = HomeColors.TextSecondary,
-                            maxLines = 2
-                        )
-                    }
-                }
+                Text(if (valid) "${telemetry.reservoirPct?.toInt()} %" else "-- %", fontFamily = HomeInterFont,
+                    fontSize = 22.sp, lineHeight = 28.6.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                Text(when {
+                    !isDeviceOnline -> "Status paused"
+                    resSysState == "SENSOR_FAULT" -> "Check tank sensor"
+                    resSysState == "EMPTY" -> "Refill needed"
+                    resSysState == "WAITING_FOR_REFILL" -> "Auto paused"
+                    resSysState == "LOW_WATER" -> "Refill soon"
+                    resSysState == "REFILL_CONFIRMED" -> "Water restored"
+                    else -> "Water level good"
+                }, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
             }
         }
     }
@@ -2555,181 +1885,41 @@ private fun WeatherRainBentoCard(
         else -> "Sensor: Dry"
     }
 
-    Surface(
-        color = HomeColors.SurfaceWhite,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, HomeColors.CardBorder),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Top Row: Cloud Icon + "Rain Guard" + Refresh Circle Button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Cloud,
-                        contentDescription = null,
-                        tint = HomeColors.ForestMedium,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Rain Guard",
-                        fontFamily = HomeInterFont,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = HomeColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
 
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(HomeColors.SoftMint)
-                        .clickable(enabled = !isRefreshing, onClick = onRefreshWeather),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isRefreshing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = HomeColors.ForestPrimary
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Refresh Rain Forecast",
-                            tint = HomeColors.ForestPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
+    Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
+        shadowElevation = 1.dp, modifier = modifier) {
+        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            BotanicalIconTile(Icons.Filled.Cloud, Modifier.size(38.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Rain Guard", fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 16.9.sp, fontWeight = FontWeight.Bold,
+                        color = BotanicalStyle.Ink, modifier = Modifier.weight(1f))
+                    Box(Modifier.size(27.dp).clip(CircleShape).background(BotanicalStyle.Mint)
+                        .clickable(enabled = !isRefreshing, onClick = onRefreshWeather), contentAlignment = Alignment.Center) {
+                        if (isRefreshing) CircularProgressIndicator(Modifier.size(14.dp), color = BotanicalStyle.Green, strokeWidth = 1.5.dp)
+                        else Icon(Icons.Filled.Refresh, "Refresh Rain Forecast", Modifier.size(16.dp), tint = BotanicalStyle.Green)
                     }
                 }
-            }
-
-            // Location Row
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.LocationOn,
-                    contentDescription = null,
-                    tint = if (isDeviceOnline) HomeColors.ForestPrimary else HomeColors.TextMuted,
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = displayLocation,
-                    fontFamily = HomeInterFont,
-                    fontSize = 11.sp,
-                    lineHeight = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isDeviceOnline) HomeColors.TextPrimary else HomeColors.TextMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            // Middle Section: Big Rain % + "Rain Chance (3h)" with dedicated Sensor Pill row below (zero clipping!)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (isDeviceOnline && weather.valid && weather.rainProbabilityPct >= 0) {
-                            "${weather.rainProbabilityPct}%"
-                        } else "--",
-                        fontFamily = HomeInterFont,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = when {
-                            !isDeviceOnline -> HomeColors.TextMuted
-                            forecastHigh -> HomeColors.WaterBlue
-                            else -> HomeColors.TextPrimary
-                        },
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "3h rain",
-                        fontFamily = HomeInterFont,
-                        fontSize = 11.sp,
-                        color = HomeColors.TextSecondary,
-                        maxLines = 1,
-                        modifier = Modifier.padding(bottom = 3.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Filled.LocationOn, null, Modifier.size(12.dp), tint = BotanicalStyle.Muted)
+                    Text(displayLocation, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted, maxLines = 2)
                 }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = sensorBgColor
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(sensorDotColor)
-                        )
-                        Text(
-                            text = sensorLabel,
-                            fontFamily = HomeInterFont,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDeviceOnline) sensorDotColor else HomeColors.TextMuted,
-                            maxLines = 1
-                        )
-                    }
+                Surface(color = sensorBgColor, shape = CircleShape) {
+                    Text("$sensorLabel  ·  ${if (isDeviceOnline && weather.valid) "${weather.rainProbabilityPct}% " else ""}3h rain",
+                        fontFamily = HomeInterFont, fontSize = 9.sp, lineHeight = 11.7.sp, color = if (isDeviceOnline) sensorDotColor else BotanicalStyle.Muted,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
                 }
-            }
-
-            // Bottom Status Footer (wraps cleanly on narrow screens — Scenarios A-E)
-            val isSensorWetNow = telemetry.rainRawWet || telemetry.rainWetConfirmed
-            val remSec = status.rainRecoveryRemainingSec
-            Text(
-                text = when {
-                    !isDeviceOnline -> "Device offline"
+                if (isDeviceOnline) Text(when {
                     !isOutdoor -> "Paused in Indoor mode"
-                    status.rainSuspensionActive && remSec > 0 ->
-                        String.format(Locale.US, "Dry wait %02d:%02d", remSec / 60, remSec % 60)
-                    status.rainSuspensionActive -> "Rain confirmed • Paused"
-                    !weather.valid && !isSensorWetNow -> "Offline • Local auto ready"
-                    isSensorWetNow && (telemetry.rainAccidentalWet || !forecastHigh) ->
-                        "Splash detected • Watering ready"
-                    forecastHigh -> "Forecast ≥$rainThresholdPct% • Monitoring"
+                    status.rainSuspensionActive && status.rainRecoveryRemainingSec > 0 ->
+                        String.format(Locale.US, "Dry wait %02d:%02d", status.rainRecoveryRemainingSec / 60, status.rainRecoveryRemainingSec % 60)
+                    status.rainSuspensionActive -> "Rain confirmed · Paused"
+                    !weather.valid -> "Offline · Local auto ready"
+                    isAccidentalWet -> "Splash detected · Watering ready"
+                    forecastHigh -> "High forecast · Monitoring"
                     else -> "Active in Outdoor mode"
-                },
-                fontFamily = HomeInterFont,
-                fontSize = 11.sp,
-                lineHeight = 14.5.sp,
-                color = when {
-                    !isDeviceOnline -> HomeColors.TextMuted
-                    status.rainSuspensionActive -> HomeColors.WaterBlue
-                    isSensorWetNow && (telemetry.rainAccidentalWet || !forecastHigh) -> HomeColors.WarningAmber
-                    else -> HomeColors.TextSecondary
-                },
-                fontWeight = if (isDeviceOnline && (status.rainSuspensionActive || isSensorWetNow)) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth()
-            )
+                }, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+            }
         }
     }
 }
@@ -2743,7 +1933,7 @@ private fun HistoryRecordsEntryCard(
     Surface(
         color = HomeColors.SurfaceWhite,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, HomeColors.ForestPrimary.copy(alpha = 0.22f)),
+        border = BorderStroke(0.7.dp, BotanicalStyle.Border),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
@@ -2795,7 +1985,7 @@ private fun HistoryRecordsEntryCard(
                         Text(
                             text = "PHT",
                             fontFamily = HomeInterFont,
-                            fontSize = 10.sp,
+                            fontSize = 10.sp, lineHeight = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = HomeColors.ForestPrimary,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -2865,20 +2055,17 @@ private fun SectionTitleRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Icon(
-                    imageVector = trailingIcon,
-                    contentDescription = null,
-                    tint = trailingIconTint,
-                    modifier = Modifier.size(13.dp)
-                )
+
+                Box(Modifier.size(7.dp).clip(CircleShape).background(BotanicalStyle.Green))
                 Text(
                     text = trailingLabel,
                     fontFamily = HomeInterFont,
-                    fontSize = 11.sp,
+                    fontSize = 11.sp, lineHeight = 14.3.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = trailingFg,
                     maxLines = 1
                 )
+                Icon(Icons.Filled.ChevronRight, null, Modifier.size(14.dp), tint = BotanicalStyle.Muted)
             }
         }
     }
