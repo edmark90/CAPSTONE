@@ -1,0 +1,16 @@
+> Task :app:validateDiseaseModelAssets FAILED
+1 actionable task: 1 executed
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:validateDiseaseModelAssets'.
+> Disease model/contract mismatch. Copy the matching model_contract.json and class_mapping.json from the SAME notebook android_bundle as model_int8.tflite. Expected 9df485c44add739ba12123a5bcfcc236ebcfc510529e1feb776725ff9ee9382d, found d912f00e8862d4719944b6890ec337ad2abdbde327e023cc744e4e3eda874f6c.
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 2s

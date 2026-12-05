@@ -3,7 +3,7 @@ package com.example.smartplantcare.data
 import com.example.smartplantcare.data.PredictionResult.PredictionResult
 
 /**
- * PERMANENT THRESHOLD LOGIC
+ * Model-bound confidence and margin rejection.
  *
  * Outcome of post-inference confidence and margin checks in [com.example.smartplantcare.ML.LeafClassifier].
  */
@@ -44,13 +44,13 @@ enum class RejectedReason {
 }
 
 object ClassificationMessages {
-    // PERMANENT THRESHOLD LOGIC
+    // Scores remain unchanged when a result is rejected.
     const val LOW_CONFIDENCE =
         "Unable to confidently identify the plant or disease. Please try again."
     const val LOW_MARGIN =
         "This leaf could not be confidently distinguished from similar classes."
     const val UNKNOWN_LEAF =
-        "Uncertain — not a recognized leaf. Please try again."
+        "The image could not be confidently matched to a supported plant and condition. Try another clear leaf photo."
 
     fun messageFor(reason: RejectedReason): String = when (reason) {
         RejectedReason.LowConfidence -> LOW_CONFIDENCE

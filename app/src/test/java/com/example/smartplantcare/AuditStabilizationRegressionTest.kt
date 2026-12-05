@@ -1,11 +1,7 @@
 package com.example.smartplantcare
 
 import com.example.smartplantcare.ML.DetectionResult
-import com.example.smartplantcare.ML.DiseaseFilter
 import com.example.smartplantcare.ML.LeafClassifier
-import com.example.smartplantcare.ML.PlantIdentifier
-import com.example.smartplantcare.ML.PlantPrediction
-import com.example.smartplantcare.ML.PlantType
 import com.example.smartplantcare.data.ClassificationResult
 import com.example.smartplantcare.data.ImageUtils
 import com.example.smartplantcare.data.RejectedReason
@@ -25,7 +21,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.tensorflow.lite.DataType
 import java.util.Locale
 
 class AuditStabilizationRegressionTest {
@@ -173,33 +168,6 @@ class AuditStabilizationRegressionTest {
         assertEquals(1, series.gaps.size)
     }
 
-    // BUG-24: DiseaseFilter pre-normalization mass guard & NaN sanitization
-    @Test
-    fun diseaseFilter_skipsRenormalizationWhenValidPlantMassBelowThreshold() {
-        val probs = FloatArray(22) { 0f }
-        // Almost all mass is in Tomato (indices 12..21), tiny noise in Chili (index 0)
-        probs[0] = 0.02f
-        probs[1] = Float.NaN
-        probs[12] = 0.96f
-
-        val filtered = DiseaseFilter.filterProbabilities(probs, PlantType.CHILI)
-        assertEquals(0.02f, filtered[0], 0.0001f)
-        assertEquals(0.0f, filtered[1], 0.0001f)
-        assertEquals(0.0f, filtered[12], 0.0001f)
-    }
-
-    @Test
-    fun diseaseFilter_renormalizesWhenValidPlantMassMeetsThreshold() {
-        val probs = FloatArray(22) { 0f }
-        probs[0] = 0.30f
-        probs[1] = 0.10f
-        probs[12] = 0.60f
-
-        val filtered = DiseaseFilter.filterProbabilities(probs, PlantType.CHILI)
-        assertEquals(0.75f, filtered[0], 0.001f)
-        assertEquals(0.25f, filtered[1], 0.001f)
-    }
-
     // BUG-24: LeafClassifier rejects NaN confidence/margin instead of bypassing thresholds
     @Test
     fun leafClassifier_rejectsNaNConfidenceAndMargin() {
@@ -236,45 +204,12 @@ class AuditStabilizationRegressionTest {
         assertTrue(accepted is ClassificationResult.Accepted)
     }
 
-    // BUG-24: PlantIdentifier quantization uses roundToInt() and survives zero scale
     @Test
-    fun plantIdentifier_quantizeChannelValue_roundsNearestAndGuardsZeroScale() {
-        // 127 / 255.0f = 0.49803922; / 0.003921569 = 127.0 -> rounds cleanly
-        val rounded = PlantIdentifier.quantizeChannelValue(
-            pixelValue = 255,
-            dataType = DataType.UINT8,
-            scale = 1.0f / 255.0f,
-            zeroPoint = 0
-        )
-        assertEquals(255, rounded.toInt() and 0xFF)
-
-        // Halfway value rounds up instead of truncating toward zero
-        val halfUp = PlantIdentifier.quantizeChannelValue(
-            pixelValue = 128,
-            dataType = DataType.INT8,
-            scale = 1.0f / 127.0f,
-            zeroPoint = -128
-        )
-        // realValue = 128/255 = 0.5019608; 0.5019608*127 - 128 = -64.2509 -> rounds to -64
-        assertEquals(-64, halfUp.toInt())
-
-        // Zero scale does not produce NaN or crash
-        val safeZeroScale = PlantIdentifier.quantizeChannelValue(
-            pixelValue = 200,
-            dataType = DataType.UINT8,
-            scale = 0.0f,
-            zeroPoint = 10
-        )
-        assertEquals(11, safeZeroScale.toInt() and 0xFF)
-    }
-
-    // BUG-24: DetectionResult.DiseaseRejected must report isPlantIdentified = true
-    @Test
-    fun detectionResult_diseaseRejected_reportsPlantIdentifiedTrue() {
-        val pred = PlantPrediction(plantType = PlantType.TOMATO, confidence = 0.92f, classIndex = 2)
-        val result = DetectionResult.DiseaseRejected(plantPrediction = pred, message = "Low disease confidence")
-        assertTrue(result.isPlantIdentified)
+    fun detectionResult_rejectedScanDoesNotConfirmPlant() {
+        val result = DetectionResult.DiseaseRejected(message = "Low disease confidence")
+        assertFalse(result.isPlantIdentified)
         assertFalse(result.isSuccess)
+        assertNull(result.extractDiseasePrediction())
     }
 
     // BUG-36: AlertPreferences classifies RESERVOIR_SENSOR_FAULT under DEVICE_HEALTH even under Turkish locale

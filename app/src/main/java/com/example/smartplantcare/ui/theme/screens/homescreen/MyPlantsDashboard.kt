@@ -162,7 +162,7 @@ internal fun MyPlantsDashboardScreen(
                 Text(
                     text = "Syncing with your SmartPlantCare box...",
                     fontFamily = HomeInterFont,
-                    fontSize = 13.sp, lineHeight = 16.9.sp,
+                    fontSize = 14.sp, lineHeight = 19.sp,
                     fontWeight = FontWeight.Medium,
                     color = HomeColors.TextSecondary
                 )
@@ -281,7 +281,7 @@ internal fun MyPlantsDashboardScreen(
                                 Text(
                                     text = link.deviceId,
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.sp, lineHeight = 15.6.sp,
+                                    fontSize = 13.sp, lineHeight = 18.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (selected) Color.White else HomeColors.TextPrimary,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -359,14 +359,14 @@ internal fun MyPlantsDashboardScreen(
                                     Text(
                                         text = "Watering Output Paused",
                                         fontFamily = HomeInterFont,
-                                        fontSize = 13.sp, lineHeight = 16.9.sp,
+                                        fontSize = 14.sp, lineHeight = 19.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = HomeColors.TextPrimary
                                     )
                                     Text(
                                         text = "Turn on watering output so your plant box can start delivering water.",
                                         fontFamily = HomeInterFont,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.5.sp,
                                         color = HomeColors.TextSecondary,
                                         lineHeight = 15.sp
                                     )
@@ -384,7 +384,7 @@ internal fun MyPlantsDashboardScreen(
                                     Text(
                                         text = "Enable",
                                         fontFamily = HomeInterFont,
-                                        fontSize = 12.sp, lineHeight = 15.6.sp,
+                                        fontSize = 13.sp, lineHeight = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
                                     )
@@ -633,38 +633,13 @@ internal fun MyPlantsDashboardScreen(
                         trailingFg = HomeColors.TextPrimary
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        ReservoirBentoCard(
-                            telemetry = telemetry,
-                            status = status,
-                            config = config,
-                            isDeviceOnline = isDeviceOnline,
-                            emptyGapIn = config.reservoirEmptyGapIn,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                        WeatherRainBentoCard(
-                            isOutdoor = isOutdoor,
-                            isOwner = IotDomainLogic.canRequestDeviceLocationPermission(role),
-                            isDeviceOnline = isDeviceOnline,
-                            status = status,
-                            telemetry = telemetry,
-                            weather = weather,
-                            fallbackLocationName = snapshot.meta.locationName,
-                            rainThresholdPct = config.rainThresholdPct,
-                            isRefreshing = uiState.isRefreshingWeather,
-                            onRefreshWeather = onRefreshWeather,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
+                    ReservoirWeatherCards(
+                        snapshot = snapshot,
+                        isDeviceOnline = isDeviceOnline,
+                        isOwner = IotDomainLogic.canRequestDeviceLocationPermission(role),
+                        isRefreshing = uiState.isRefreshingWeather,
+                        onRefreshWeather = onRefreshWeather
+                    )
                 }
             }
 
@@ -728,8 +703,7 @@ private fun DashboardTopBar(
             Text(
                 text = "My Plants",
                 fontFamily = HomeInterFont,
-                fontSize = 25.sp,
-                lineHeight = 30.sp,
+                fontSize = 25.sp, lineHeight = 34.sp,
                 fontWeight = FontWeight.Bold,
                 color = HomeColors.TextPrimary,
                 letterSpacing = (-0.4).sp,
@@ -739,8 +713,7 @@ private fun DashboardTopBar(
             Text(
                 text = "Smart IoT Garden",
                 fontFamily = HomeInterFont,
-                fontSize = 12.5.sp,
-                lineHeight = 16.sp,
+                fontSize = 13.5.sp, lineHeight = 18.sp,
                 color = HomeColors.TextSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -858,7 +831,7 @@ private fun HeroClimateCell(
         Text(
             text = label,
             fontFamily = HomeInterFont,
-            fontSize = 11.sp, lineHeight = 14.3.sp,
+            fontSize = 12.5.sp, lineHeight = 17.sp,
             color = Color.White.copy(alpha = 0.88f),
             maxLines = 1
         )
@@ -874,7 +847,7 @@ private fun HeroClimateCell(
             Text(
                 text = value,
                 fontFamily = HomeInterFont,
-                fontSize = 16.5.sp, lineHeight = 21.4.sp,
+                fontSize = 16.5.sp, lineHeight = 22.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 maxLines = 1
@@ -942,9 +915,9 @@ private fun SmartModeHorizontalTile(
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             BotanicalIconTile(icon, Modifier.size(34.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(valueTitle, fontFamily = HomeInterFont, fontSize = 11.5.sp, lineHeight = 15.sp,
+                Text(valueTitle, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
                     fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
-                Text(subtitle, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+                Text(subtitle, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
             }
             Icon(Icons.Filled.ChevronRight, null, Modifier.size(16.dp), tint = BotanicalStyle.Ink)
         }
@@ -987,14 +960,14 @@ private fun EmergencyLockoutCard(
                     Text(
                         text = "System Locked — Outputs OFF",
                         fontFamily = HomeInterFont,
-                        fontSize = 14.sp, lineHeight = 18.2.sp,
+                        fontSize = 15.sp, lineHeight = 20.sp,
                         fontWeight = FontWeight.Bold,
                         color = HomeColors.AlertRed
                     )
                     Text(
                         text = abortReason,
                         fontFamily = HomeInterFont,
-                        fontSize = 12.sp, lineHeight = 15.6.sp,
+                        fontSize = 13.sp, lineHeight = 18.sp,
                         color = HomeColors.TextSecondary
                     )
                 }
@@ -1014,7 +987,7 @@ private fun EmergencyLockoutCard(
                         Text(
                             text = "Clear Fault",
                             fontFamily = HomeInterFont,
-                            fontSize = 12.sp, lineHeight = 15.6.sp,
+                            fontSize = 13.sp, lineHeight = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
@@ -1032,7 +1005,7 @@ private fun EmergencyLockoutCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("Mute Buzzer", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.6.sp, color = HomeColors.AlertRed)
+                        Text("Mute Buzzer", fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp, color = HomeColors.AlertRed)
                     }
                 }
             }
@@ -1077,7 +1050,7 @@ private fun InlineStatusBanner(
                 Text(
                     text = title,
                     fontFamily = HomeInterFont,
-                    fontSize = 13.sp, lineHeight = 16.9.sp,
+                    fontSize = 14.sp, lineHeight = 19.sp,
                     fontWeight = FontWeight.Bold,
                     color = HomeColors.TextPrimary
                 )
@@ -1085,7 +1058,7 @@ private fun InlineStatusBanner(
                 Text(
                     text = subtitle,
                     fontFamily = HomeInterFont,
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     color = HomeColors.TextSecondary,
                     lineHeight = 16.sp
                 )
@@ -1163,7 +1136,7 @@ private fun ProCropZoneCard(
     val canTapWater = lockReason == null && !isBusy && !isStartingThisZone && !isWateringThisZone && !isSoakingThisZone
     val context = LocalContext.current
 
-    val compactActions = LocalConfiguration.current.screenWidthDp < 390 || LocalDensity.current.fontScale > 1.2f
+    val compactActions = LocalConfiguration.current.screenWidthDp < 420 || LocalDensity.current.fontScale > 1.2f
     val waterAction: @Composable () -> Unit = {
                     val stopping = isWateringThisZone || isStartingThisZone
                     Surface(color = if (stopping) HomeColors.AlertBg else BotanicalStyle.Mint, shape = CircleShape,
@@ -1174,7 +1147,7 @@ private fun ProCropZoneCard(
                             Icon(if (stopping) Icons.Filled.PowerSettingsNew else Icons.Filled.WaterDrop, null,
                                 Modifier.size(15.dp), tint = if (stopping) HomeColors.AlertRed else BotanicalStyle.Green)
                             Text(if (stopping) "Stop" else if (isSoakingThisZone) "Soaking" else "Water ${zone.displayName}",
-                                fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                                fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
                                 color = if (stopping) HomeColors.AlertRed else BotanicalStyle.Green)
                         }
                     }
@@ -1203,24 +1176,24 @@ private fun ProCropZoneCard(
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 14.sp, lineHeight = 18.2.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
                         Surface(color = if (!isDeviceOnline) BotanicalStyle.Track else badgeBg, shape = CircleShape) {
-                            Text(statusLabel, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                            Text(statusLabel, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
                                 color = badgeFg, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
                         }
                     }
                     Text(if (isAutoIrrigation) "Auto dry ≤${cropConfig.startPct.toInt()}% → stop ${cropConfig.stopPct.toInt()}%"
                         else "Target ${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}% moisture",
-                        fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+                        fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
                     Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(BotanicalStyle.Track)) {
                         Box(Modifier.fillMaxWidth(if (validMoisture) animatedSweep.coerceIn(0.01f, 1f) else cropConfig.startPct / 100f)
                             .fillMaxHeight().clip(CircleShape).background(BotanicalStyle.Green))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(if (validMoisture) "Soil Moisture: ${zone.pct?.toInt()}%" else "Soil Moisture: --",
-                            fontFamily = HomeInterFont, fontSize = 9.sp, lineHeight = 11.7.sp, color = BotanicalStyle.Muted)
+                            fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
                         Text("Target: ${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}%",
-                            fontFamily = HomeInterFont, fontSize = 9.sp, lineHeight = 11.7.sp, color = BotanicalStyle.Muted)
+                            fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
                     }
                 }
                 if (canControl && isAutoIrrigation && !compactActions) {
@@ -1282,7 +1255,7 @@ private fun ProCropZoneCard(
                                                 Text(
                                                     text = "${sec}s",
                                                     fontFamily = HomeInterFont,
-                                                    fontSize = 13.sp, lineHeight = 16.9.sp,
+                                                    fontSize = 14.sp, lineHeight = 19.sp,
                                                     fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                                                     color = if (chosen) Color.White else HomeColors.TextSecondary
                                                 )
@@ -1328,7 +1301,7 @@ private fun ProCropZoneCard(
                                             else -> "Water ${zone.displayName}"
                                         },
                                         fontFamily = HomeInterFont,
-                                        fontSize = 13.sp, lineHeight = 16.9.sp,
+                                        fontSize = 14.sp, lineHeight = 19.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -1365,7 +1338,7 @@ private fun ProCropZoneCard(
                                                 Text(
                                                     text = "${sec}s",
                                                     fontFamily = HomeInterFont,
-                                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
+                                                    fontSize = 13.5.sp, lineHeight = 18.sp,
                                                     fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                                                     color = if (chosen) Color.White else HomeColors.TextSecondary
                                                 )
@@ -1412,7 +1385,7 @@ private fun ProCropZoneCard(
                                             else -> "Water ${zone.displayName}"
                                         },
                                         fontFamily = HomeInterFont,
-                                        fontSize = 12.5.sp, lineHeight = 16.2.sp,
+                                        fontSize = 13.5.sp, lineHeight = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
                                     )
@@ -1447,7 +1420,7 @@ private fun ProCropZoneCard(
                             Text(
                                 text = "Stop Watering Now",
                                 fontFamily = HomeInterFont,
-                                fontSize = 13.sp, lineHeight = 16.9.sp,
+                                fontSize = 14.sp, lineHeight = 19.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -1457,8 +1430,7 @@ private fun ProCropZoneCard(
                         Text(
                             text = lockReason,
                             fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
+                            fontSize = 13.sp, lineHeight = 18.sp,
                             color = HomeColors.AlertRed
                         )
                     } else if (isSoakingThisZone) {
@@ -1466,8 +1438,7 @@ private fun ProCropZoneCard(
                         Text(
                             text = "Soil is absorbing water — manual watering pauses briefly for ${zone.displayName}.",
                             fontFamily = HomeInterFont,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
+                            fontSize = 13.sp, lineHeight = 18.sp,
                             color = HomeColors.ForestMedium
                         )
                     }
@@ -1487,8 +1458,7 @@ private fun ProCropZoneCard(
                                 else -> "Automatic moisture care active"
                             },
                             fontFamily = HomeInterFont,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
+                            fontSize = 13.sp, lineHeight = 18.sp,
                             fontWeight = FontWeight.Medium,
                             color = when {
                                 isWateringThisZone || isStartingThisZone -> HomeColors.WaterBlue
@@ -1524,7 +1494,7 @@ private fun ProCropZoneCard(
                                 Text(
                                     text = "Stop",
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
+                                    fontSize = 13.5.sp, lineHeight = 18.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
@@ -1553,7 +1523,7 @@ private fun ProCropZoneCard(
                                 Text(
                                     text = if (isSoakingThisZone) "Soaking" else "Water ${zone.displayName}",
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
+                                    fontSize = 13.5.sp, lineHeight = 18.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
                                 )
@@ -1598,7 +1568,7 @@ private fun CropZonePhotoPreviewDialog(
                         Text(
                             text = "$cropName Photo",
                             fontFamily = HomeInterFont,
-                            fontSize = 17.sp, lineHeight = 22.1.sp,
+                            fontSize = 17.sp, lineHeight = 23.sp,
                             fontWeight = FontWeight.Bold,
                             color = HomeColors.TextPrimary
                         )
@@ -1606,7 +1576,7 @@ private fun CropZonePhotoPreviewDialog(
                             Text(
                                 text = "Updated by ${cropPhoto.updatedByName}",
                                 fontFamily = HomeInterFont,
-                                fontSize = 11.5.sp, lineHeight = 15.sp,
+                                fontSize = 13.sp, lineHeight = 18.sp,
                                 color = HomeColors.TextSecondary
                             )
                         }
@@ -1660,7 +1630,7 @@ private fun CropZonePhotoPreviewDialog(
                             Text(
                                 text = "Remove",
                                 fontFamily = HomeInterFont,
-                                fontSize = 13.sp, lineHeight = 16.9.sp,
+                                fontSize = 14.sp, lineHeight = 19.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -1684,7 +1654,7 @@ private fun CropZonePhotoPreviewDialog(
                             Text(
                                 text = "Change Photo",
                                 fontFamily = HomeInterFont,
-                                fontSize = 13.sp, lineHeight = 16.9.sp,
+                                fontSize = 14.sp, lineHeight = 19.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -1764,7 +1734,7 @@ private fun CircularMoistureRing(
         Text(
             text = valueText,
             fontFamily = HomeInterFont,
-            fontSize = 13.sp, lineHeight = 16.9.sp,
+            fontSize = 14.sp, lineHeight = 19.sp,
             fontWeight = FontWeight.Bold,
             color = HomeColors.TextPrimary
         )
@@ -1773,16 +1743,50 @@ private fun CircularMoistureRing(
 
 // ─── 6. 2-Column Bento Cards: Water Tank & Rain Guard (Matching Image) ───────
 
+/** Cards stack before live labels or scaled text can squeeze each other out. */
+@Composable
+internal fun ReservoirWeatherCards(
+    snapshot: LiveDeviceSnapshot,
+    isDeviceOnline: Boolean,
+    isOwner: Boolean,
+    isRefreshing: Boolean,
+    onRefreshWeather: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tank: @Composable (Modifier) -> Unit = { cardModifier ->
+        ReservoirBentoCard(snapshot.telemetry, snapshot.status, snapshot.config, isDeviceOnline, modifier = cardModifier)
+    }
+    val rain: @Composable (Modifier) -> Unit = { cardModifier ->
+        WeatherRainBentoCard(snapshot.config.mode.equals("OUTDOOR", true), isOwner, isDeviceOnline,
+            snapshot.status, snapshot.telemetry, snapshot.weather, snapshot.meta.locationName,
+            snapshot.config.rainThresholdPct, isRefreshing, onRefreshWeather, cardModifier)
+    }
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        if (maxWidth < 340.dp || fontScale > 1.2f) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                tank(Modifier.fillMaxWidth())
+                rain(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                tank(Modifier.weight(1f).fillMaxHeight())
+                rain(Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+    }
+}
+
 @Composable
 private fun ReservoirBentoCard(
     telemetry: DeviceTelemetry,
     status: DeviceStatus,
     config: com.example.smartplantcare.iot.DeviceConfig,
     isDeviceOnline: Boolean,
-    emptyGapIn: Float,
     modifier: Modifier = Modifier
 ) {
-    val valid = isDeviceOnline && telemetry.reservoirValid && telemetry.reservoirPct != null
+    val valid = isDeviceOnline && telemetry.reservoirValid && telemetry.reservoirPct != null &&
+        telemetry.reservoirPct.isFinite() && telemetry.reservoirPct in 0f..100f
     val fillPct = if (valid) ((telemetry.reservoirPct ?: 0f) / 100f).coerceIn(0f, 1f) else 0f
     val animatedFill by animateFloatAsState(
         targetValue = fillPct,
@@ -1793,6 +1797,8 @@ private fun ReservoirBentoCard(
 
     val (statusLabel, badgeBg, badgeFg, liquidColor) = if (!isDeviceOnline) {
         Quad("Offline", HomeColors.PlaceholderBg, HomeColors.TextSecondary, HomeColors.NavInactive)
+    } else if (!valid) {
+        Quad("Sensor unavailable", HomeColors.AlertBg, HomeColors.AlertRed, HomeColors.AlertRed)
     } else {
         when (resSysState) {
             "NORMAL" -> Quad("Water Available", HomeColors.SuccessBg, HomeColors.SuccessGreen, Color(0xFF0284C7))
@@ -1807,26 +1813,31 @@ private fun ReservoirBentoCard(
 
     Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
         shadowElevation = 1.dp, modifier = modifier) {
-        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BotanicalIconTile(Icons.Outlined.WaterDrop, Modifier.size(42.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Water Tank", fontFamily = HomeInterFont, fontSize = 14.sp, lineHeight = 18.2.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
-                Surface(color = if (!isDeviceOnline) BotanicalStyle.Track else badgeBg, shape = CircleShape) {
-                    Text(statusLabel, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
-                        color = badgeFg, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
-                }
-                Text(if (valid) "${telemetry.reservoirPct?.toInt()} %" else "-- %", fontFamily = HomeInterFont,
-                    fontSize = 22.sp, lineHeight = 28.6.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
-                Text(when {
-                    !isDeviceOnline -> "Status paused"
-                    resSysState == "SENSOR_FAULT" -> "Check tank sensor"
-                    resSysState == "EMPTY" -> "Refill needed"
-                    resSysState == "WAITING_FOR_REFILL" -> "Auto paused"
-                    resSysState == "LOW_WATER" -> "Refill soon"
-                    resSysState == "REFILL_CONFIRMED" -> "Water restored"
-                    else -> "Water level good"
-                }, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BotanicalIconTile(Icons.Outlined.WaterDrop, Modifier.size(30.dp))
+                Text("Water Tank", fontFamily = HomeInterFont, fontSize = 15.sp, lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, modifier = Modifier.weight(1f))
             }
+            Text(sensorPercentageText(telemetry.reservoirPct, valid), fontFamily = HomeInterFont,
+                fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(BotanicalStyle.Track)) {
+                Box(Modifier.fillMaxWidth(animatedFill).fillMaxHeight().background(liquidColor))
+            }
+            Surface(color = badgeBg, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(statusLabel, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp,
+                    fontWeight = FontWeight.SemiBold, color = badgeFg,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp))
+            }
+            Text(when {
+                !isDeviceOnline -> "Waiting for live data"
+                !valid -> "Check tank sensor"
+                resSysState == "EMPTY" -> "Refill needed"
+                resSysState == "WAITING_FOR_REFILL" -> "Auto paused"
+                resSysState == "LOW_WATER" -> "Refill soon"
+                resSysState == "REFILL_CONFIRMED" -> "Water restored"
+                else -> "Water level good"
+            }, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp, color = BotanicalStyle.Muted)
         }
     }
 }
@@ -1845,7 +1856,8 @@ private fun WeatherRainBentoCard(
     onRefreshWeather: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val forecastHigh = isDeviceOnline && weather.valid && weather.rainProbabilityPct >= rainThresholdPct
+    val validForecast = isDeviceOnline && weather.valid && weather.rainProbabilityPct in 0..100
+    val forecastHigh = validForecast && weather.rainProbabilityPct >= rainThresholdPct
     val displayLocation = if (!isDeviceOnline) {
         "--"
     } else {
@@ -1876,50 +1888,54 @@ private fun WeatherRainBentoCard(
         else -> HomeColors.SoftMint
     }
     val sensorLabel = when {
-        !isDeviceOnline -> "Sensor: --"
-        !telemetry.rainValid -> "Sensor Fault"
-        status.rainSuspensionActive -> "Sensor: Wet"
-        isAccidentalWet -> "Accidental Wet"
-        telemetry.rainWetConfirmed -> "Sensor: Wet"
-        telemetry.rainRawWet -> "Sensor: Wet"
-        else -> "Sensor: Dry"
+        !isDeviceOnline -> "Sensor unavailable"
+        !telemetry.rainValid -> "Sensor unavailable"
+        status.rainSuspensionActive -> "Wet"
+        isAccidentalWet -> "Splash detected"
+        telemetry.rainWetConfirmed -> "Wet"
+        telemetry.rainRawWet -> "Wet"
+        else -> "Dry"
     }
 
 
     Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
         shadowElevation = 1.dp, modifier = modifier) {
-        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            BotanicalIconTile(Icons.Filled.Cloud, Modifier.size(38.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Rain Guard", fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 16.9.sp, fontWeight = FontWeight.Bold,
-                        color = BotanicalStyle.Ink, modifier = Modifier.weight(1f))
-                    Box(Modifier.size(27.dp).clip(CircleShape).background(BotanicalStyle.Mint)
-                        .clickable(enabled = !isRefreshing, onClick = onRefreshWeather), contentAlignment = Alignment.Center) {
-                        if (isRefreshing) CircularProgressIndicator(Modifier.size(14.dp), color = BotanicalStyle.Green, strokeWidth = 1.5.dp)
-                        else Icon(Icons.Filled.Refresh, "Refresh Rain Forecast", Modifier.size(16.dp), tint = BotanicalStyle.Green)
-                    }
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Rain Guard", fontFamily = HomeInterFont, fontSize = 15.sp, lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, modifier = Modifier.weight(1f))
+                IconButton(onClick = onRefreshWeather, enabled = !isRefreshing, modifier = Modifier.size(48.dp)) {
+                    if (isRefreshing) CircularProgressIndicator(Modifier.size(18.dp), color = BotanicalStyle.Green, strokeWidth = 2.dp)
+                    else Icon(Icons.Filled.Refresh, "Refresh Rain Forecast", Modifier.size(22.dp), tint = BotanicalStyle.Green)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Filled.LocationOn, null, Modifier.size(12.dp), tint = BotanicalStyle.Muted)
-                    Text(displayLocation, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted, maxLines = 2)
-                }
-                Surface(color = sensorBgColor, shape = CircleShape) {
-                    Text("$sensorLabel  ·  ${if (isDeviceOnline && weather.valid) "${weather.rainProbabilityPct}% " else ""}3h rain",
-                        fontFamily = HomeInterFont, fontSize = 9.sp, lineHeight = 11.7.sp, color = if (isDeviceOnline) sensorDotColor else BotanicalStyle.Muted,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
-                }
-                if (isDeviceOnline) Text(when {
-                    !isOutdoor -> "Paused in Indoor mode"
-                    status.rainSuspensionActive && status.rainRecoveryRemainingSec > 0 ->
-                        String.format(Locale.US, "Dry wait %02d:%02d", status.rainRecoveryRemainingSec / 60, status.rainRecoveryRemainingSec % 60)
-                    status.rainSuspensionActive -> "Rain confirmed · Paused"
-                    !weather.valid -> "Offline · Local auto ready"
-                    isAccidentalWet -> "Splash detected · Watering ready"
-                    forecastHigh -> "High forecast · Monitoring"
-                    else -> "Active in Outdoor mode"
-                }, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
             }
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(Icons.Filled.LocationOn, null, Modifier.size(15.dp), tint = BotanicalStyle.Muted)
+                Text(displayLocation, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp,
+                    color = BotanicalStyle.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }
+            Text("Rain chance · next 3 hours", fontFamily = HomeInterFont, fontSize = 12.sp,
+                lineHeight = 17.sp, color = BotanicalStyle.Muted)
+            Text(sensorPercentageText(weather.rainProbabilityPct.toFloat(), validForecast),
+                fontFamily = HomeInterFont, fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold,
+                color = BotanicalStyle.Ink, maxLines = 1)
+            Surface(color = sensorBgColor, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Rain sensor", fontFamily = HomeInterFont, fontSize = 11.sp, lineHeight = 15.sp, color = BotanicalStyle.Muted)
+                    Text(sensorLabel, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold, color = if (isDeviceOnline) sensorDotColor else BotanicalStyle.Muted)
+                }
+            }
+            if (isDeviceOnline) Text(when {
+                !isOutdoor -> "Paused in Indoor mode"
+                status.rainSuspensionActive && status.rainRecoveryRemainingSec > 0 ->
+                    String.format(Locale.US, "Dry wait %02d:%02d", status.rainRecoveryRemainingSec / 60, status.rainRecoveryRemainingSec % 60)
+                status.rainSuspensionActive -> "Rain confirmed · Paused"
+                !validForecast -> "Forecast unavailable · Local auto ready"
+                isAccidentalWet -> "Splash detected · Watering ready"
+                forecastHigh -> "High forecast · Monitoring"
+                else -> "Active in Outdoor mode"
+            }, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp, color = BotanicalStyle.Muted)
         }
     }
 }
@@ -1971,8 +1987,7 @@ private fun HistoryRecordsEntryCard(
                     Text(
                         text = "7-Day History & Records",
                         fontFamily = HomeInterFont,
-                        fontSize = 14.5.sp,
-                        lineHeight = 19.sp,
+                        fontSize = 15.5.sp, lineHeight = 21.sp,
                         fontWeight = FontWeight.Bold,
                         color = HomeColors.TextPrimary,
                         maxLines = 2,
@@ -1985,7 +2000,7 @@ private fun HistoryRecordsEntryCard(
                         Text(
                             text = "PHT",
                             fontFamily = HomeInterFont,
-                            fontSize = 10.sp, lineHeight = 13.sp,
+                            fontSize = 12.sp, lineHeight = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = HomeColors.ForestPrimary,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -1996,8 +2011,7 @@ private fun HistoryRecordsEntryCard(
                 Text(
                     text = "By-hour & by-minute sensor graphs, offline gaps & watering logs",
                     fontFamily = HomeInterFont,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 13.sp, lineHeight = 18.sp,
                     color = HomeColors.TextSecondary,
                     maxLines = 2
                 )
@@ -2035,8 +2049,7 @@ private fun SectionTitleRow(
         Text(
             text = title,
             fontFamily = HomeInterFont,
-            fontSize = 18.sp,
-            lineHeight = 22.sp,
+            fontSize = 18.sp, lineHeight = 24.sp,
             fontWeight = FontWeight.Bold,
             color = HomeColors.TextPrimary,
             maxLines = 2,
@@ -2060,7 +2073,7 @@ private fun SectionTitleRow(
                 Text(
                     text = trailingLabel,
                     fontFamily = HomeInterFont,
-                    fontSize = 11.sp, lineHeight = 14.3.sp,
+                    fontSize = 12.5.sp, lineHeight = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = trailingFg,
                     maxLines = 1

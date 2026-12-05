@@ -1,0 +1,15 @@
+{
+  "acceptance_enabled": true,
+  "confidence_threshold": 0.8,
+  "margin_threshold": 0.15,
+  "calibration_status": "provisional_uncalibrated_thresholds",
+  "unit_tests": {
+    "tests": 65,
+    "failures": 0,
+    "errors": 0
+  },
+  "model_hash_verified": true,
+  "apk_sha256": "53f66559649868b68059a8274535cf889bdaa20b975b7d6a86956a8f140a2b04",
+  "physical_device_testing": "pending",
+  "accuracy": "not established by thresholds"
+}

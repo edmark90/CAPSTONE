@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -94,6 +95,7 @@ data class MyPlantsUiState(
 
     // Page 4: Share My Plant
     val latestGeneratedInvite: ShareInvite? = null,
+    val pendingSharedWelcome: SharedBoxWelcome? = null,
 
     // Page 7: 7-Day Historical Monitoring & Irrigation Records (Asia/Manila PHT, UTC+8)
     val selectedHistoryDateKey: String = IotDomainLogic.formatPhDateKey(System.currentTimeMillis()),
@@ -328,6 +330,7 @@ class MyPlantsViewModel(
 
         boundEmail = email
         boundName = displayName
+        if (boundUid != uid) _uiState.update { it.copy(pendingSharedWelcome = null) }
 
         // Sync FCM token & profile display name to RTDB for accurate revocation notices & push delivery
         viewModelScope.launch(Dispatchers.IO) {
@@ -2798,7 +2801,9 @@ class MyPlantsViewModel(
                 deviceId = snapshot.deviceId,
                 role = role,
                 ownerUid = uid,
-                ownershipEpoch = snapshot.meta.ownershipEpoch
+                ownershipEpoch = snapshot.meta.ownershipEpoch,
+                ownerName = boundName,
+                ownerEmail = boundEmail
             ).onSuccess { invite ->
                 _uiState.update {
                     it.copy(
@@ -2819,6 +2824,7 @@ class MyPlantsViewModel(
     }
 
     fun redeemInviteCode(codeInput: String, onSuccessDismiss: () -> Unit) {
+        if (_uiState.value.isSubmittingAction) return
         val uid = boundUid
         if (uid.isNullOrBlank()) {
             showSnackbar("Sign in with a registered account to join a shared plant box.")
@@ -2832,10 +2838,16 @@ class MyPlantsViewModel(
                 userEmail = boundEmail,
                 userName = boundName
             ).onSuccess { joinedDeviceId ->
+                coroutineContext.ensureActive()
+                if (boundUid != uid) return@launch
                 _uiState.update {
                     it.copy(
                         isSubmittingAction = false,
                         activeDeviceId = joinedDeviceId,
+                        activeRole = DeviceRole.VIEWER,
+                        liveSnapshot = null,
+                        pendingSharedWelcome = null,
+                        shouldPromptOwnerLocation = false,
                         step = MyPlantsStep.LIVE_DASHBOARD,
                         subPage = MyPlantsSubPage.NONE,
                         snackbarMessage = "Joined shared plant box ($joinedDeviceId)!"
@@ -2845,6 +2857,26 @@ class MyPlantsViewModel(
                 startLiveSyncWatchdog(joinedDeviceId)
                 startObservingDeviceHistory(joinedDeviceId, forceRefresh = false)
                 onSuccessDismiss()
+                // Keep the successful join independent of profile availability; enrich the
+                // one-shot welcome with the owner's authenticated account presentation.
+                val fetchedWelcome = repository.fetchSharedBoxWelcome(joinedDeviceId).getOrNull()
+                coroutineContext.ensureActive()
+                if (boundUid == uid) _uiState.update { state ->
+                    if (state.activeDeviceId != joinedDeviceId) state else {
+                        val snapshot = state.liveSnapshot?.takeIf { it.deviceId == joinedDeviceId }
+                        val owner = snapshot?.members?.firstOrNull { it.uid == snapshot.meta.ownerUid }
+                        val welcome = fetchedWelcome ?: SharedBoxWelcome(
+                            deviceId = joinedDeviceId,
+                            boxName = snapshot?.meta?.displayName.orEmpty().ifBlank { "SmartPlantCare Box" },
+                            ownerUid = snapshot?.meta?.ownerUid.orEmpty(),
+                            ownerName = owner?.displayName.orEmpty(),
+                            ownerEmail = owner?.email.orEmpty(),
+                            role = state.userDevices.firstOrNull { it.deviceId == joinedDeviceId }?.role ?: DeviceRole.VIEWER
+                        )
+                        // User-device observers remain the authority for permissions.
+                        state.copy(pendingSharedWelcome = welcome)
+                    }
+                }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -2854,6 +2886,10 @@ class MyPlantsViewModel(
                 }
             }
         }
+    }
+
+    fun dismissSharedWelcome() {
+        _uiState.update { it.copy(pendingSharedWelcome = null) }
     }
 
     fun revokeMember(targetUid: String) {

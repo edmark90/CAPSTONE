@@ -95,8 +95,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 private val SemiTransparentBlack = Color.Black.copy(alpha = 0.48f)
 
@@ -128,7 +126,7 @@ fun DiseaseDetectionScreen(onBack: () -> Unit = {}) {
             )
         }
         is DiseaseDetectionUiState.Scanning -> {
-            ScanningAnimationScreen(imageFile = lastCapturedFile)
+            ScanningAnimationScreen(imageFile = lastCapturedFile, isDiseaseDetection = true)
         }
         is DiseaseDetectionUiState.Result -> {
             DiseaseResultScreen(
@@ -153,7 +151,6 @@ fun DiseaseCameraScreen(onImageReady: (File) -> Unit, onBack: () -> Unit) {
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
-    val cameraExecutor: ExecutorService = remember { Executors.newSingleThreadExecutor() }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var isFlashOn by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
@@ -210,7 +207,6 @@ fun DiseaseCameraScreen(onImageReady: (File) -> Unit, onBack: () -> Unit) {
                 camera?.cameraControl?.enableTorch(false)
             } catch (_: Exception) {
             }
-            cameraExecutor.shutdown()
         }
     }
 
@@ -379,7 +375,6 @@ fun DiseaseCameraScreen(onImageReady: (File) -> Unit, onBack: () -> Unit) {
                             captureImage(
                                 context = context,
                                 imageCapture = imageCapture,
-                                executor = cameraExecutor,
                                 onImageSaved = { file ->
                                     isCapturing = false
                                     onImageReady(file)
@@ -531,10 +526,12 @@ private fun AndroidViewCameraPreview(
     lifecycleOwner: LifecycleOwner
 ) {
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var disposed by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
             try {
+                disposed = true
                 cameraProvider?.unbindAll()
             } catch (_: Exception) {
             }
@@ -547,13 +544,16 @@ private fun AndroidViewCameraPreview(
             val previewView = PreviewView(ctx)
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
+                if (disposed) return@addListener
                 try {
                     val provider = cameraProviderFuture.get()
+                    if (disposed) return@addListener
                     cameraProvider = provider
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
                     val imageCapture = ImageCapture.Builder()
+                        .setTargetResolution(android.util.Size(1600, 1200))
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                         .build()
                     provider.unbindAll()
@@ -567,8 +567,9 @@ private fun AndroidViewCameraPreview(
                         ctx,
                         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                                val zoomState = cam.cameraInfo.zoomState.value
-                                cam.cameraControl.setZoomRatio((zoomState?.zoomRatio ?: 1f) * detector.scaleFactor)
+                                val zoomState = cam.cameraInfo.zoomState.value ?: return false
+                                cam.cameraControl.setZoomRatio((zoomState.zoomRatio * detector.scaleFactor)
+                                    .coerceIn(zoomState.minZoomRatio, zoomState.maxZoomRatio))
                                 return true
                             }
                         }
@@ -593,7 +594,6 @@ private fun AndroidViewCameraPreview(
 private fun captureImage(
     context: Context,
     imageCapture: ImageCapture?,
-    executor: ExecutorService,
     onImageSaved: (File) -> Unit,
     onCaptureError: () -> Unit = {}
 ) {
@@ -605,29 +605,36 @@ private fun captureImage(
     val outputFile = File(context.cacheDir, fileName)
     val mainExecutor = ContextCompat.getMainExecutor(context)
     val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile).build()
-    capture.takePicture(
-        outputOptions,
-        executor,
-        object : ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                mainExecutor.execute { onImageSaved(outputFile) }
-            }
+    try {
+        capture.takePicture(
+            outputOptions,
+            mainExecutor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    mainExecutor.execute { onImageSaved(outputFile) }
+                }
 
-            override fun onError(exception: ImageCaptureException) {
-                android.util.Log.e("DiseaseCamera", "Image capture error", exception)
-                mainExecutor.execute { onCaptureError() }
+                override fun onError(exception: ImageCaptureException) {
+                    outputFile.delete()
+                    android.util.Log.e("DiseaseCamera", "Image capture error", exception)
+                    mainExecutor.execute { onCaptureError() }
+                }
             }
-        }
-    )
+        )
+    } catch (e: Exception) {
+        outputFile.delete()
+        android.util.Log.e("LeafCamera", "Unable to start capture", e)
+        mainExecutor.execute { onCaptureError() }
+    }
 }
 
 private suspend fun uriToFile(context: Context, uri: Uri): File? {
     return try {
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return null
         val fileName = "upload_" + System.currentTimeMillis() + "_disease.jpg"
         val outputFile = File(context.cacheDir, fileName)
-        FileOutputStream(outputFile).use { output -> inputStream.copyTo(output) }
-        inputStream.close()
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(outputFile).use { output -> input.copyTo(output) }
+        } ?: return null
         outputFile
     } catch (e: Exception) {
         android.util.Log.e("DiseaseCamera", "Error converting URI to file", e)

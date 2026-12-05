@@ -1,0 +1,35 @@
+LATEST 2026-12-05: Fixed stale model metadata on the physical phone; model d912f00e8862 and its contract now match. 68 JVM + 6 physical-phone tests pass. See MODEL_SYNC_FIX.txt. Thresholds remain provisional 80% / 15 points.
+
+CURRENT FOLLOW-UP: Accepted results are enabled with PROVISIONAL 80% confidence / 15 percentage-point margin. The prior blanket calibration block has been removed. These thresholds do not establish accuracy or reliable unknown-image rejection. The scan regression emulator tests below were run before this acceptance-setting change.
+
+SCAN AND UPLOAD CRASH FIX
+
+Reproduced: the previous installed APK crashed while drawing a 108 MP upload:
+java.lang.RuntimeException: Canvas: trying to draw too large(432000000bytes) bitmap.
+The exception came from the scanning preview drawing the original photo.
+
+Fixed:
+- Camera-file and gallery decoders inspect image dimensions and bound the longest edge to 1600 pixels before allocating the bitmap. They retain the full frame/aspect ratio, RGB and EXIF orientation. Older Android uses bounded sampled decoding.
+- Camera capture writes to a temporary JPEG rather than simultaneously holding an ImageProxy, original bitmap, duplicate ARGB bitmap and rotated bitmap. The JPEG is deleted after loading.
+- Camera callbacks use the main executor, avoiding callbacks sent to a shut-down per-screen executor. Capture failures, disposal, pinch-zoom limits and cancellation are handled. Imported image streams are closed reliably.
+- Offline model initialization is lazy inside the inference error boundary. Missing/incompatible native libraries, invalid models and memory failures produce an error result instead of escaping the scan coroutine. Mapped asset streams use AssetFileDescriptor's owned input stream; TFLite assets are explicitly stored uncompressed.
+- Float bilinear coordinate calculation now matches TensorFlow's operation order. The parity tolerance was retained; it was not relaxed.
+- Colab image loading/export contract now records the same 1600-pixel bound. Model classes, care-guide mapping and normalization remain consistent. A decoder bound can affect large-photo predictions; this is not an accuracy evaluation.
+
+Verified on the final APK:
+- 65 JVM tests: passed, zero failures/errors.
+- 7 instrumentation tests: passed on a Pixel 9 emulator (Android API 37.1, 16 KiB page size).
+- The identical 108 MP gallery upload that failed before now passes through the real Compose scanning UI.
+- Actual emulator camera capture returns to a usable screen.
+- Repeated large-file/gallery scans and corrupt-image recovery pass.
+- All eight EXIF orientations pass.
+- All 22 Python TFLite/Android resized input and prediction fixtures pass.
+- Emulator warm model invoke median 7.55 ms, p95 10.34 ms. These are emulator measurements, not phone benchmarks.
+
+Install/update this APK on the phone:
+C:\Users\Admin\AndroidStudioProjects\SmartPlantCare\app\build\outputs\apk\debug\app-debug.apk
+
+Then test camera scan, gallery upload and several consecutive scans on the actual phone. No physical phone was connected here, so phone-specific behavior and Android 24-27 decoding still require device testing. Confidence acceptance remains controlled by the existing calibration contract; this crash fix does not certify disease accuracy.
+
+Evidence: tools/ml/verification/large_image_before_fix.txt,
+scan_fixed_device_tests.txt, scan_fix_build.log, scan_crash_verification.json.

@@ -48,7 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.smartplantcare.ML.DetectionResult
-import com.example.smartplantcare.ML.PlantPrediction
+import com.example.smartplantcare.ML.PlantType
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeColors
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeInterFont
 
@@ -141,68 +141,10 @@ fun DiseaseResultScreen(
                 .padding(20.dp)
         ) {
             when (detectionResult) {
-                is DetectionResult.PlantRejected -> PlantRejectedContent(detectionResult)
                 is DetectionResult.DiseaseRejected -> DiseaseRejectedContent(detectionResult)
                 is DetectionResult.DiseaseAccepted -> DiseaseAcceptedContent(detectionResult)
-                else -> ErrorScreen(
-                    message = "Unexpected result state",
-                    onRetry = onCaptureAnother,
-                    onBack = onBack
-                )
             }
         }
-    }
-}
-
-@Composable
-private fun PlantRejectedContent(result: DetectionResult.PlantRejected) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(96.dp)
-                .clip(CircleShape)
-                .background(HomeColors.AlertBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Filled.CameraAlt,
-                contentDescription = null,
-                tint = HomeColors.AlertRed,
-                modifier = Modifier.size(44.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text(
-            text = "Unable to identify plant",
-            fontFamily = HomeInterFont,
-            fontSize = 22.sp,
-            lineHeight = 28.sp,
-            fontWeight = FontWeight.Bold,
-            color = HomeColors.TextPrimary,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Text(
-            text = result.message,
-            fontFamily = HomeInterFont,
-            fontSize = 14.sp,
-            color = HomeColors.TextSecondary,
-            textAlign = TextAlign.Center,
-            lineHeight = 20.sp
-        )
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        PlantInfoCard(result.plantPrediction)
     }
 }
 
@@ -232,7 +174,7 @@ private fun DiseaseRejectedContent(result: DetectionResult.DiseaseRejected) {
         Spacer(modifier = Modifier.height(20.dp))
 
         Text(
-            text = "Unable to identify disease",
+            text = "Unable to confirm leaf condition",
             fontFamily = HomeInterFont,
             fontSize = 22.sp,
             lineHeight = 28.sp,
@@ -251,24 +193,20 @@ private fun DiseaseRejectedContent(result: DetectionResult.DiseaseRejected) {
             textAlign = TextAlign.Center,
             lineHeight = 20.sp
         )
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        PlantInfoCard(result.plantPrediction)
     }
 }
 
 @Composable
 private fun DiseaseAcceptedContent(result: DetectionResult.DiseaseAccepted) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        PlantIdentificationBadge(result.plantPrediction)
+        PlantTypeCard(result.plantType)
         DiseaseResultCard(result)
         AdditionalInfoSection(result)
     }
 }
 
 @Composable
-private fun PlantIdentificationBadge(plantPrediction: PlantPrediction) {
+private fun PlantTypeCard(plantType: PlantType) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = HomeColors.SurfaceWhite),
@@ -278,7 +216,7 @@ private fun PlantIdentificationBadge(plantPrediction: PlantPrediction) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "PLANT IDENTIFIED",
+                text = "PLANT TYPE",
                 fontFamily = HomeInterFont,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -292,17 +230,13 @@ private fun PlantIdentificationBadge(plantPrediction: PlantPrediction) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = plantPrediction.plantType.getDisplayName(),
+                    text = plantType.getDisplayName(),
                     fontFamily = HomeInterFont,
                     fontSize = 20.sp,
                     lineHeight = 25.sp,
                     fontWeight = FontWeight.Bold,
                     color = HomeColors.TextPrimary,
                     modifier = Modifier.weight(1f)
-                )
-                ConfidenceBadge(
-                    confidence = plantPrediction.confidence,
-                    label = "Plant Confidence"
                 )
             }
         }
@@ -352,47 +286,6 @@ private fun DiseaseResultCard(result: DetectionResult.DiseaseAccepted) {
                 label = "Disease Confidence",
                 alignEnd = false
             )
-        }
-    }
-}
-
-@Composable
-private fun PlantInfoCard(plantPrediction: PlantPrediction) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = HomeColors.SurfaceWhite),
-        border = BorderStroke(1.dp, HomeColors.CardBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "Detected Plant",
-                fontFamily = HomeInterFont,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = HomeColors.TextSecondary
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = plantPrediction.plantType.getDisplayName(),
-                    fontFamily = HomeInterFont,
-                    fontSize = 18.sp,
-                    lineHeight = 23.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = HomeColors.TextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                ConfidenceBadge(
-                    confidence = plantPrediction.confidence,
-                    label = "Match"
-                )
-            }
         }
     }
 }
@@ -453,7 +346,7 @@ private fun AdditionalInfoSection(result: DetectionResult.DiseaseAccepted) {
 
             InfoRow(
                 label = "Plant Type",
-                value = result.plantPrediction.plantType.getDisplayName()
+                value = result.plantType.getDisplayName()
             )
             Spacer(modifier = Modifier.height(8.dp))
 

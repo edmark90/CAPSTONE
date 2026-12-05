@@ -1,0 +1,20 @@
+60% CONFIDENCE, SENSOR CARDS, AND SHARED-BOX WELCOME
+
+Implemented
+- All 22 deployed confidence cutoffs and the Kotlin fallback now use 60%. The existing 15 percentage-point margin is retained. Scores are not rescaled. The existing model hash/label checks remain active.
+- Water Tank and Rain Guard cards now use full-width content columns instead of squeezing every label beside an icon. Compact screens and large system text stack the cards vertically. Sensor state and rain forecast are separate fields; missing/invalid/offline numeric readings use a consistent -- placeholder. NaN, infinite and out-of-range percentages are not displayed as numeric telemetry. Long locations wrap within their available width.
+- After a successful invite redemption, the joined member gets a one-shot welcome dialog with the owner's name, email and profile image. Missing or failed images retain an initial-letter avatar. The dialog is dismissed independently of live ESP32 telemetry.
+- When an owner creates an invite, the app copies their authenticated account presentation (name/email/Google-linked photo if available) into their own existing device ACL member entry. A joined friend reads only that authorized device data, not the owner's private user profile. Sharing permissions continue to come from the existing device-link observers; fetching presentation data never grants permissions.
+- Failed/expired invites do not show a success welcome. Account changes clear pending welcome data; duplicate submit taps are ignored. Profile fetch failure does not undo an already successful join and can fall back to cached owner identity.
+
+Verification
+- 72 JVM tests passed with zero failures/errors, including the exact 60% acceptance boundary, rejection below it, sensor placeholders/ranges, owner-name/email fallback and photo/initial behavior.
+- App debug APK and Android test APK build successfully.
+- UI regression tests compile for compact/large-font sensor layouts, missing/live/wet readings, initial fallback and dialog dismissal.
+- Automatic approval review rejected the command to start a local emulator with the message 'blocked by policy'. Therefore the UI tests were not executed. No device command was executed against the physical phone during this task; it was not queried, updated or controlled.
+- A live two-account sharing test was not run. No Firebase backend deployment or security-rule changes are required for the new owner-presentation path.
+
+Manual rollout
+Install app/build/outputs/apk/debug/app-debug.apk on BOTH the owner and friend's phones when ready. Have the updated owner app generate a new invite code, then enter it in the updated friend's app. That ensures the owner's current profile presentation has been published alongside the shared box. Email/password accounts without an authenticated photo use the initial avatar; the app does not guess a private Google photo from an email address.
+
+No accuracy claim is implied by the 60% threshold. Real ESP32 and two-account integration behavior still needs runtime checking when you choose to test on devices.

@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "model_sha256": "d912f00e8862d4719944b6890ec337ad2abdbde327e023cc744e4e3eda874f6c",
+  "labels": [
+    "Chili_Bacterial_Spot",
+    "Chili_Cercospora_Leaf_Spot",
+    "Chili_Curl_Virus",
+    "Chili_Healthy_Leaf",
+    "Chili_Nutrition_Deficiency",
+    "Chili_White_Spot",
+    "Eggplant_Cercospora Leaf Spot",
+    "Eggplant_Healthy Leaf",
+    "Eggplant_Insect Pest Disease",
+    "Eggplant_Leaf Spot Disease",
+    "Eggplant_Mosaic Virus Disease",
+    "Eggplant_Powdery Mildew",
+    "Tomato_Bacterial_spot",
+    "Tomato_Early_blight",
+    "Tomato_Late_blight",
+    "Tomato_Leaf_Mold",
+    "Tomato_Septoria_leaf_spot",
+    "Tomato_Spider_mites_Two_spotted_spider_mite",
+    "Tomato__Target_Spot",
+    "Tomato__Tomato_YellowLeaf__Curl_Virus",
+    "Tomato__Tomato_mosaic_virus",
+    "Tomato_healthy"
+  ],
+  "input_shape": [
+    1,
+    224,
+    224,
+    3
+  ],
+  "input_dtype": "float32",
+  "output_dtype": "float32",
+  "external_float_range": [
+    0,
+    1
+  ],
+  "resize": "bilinear_half_pixel_float",
+  "color_format": "RGB",
+  "internal_normalization": "2*x-1",
+  "acceptance_enabled": true,
+  "calibration_status": "provisional_uncalibrated_thresholds",
+  "confidence_thresholds": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+  ],
+  "margin_thresholds": [
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.15
+  ],
+  "probability_sum_tolerance": 0.03,
+  "selected_format": "float32",
+  "tensor_specs": {
+    "input": {
+      "shape": [
+        1,
+        224,
+        224,
+        3
+      ],
+      "dtype": "float32",
+      "scale": 0.0,
+      "zero_point": 0
+    },
+    "output": {
+      "shape": [
+        1,
+        22
+      ],
+      "dtype": "float32",
+      "scale": 0.0,
+      "zero_point": 0
+    }
+  },
+  "decode_max_edge": 1600
+}

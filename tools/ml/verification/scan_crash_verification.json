@@ -1,0 +1,19 @@
+{
+  "unit_tests": {
+    "tests": 65,
+    "failures": 0,
+    "errors": 0
+  },
+  "instrumentation_tests": {
+    "tests": 7,
+    "failures": 0,
+    "device": "Pixel 9 emulator, Android API 37.1, 16 KiB pages"
+  },
+  "before_fix": "108 MP upload reproduced Canvas: trying to draw too large(432000000bytes) bitmap",
+  "after_fix": "same upload passed; camera capture, repeated scans, corrupt image recovery, eight EXIF orientations, 22 Python/Android parity fixtures passed",
+  "keras_parity": "requires matching retrained checkpoint; current fixtures are Python TFLite/Android",
+  "physical_phone_test": "pending; no physical phone connected",
+  "independent_disease_accuracy": "not evaluated by crash regression tests",
+  "apk": "C:\\Users\\Admin\\AndroidStudioProjects\\SmartPlantCare\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
+  "apk_sha256": "651224ebda2b41a263ca1eabcb645b7cdd0c61f1a4aa50b7ab880bde322fe635"
+}

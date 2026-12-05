@@ -377,8 +377,7 @@ private fun HomeTopHeader(
             Text(
                 text = greetingLabel.uppercase(),
                 fontFamily = HomeInterFont,
-                fontSize = 10.5.sp,
-                lineHeight = 13.sp,
+                fontSize = 12.sp, lineHeight = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.3.sp,
                 color = HomeColors.TextMuted,
@@ -388,8 +387,7 @@ private fun HomeTopHeader(
             Text(
                 text = userName,
                 fontFamily = HomeInterFont,
-                fontSize = 25.sp,
-                lineHeight = 29.sp,
+                fontSize = 25.sp, lineHeight = 34.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = HomeColors.TextPrimary,
                 letterSpacing = (-0.7).sp,
@@ -434,8 +432,7 @@ private fun HomeTopHeader(
                         text = if (unreadCount > 99) "99+" else unreadCount.toString(),
                         fontFamily = HomeInterFont,
                         color = Color.White,
-                        fontSize = 9.sp,
-                        lineHeight = 10.sp,
+                        fontSize = 9.sp, lineHeight = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -454,7 +451,7 @@ private fun HomeTopHeader(
             Text(
                 text = userName.trim().take(1).uppercase().ifBlank { "G" },
                 fontFamily = HomeInterFont,
-                fontSize = 15.sp, lineHeight = 19.5.sp,
+                fontSize = 15.sp, lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White
             )
@@ -470,12 +467,12 @@ private fun HomeSectionHeader(
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(title, fontFamily = HomeInterFont, fontSize = 18.sp, lineHeight = 23.sp,
+        Text(title, fontFamily = HomeInterFont, fontSize = 18.sp, lineHeight = 24.sp,
             fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, color = BotanicalStyle.Ink)
         if (actionLabel != null && onAction != null) {
             Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(actionLabel, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.6.sp, color = BotanicalStyle.Green)
+                Text(actionLabel, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp, color = BotanicalStyle.Green)
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(16.dp), tint = BotanicalStyle.Green)
             }
         }
@@ -515,8 +512,7 @@ private fun HeroMetric(
         Text(
             text = label.uppercase(),
             fontFamily = HomeInterFont,
-            fontSize = 9.5.sp,
-            lineHeight = 12.sp,
+            fontSize = 12.sp, lineHeight = 16.sp,
             fontWeight = FontWeight.Medium,
             letterSpacing = 0.8.sp,
             color = Color.White.copy(alpha = 0.45f),
@@ -525,8 +521,7 @@ private fun HeroMetric(
         Text(
             text = value,
             fontFamily = HomeInterFont,
-            fontSize = 19.sp,
-            lineHeight = 22.sp,
+            fontSize = 19.sp, lineHeight = 26.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.4).sp,
             color = if (isLiveValue) Color.White else Color.White.copy(alpha = 0.30f),
@@ -642,29 +637,29 @@ private fun CropZoneHorizontalCard(
     Surface(color = Color.White, shape = RoundedCornerShape(12.dp),
         border = BorderStroke(0.7.dp, BotanicalStyle.Border), shadowElevation = 1.dp,
         modifier = modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.fillMaxWidth()) {
                 val compact = LocalConfiguration.current.screenWidthDp < 390 || LocalDensity.current.fontScale > 1.2f
                 if (compact) {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         BotanicalCropPhoto(zone.slug, photoUrl, Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)))
-                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.6.sp,
+                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
                             fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
-                        Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+                        Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BotanicalCropPhoto(zone.slug, photoUrl, Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
+                        BotanicalCropPhoto(zone.slug, photoUrl, Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)))
                         Column {
-                            Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 11.5.sp, lineHeight = 15.sp,
+                            Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
                                 fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
-                            Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+                            Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
                         }
                     }
                 }
             }
             Text("${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}% target",
-                fontFamily = HomeInterFont, fontSize = 11.sp, lineHeight = 14.3.sp, color = BotanicalStyle.Muted, maxLines = 1)
+                fontFamily = HomeInterFont, fontSize = 12.5.sp, lineHeight = 17.sp, color = BotanicalStyle.Muted, maxLines = 1)
             LinearProgressIndicator(progress = { progressFraction }, Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
                 color = barColor, trackColor = BotanicalStyle.Track, drawStopIndicator = {})
         }
@@ -851,7 +846,7 @@ private fun LiveSensorTrendsCard(
                 Text(
                     text = "Sensor Trends",
                     fontFamily = HomeInterFont,
-                    fontSize = 18.sp, lineHeight = 23.4.sp,
+                    fontSize = 18.sp, lineHeight = 24.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.2).sp,
                     color = HomeColors.TextPrimary,
@@ -878,7 +873,7 @@ private fun LiveSensorTrendsCard(
                             Text(
                                 text = dropdownLabel,
                                 fontFamily = HomeInterFont,
-                                fontSize = 12.sp, lineHeight = 15.6.sp,
+                                fontSize = 13.sp, lineHeight = 18.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = HomeColors.TextPrimary,
                                 maxLines = 1
@@ -912,7 +907,7 @@ private fun LiveSensorTrendsCard(
                                                 "${option.dayOfWeekShort}, ${option.monthShort} ${option.dayOfMonth}"
                                             },
                                             fontFamily = HomeInterFont,
-                                            fontSize = 13.sp, lineHeight = 16.9.sp,
+                                            fontSize = 14.sp, lineHeight = 19.sp,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (isSelected) HomeColors.ForestPrimary else HomeColors.TextPrimary
                                         )
@@ -943,7 +938,7 @@ private fun LiveSensorTrendsCard(
                                 Text(
                                     text = "Open 7-Day Records",
                                     fontFamily = HomeInterFont,
-                                    fontSize = 12.5.sp, lineHeight = 16.2.sp,
+                                    fontSize = 13.5.sp, lineHeight = 18.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = HomeColors.ForestPrimary
                                 )
@@ -983,7 +978,7 @@ private fun LiveSensorTrendsCard(
                             Text(
                                 text = "All Day",
                                 fontFamily = HomeInterFont,
-                                fontSize = 11.5.sp, lineHeight = 15.sp,
+                                fontSize = 13.sp, lineHeight = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (allChosen) Color.White else HomeColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1027,7 +1022,7 @@ private fun LiveSensorTrendsCard(
                                 Text(
                                     text = shortLbl,
                                     fontFamily = HomeInterFont,
-                                    fontSize = 11.5.sp, lineHeight = 15.sp,
+                                    fontSize = 13.sp, lineHeight = 18.sp,
                                     fontWeight = if (chosen || hasData) FontWeight.Bold else FontWeight.Medium,
                                     color = if (chosen) Color.White else HomeColors.TextPrimary
                                 )
@@ -1054,7 +1049,7 @@ private fun LiveSensorTrendsCard(
                                 HomeTrendTab.LIGHT -> Icons.Filled.WbSunny
                                 HomeTrendTab.RESERVOIR -> Icons.Filled.WaterDrop
                             }, null, Modifier.size(16.dp), tint = if (selected) Color.White else BotanicalStyle.Muted)
-                            Text(tab.label, fontFamily = HomeInterFont, fontSize = 9.5.sp, lineHeight = 12.3.sp,
+                            Text(tab.label, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
                                 color = if (selected) Color.White else BotanicalStyle.Muted)
                         }
                     }
@@ -1147,8 +1142,7 @@ private fun LiveSensorTrendsCard(
                 Text(
                     text = statusSummary,
                     fontFamily = HomeInterFont,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 13.sp, lineHeight = 18.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (gapCount > 0) HomeColors.AlertRed.copy(alpha = 0.88f) else HomeColors.TextSecondary,
                     maxLines = 2,
@@ -1168,7 +1162,7 @@ private fun LiveSensorTrendsCard(
                     Text(
                         text = "View history",
                         fontFamily = HomeInterFont,
-                        fontSize = 12.5.sp, lineHeight = 16.2.sp,
+                        fontSize = 13.5.sp, lineHeight = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = HomeColors.ForestPrimary
                     )
@@ -1216,13 +1210,13 @@ private fun HomeCareGuidesSection(
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(topPlan?.plantName?.ifBlank { "Saved plant" } ?: "No care guides yet", fontFamily = HomeInterFont,
-                        fontSize = 14.sp, lineHeight = 18.2.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
+                        fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
                     if (topPlan != null) Surface(color = if (topPlan.isHealthy) HomeColors.SuccessBg else Color(0xFFFFE1DE), shape = CircleShape) {
-                        Text(if (topPlan.isHealthy) "Healthy" else "Needs care", fontFamily = HomeInterFont, fontSize = 10.5.sp, lineHeight = 13.7.sp,
+                        Text(if (topPlan.isHealthy) "Healthy" else "Needs care", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
                             color = if (topPlan.isHealthy) BotanicalStyle.Green else HomeColors.AlertRed,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                     }
-                    Text(careSummary, fontFamily = HomeInterFont, fontSize = 11.sp, lineHeight = 15.sp,
+                    Text(careSummary, fontFamily = HomeInterFont, fontSize = 12.5.sp, lineHeight = 17.sp,
                         color = BotanicalStyle.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Box(Modifier.size(28.dp).clip(CircleShape).background(BotanicalStyle.Mint), contentAlignment = Alignment.Center) {
@@ -1263,9 +1257,9 @@ private fun HomeToolRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BotanicalIconTile(icon, Modifier.size(38.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.sp,
+                Text(title, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
                     fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
-                Text(subtitle, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted)
+                Text(subtitle, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
             }
             Icon(Icons.Filled.ChevronRight, null, Modifier.size(12.dp), tint = BotanicalStyle.Muted)
         }

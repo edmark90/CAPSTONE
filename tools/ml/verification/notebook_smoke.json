@@ -1,0 +1,12 @@
+{
+  "syntax_cells": "passed",
+  "audit_duplicate_conflict_corrupt_guards": "passed",
+  "grouped_split_and_source_weights": "passed",
+  "two_phase_mobilenet_training": "passed_on_synthetic_images",
+  "float32_float16_int8_export": "passed",
+  "validation_selection_and_python_parity": "passed",
+  "uncalibrated_diagnosis_guard": "passed",
+  "validation_calibration_and_unknown_class_disabling": "passed",
+  "opaque_augmentation_guard": "passed",
+  "disease_accuracy": "not measured"
+}

@@ -1,3 +1,6 @@
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -7,6 +10,43 @@ plugins {
 
     id("io.sentry.android.gradle") version "6.18.0"
 }
+
+val validateDiseaseModelAssets by tasks.registering {
+    group = "verification"
+    description = "Reject mismatched model weights, model contract, or disease label ordering."
+    val assets = layout.projectDirectory.dir("src/main/assets")
+    inputs.files(assets.file("model_int8.tflite"), assets.file("model_contract.json"), assets.file("class_mapping.json"))
+    doLast {
+        val contract = JsonSlurper().parse(assets.file("model_contract.json").asFile) as Map<*, *>
+        val labels = JsonSlurper().parse(assets.file("class_mapping.json").asFile) as Map<*, *>
+        val expected = contract["model_sha256"] as? String
+        val digest = MessageDigest.getInstance("SHA-256")
+        assets.file("model_int8.tflite").asFile.inputStream().use { stream ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        check(actual == expected) {
+            "Disease model/contract mismatch. Copy the matching model_contract.json and class_mapping.json " +
+                "from the SAME notebook android_bundle as model_int8.tflite. Expected $expected, found $actual."
+        }
+        check(labels.size == 22 && contract["labels"] == (0 until 22).map { labels[it.toString()] }) {
+            "Disease class mapping and model contract do not have the same 22 labels in the same order."
+        }
+        for (key in listOf("confidence_thresholds", "margin_thresholds")) {
+            val values = contract[key] as? List<*>
+            check(values?.size == 22 && values.all { it is Number && it.toDouble().isFinite() && it.toDouble() in 0.0..1.1 }) {
+                "Invalid $key in disease model contract."
+            }
+        }
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn(validateDiseaseModelAssets) }
 
 
 
@@ -59,6 +99,10 @@ android {
     kotlinOptions {
         jvmTarget = "11"
     }
+    androidResources {
+        noCompress += "tflite"
+    }
+
     buildFeatures {
         compose = true
         mlModelBinding = true

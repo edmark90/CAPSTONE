@@ -1,0 +1,2 @@
+--------- beginning of main
+12-05 22:03:45.630 30784 30849 I LeafClassifier: model=d912f00e8862 top1=21 score=0.7397318 margin=0.5731211 requiredConfidence=0.8 requiredMargin=0.15 accepted=false reason=LowConfidence

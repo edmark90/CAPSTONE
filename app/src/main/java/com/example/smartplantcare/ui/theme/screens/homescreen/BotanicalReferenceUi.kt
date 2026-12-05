@@ -3,6 +3,7 @@ package com.example.smartplantcare.ui.theme.screens.homescreen
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -98,16 +99,16 @@ internal fun BotanicalSummaryCard(
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
                         Text(snapshot?.meta?.displayName?.ifBlank { "SmartPlantCare Box" } ?: "SmartPlantCare Box",
-                            fontFamily = HomeInterFont, fontSize = 14.sp, lineHeight = 18.sp,
+                            fontFamily = HomeInterFont, fontSize = 15.sp, lineHeight = 20.sp,
                             fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (isOnline) BotanicalStyle.Green else Color(0xFF9097A1)))
                             Spacer(Modifier.width(5.dp))
-                            Text(status, fontFamily = HomeInterFont, fontSize = 10.5.sp, lineHeight = 13.7.sp,
+                            Text(status, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
                                 fontWeight = FontWeight.SemiBold, color = BotanicalStyle.Green)
                             if (lastSeen > 0 && !isOnline) Text(" · Last seen $age", fontFamily = HomeInterFont,
-                                fontSize = 10.sp, lineHeight = 13.sp, color = BotanicalStyle.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Spacer(Modifier.width(5.dp))
@@ -120,13 +121,14 @@ internal fun BotanicalSummaryCard(
                                 else Icon(Icons.Filled.Refresh, null, Modifier.size(17.dp), tint = BotanicalStyle.Green)
                             }
                             Text(if (isHome) "Open garden" else if (isSyncing) "Syncing" else "Refresh",
-                                fontFamily = HomeInterFont, fontSize = 11.sp, lineHeight = 14.3.sp, fontWeight = FontWeight.SemiBold, color = BotanicalStyle.Green)
+                                fontFamily = HomeInterFont, fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, color = BotanicalStyle.Green)
                             if (isHome) Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(14.dp), tint = BotanicalStyle.Green)
                         }
                     }
                 }
                 Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     BotanicalMetric(Icons.Outlined.Thermostat, "Temp", if (isOnline && t?.dhtValid == true && t.temperatureC != null)
                         String.format(Locale.US, "%.1f °C", t.temperatureC) else "-- °C", Modifier.weight(1f))
                     BotanicalMetric(Icons.Outlined.WaterDrop, "Humidity", if (isOnline && t?.dhtValid == true && t.humidityPct != null)
@@ -143,12 +145,17 @@ internal fun BotanicalSummaryCard(
 
 @Composable
 private fun BotanicalMetric(icon: ImageVector, label: String, value: String, modifier: Modifier) {
-    Row(modifier, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Icon(icon, null, Modifier.size(20.dp), tint = BotanicalStyle.Green)
-        Column {
-            Text(value, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 15.sp,
-                fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
-            Text(label, fontFamily = HomeInterFont, fontSize = 10.sp, lineHeight = 15.sp, color = BotanicalStyle.Muted)
+    Column(modifier.clip(RoundedCornerShape(12.dp))
+        .background(Color.White.copy(alpha = 0.55f))
+        .border(0.7.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+        .padding(horizontal = 6.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(icon, null, Modifier.size(18.dp), tint = BotanicalStyle.Green)
+            Text(value, fontFamily = HomeInterFont, fontSize = 14.sp, lineHeight = 18.sp,
+                fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
+        Text(label, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
     }
 }

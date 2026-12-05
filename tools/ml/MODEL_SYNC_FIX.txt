@@ -1,0 +1,24 @@
+MODEL / METADATA SYNC FIX -- 2026-12-05
+
+Confirmed cause on the physical phone:
+The installed APK contained the new trained model d912f00e8862..., but model_contract.json still declared the previous model 9df485c44add.... Initialization failed before confidence evaluation. A correct training image could not reach inference at all. Changing confidence thresholds cannot fix mismatched deployment files.
+
+Implemented:
+- Synchronized the contract with the exact model and class order in spc_outputs_20261205_063054_561302.zip. Preserved the enabled provisional 80% confidence and 15 percentage-point margin; raw probabilities are unchanged.
+- Added mandatory Gradle preBuild validation of model SHA-256, ordered labels and threshold arrays. Tested the exact stale contract: the build now rejects it with an actionable deployment error. Runtime also identifies this error separately from uncertain image predictions.
+- Replaced generic Analysis Failed/not-recognized-leaf wording for valid uncertain predictions. The scanner now shows the actual model score and required confidence, or the actual top-two margin. It does not issue care recommendations for rejected predictions.
+- Updated all 22 parity fixtures to the matching checkpoint/export. CPU reference inputs match Android's CPU preprocessing; original Colab reference inputs/vectors remain available. Comparison tolerances were not relaxed. GPU-generated reference inputs differed from CPU by at most 0.000002414; CPU and Android test inputs match exactly on this phone. CPU Keras/TFLite maximum fixture probability difference is 0.0000151. The original Colab Keras vectors differ from the loaded CPU checkpoint by up to 0.0156, retained for audit rather than silently discarded.
+
+Verified:
+- 68 JVM tests passed.
+- 6 physical-phone instrumentation tests passed on RMX3930 / Android API 35: real inference accepts a known leaf; a recent uploaded leaf from the app cache is accepted; all 22 Keras CPU/Python TFLite/Android parity fixtures pass; camera/file/gallery scores agree; eight EXIF orientations pass; a 108 MP gallery upload completes through the scanner UI without a crash.
+- The recent cached upload has Python TFLite model score 99.118%, above the unchanged threshold. This is a model score, not an accuracy measurement or a verified disease diagnosis. The exact filename in the user's current complaint was requested but has not been confirmed.
+- Updated APK installed on the connected phone using an in-place update with the matching signing certificate. App data was not cleared.
+
+Current passing rules: score >=80%, top-two difference >=15 percentage points. These remain provisional, not independently calibrated. A training-set member is not guaranteed to be predicted correctly or confidently. New uncertain results show the actual score so they can be diagnosed directly.
+
+Future model updates:
+Always copy model_int8.tflite, model_contract.json and class_mapping.json from the SAME android_bundle. A newly exported calibration contract may deliberately disable unvalidated classes: review its policy rather than mixing it with an older model's identity. Keep offline normalization and tensor types consistent. Do not paste a guessed hash or lower thresholds merely to force a preferred answer.
+
+Current APK: app/build/outputs/apk/debug/app-debug.apk
+Evidence: tools/ml/verification/model_sync_verification.json, phone_model_sync_tests.txt, phone_uncertain_ui_test.txt, model_guard_negative.log, retrained_checkpoint_parity.json.

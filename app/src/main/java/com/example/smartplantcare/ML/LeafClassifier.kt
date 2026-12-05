@@ -9,51 +9,50 @@ import com.example.smartplantcare.data.ClassificationResult
 import com.example.smartplantcare.data.PredictionResult.PredictionResult
 import com.example.smartplantcare.data.RejectedReason
 import org.tensorflow.lite.DataType
-import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.Tensor
+import java.nio.ByteBuffer
 import java.util.Locale
 
-/**
- * On-device leaf disease classifier using a shared preprocessing path for
- * camera captures and gallery uploads — matching Python training exactly.
- */
+/** Classifies all 22 disease/healthy classes using the model's original scores. */
 class LeafClassifier(context: Context) {
-
     private val appContext = context.applicationContext
     private val interpreterLock = Any()
-
-    private val labels: Map<Int, String> = try {
-        LabelLoader.loadLabels(appContext).also {
-            Log.i(TAG, "Labels loaded successfully: ${it.size} classes")
+    private val labels = LabelLoader.loadLabels(appContext).also { mapping ->
+        require(mapping.keys == (0 until ModelConfig.NUM_CLASSES).toSet() && mapping.values.none { it.isBlank() }) {
+            "Disease labels do not match the model's ${ModelConfig.NUM_CLASSES} classes"
         }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to load labels", e)
-        emptyMap()
-    }
-
-    private val interpreter: Interpreter = try {
-        ModelLoader.getInterpreter(appContext).also {
-            Log.i(TAG, "Interpreter initialized successfully")
+        require(mapping.values.toSet() == DiseaseRepository.getAllSupportedKeys()) {
+            "Model labels do not match existing care guides"
         }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to load interpreter", e)
-        throw RuntimeException("Failed to initialize ML model: ${e.message}", e)
     }
+    private val contract = ModelContract(appContext, labels)
+    private val interpreter = ModelLoader.createInterpreter(appContext)
+    private val inputSpec: TensorSpec
+    private val outputSpec: TensorSpec
 
-    private val inputSpec: TensorSpec = try {
-        inspectTensor(interpreter.getInputTensor(0), "input")
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to inspect input tensor", e)
-        throw RuntimeException("Failed to initialize input tensor spec: ${e.message}", e)
-    }
-
-    private val outputSpec: TensorSpec = try {
-        inspectTensor(interpreter.getOutputTensor(0), "output").also {
-            Log.i(TAG, "Tensor specs initialized successfully")
+    init {
+        try {
+            inputSpec = inspectTensor(interpreter.getInputTensor(0))
+            outputSpec = inspectTensor(interpreter.getOutputTensor(0))
+            require(inputSpec.shape.contentEquals(intArrayOf(1, ModelConfig.INPUT_HEIGHT, ModelConfig.INPUT_WIDTH, ModelConfig.CHANNELS))) {
+                "Unexpected disease model input shape: ${inputSpec.shape.contentToString()}"
+            }
+            require(outputSpec.shape.contentEquals(intArrayOf(1, ModelConfig.NUM_CLASSES))) {
+                "Unexpected disease model output shape: ${outputSpec.shape.contentToString()}"
+            }
+            require(inputSpec.dataType.toString().lowercase(Locale.US) == contract.inputDtype &&
+                outputSpec.dataType.toString().lowercase(Locale.US) == contract.outputDtype) { "Tensor dtype and contract disagree" }
+            for (spec in listOf(inputSpec, outputSpec)) {
+                require(spec.dataType == DataType.FLOAT32 || (spec.scale > 0f && spec.scale.isFinite())) { "Invalid quantization scale" }
+            }
+            val supportedTypes = setOf(DataType.FLOAT32, DataType.UINT8, DataType.INT8)
+            require(inputSpec.dataType in supportedTypes && outputSpec.dataType in supportedTypes) {
+                "Unsupported disease model tensor type"
+            }
+        } catch (e: Exception) {
+            interpreter.close()
+            throw e
         }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to inspect output tensor", e)
-        throw RuntimeException("Failed to initialize output tensor spec: ${e.message}", e)
     }
 
     data class TensorSpec(
@@ -78,294 +77,136 @@ class LeafClassifier(context: Context) {
         val isAccepted: Boolean
             get() = classification is ClassificationResult.Accepted
 
-        /** @deprecated Use [isAccepted] — kept for minimal call-site migration. */
         val isUncertain: Boolean
             get() = classification is ClassificationResult.Rejected
     }
 
-    /**
-     * Classify a bitmap that is already decoded.
-     *
-     * @param rotationDegrees Camera sensor rotation from [androidx.camera.core.ImageProxy.imageInfo].
-     *   Pass 0 when the bitmap is already upright (e.g. after [ImageProcessor.loadBitmapFromUri]).
-     */
+    /** Pass rotation 0 for images that already have EXIF orientation applied. */
     fun classify(bitmap: Bitmap, rotationDegrees: Int = 0): Result {
-        return classify(bitmap, rotationDegrees, null)
-    }
-
-    /**
-     * Classify a bitmap that is already decoded with plant type filtering.
-     * This is the new method that integrates with the plant identification pipeline.
-     *
-     * @param rotationDegrees Camera sensor rotation from [androidx.camera.core.ImageProxy.imageInfo].
-     *   Pass 0 when the bitmap is already upright (e.g. after [ImageProcessor.loadBitmapFromUri]).
-     * @param plantType The detected plant type for filtering disease classes. If null, no filtering is applied.
-     */
-    fun classify(bitmap: Bitmap, rotationDegrees: Int = 0, plantType: PlantType?): Result {
         return try {
-            Log.d(TAG, "Classifying bitmap: ${bitmap.width}x${bitmap.height}, rotation: $rotationDegrees")
-
-            if (bitmap.width == 0 || bitmap.height == 0) {
-                Log.e(TAG, "Invalid bitmap dimensions")
-                return errorResult(
-                    message = "Invalid image dimensions",
-                    top1Index = -1,
-                    top1Confidence = 0f,
-                    top2Confidence = 0f,
-                    margin = 0f,
-                    reason = RejectedReason.UnknownLeaf
-                )
-            }
-
-            if (bitmap.isRecycled) {
-                Log.e(TAG, "Bitmap is already recycled")
-                return errorResult(
-                    message = "Bitmap is recycled",
-                    top1Index = -1,
-                    top1Confidence = 0f,
-                    top2Confidence = 0f,
-                    margin = 0f,
-                    reason = RejectedReason.UnknownLeaf
-                )
-            }
-
-            Log.d(TAG, "Building model input")
-            val inputBuffer = ImageProcessor.buildModelInput(bitmap, rotationDegrees, inputSpec)
-            Log.d(TAG, "Running inference")
-            val probabilities = runInference(inputBuffer)
-            Log.d(TAG, "Building result from probabilities")
-            buildResult(probabilities, plantType)
-        } catch (e: Exception) {
-            Log.e(TAG, "Classification failed", e)
-            errorResult(
-                message = "Classification error: ${e.message}",
-                top1Index = -1,
-                top1Confidence = 0f,
-                top2Confidence = 0f,
-                margin = 0f,
-                reason = RejectedReason.UnknownLeaf
-            )
-        }
-    }
-
-    /** Load a gallery image with EXIF orientation applied, then classify. */
-    fun classifyFromUri(uri: Uri): Result {
-        val upright = ImageProcessor.loadBitmapFromUri(appContext, uri)
-        return classify(upright, rotationDegrees = 0, plantType = null)
-    }
-
-    /** Load a gallery image with EXIF orientation applied, then classify with plant type filtering. */
-    fun classifyFromUri(uri: Uri, plantType: PlantType?): Result {
-        val upright = ImageProcessor.loadBitmapFromUri(appContext, uri)
-        return classify(upright, rotationDegrees = 0, plantType = plantType)
-    }
-
-    private fun runInference(inputBuffer: java.nio.ByteBuffer): FloatArray {
-        return try {
-            Log.d(TAG, "Running inference with output dtype: ${outputSpec.dataType}")
-            val probabilities = synchronized(interpreterLock) {
-                when (outputSpec.dataType) {
-                    DataType.FLOAT32 -> {
-                        val output = Array(1) { FloatArray(ModelConfig.NUM_CLASSES) }
-                        interpreter.run(inputBuffer, output)
-                        output[0]
-                    }
-                    DataType.UINT8 -> {
-                        val output = Array(1) { ByteArray(ModelConfig.NUM_CLASSES) }
-                        interpreter.run(inputBuffer, output)
-                        dequantizeOutput(output[0], outputSpec)
-                    }
-                    DataType.INT8 -> {
-                        val output = Array(1) { ByteArray(ModelConfig.NUM_CLASSES) }
-                        interpreter.run(inputBuffer, output)
-                        dequantizeOutput(output[0], outputSpec)
-                    }
-                    else -> throw IllegalStateException("Unsupported output dtype: ${outputSpec.dataType}")
+            require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) { "Invalid image" }
+            ImageProcessor.qualityIssue(bitmap)?.let { return invalidResult(it) }
+            val input = ImageProcessor.buildModelInput(bitmap, rotationDegrees, inputSpec)
+            classifyProbabilities(runInference(input), labels, contract.confidenceThresholds,
+                contract.marginThresholds, contract.acceptanceEnabled).also { result ->
+                if (com.example.smartplantcare.BuildConfig.DEBUG) {
+                    Log.i(TAG, "model=${contract.modelId} top1=${result.top1Index} score=${result.top1Confidence} " +
+                        "margin=${result.margin} requiredConfidence=${contract.confidenceThresholds.getOrNull(result.top1Index)} " +
+                        "requiredMargin=${contract.marginThresholds.getOrNull(result.top1Index)} " +
+                        "accepted=${result.isAccepted} reason=${(result.classification as? ClassificationResult.Rejected)?.reason}")
                 }
             }
-
-            Log.d(
-                TAG,
-                "probabilities=${probabilities.joinToString(prefix = "[", postfix = "]") { "%.6f".format(it) }}"
-            )
-
-            probabilities
         } catch (e: Exception) {
-            Log.e(TAG, "Inference execution failed", e)
-            throw RuntimeException("Inference failed: ${e.message}", e)
+            Log.e(TAG, "Disease classification failed", e)
+            invalidResult("Failed to analyze image. Please try again.")
         }
     }
 
-    private fun buildResult(probabilities: FloatArray): Result {
-        return buildResult(probabilities, null)
+    fun classifyFromUri(uri: Uri): Result {
+        val bitmap = ImageProcessor.loadBitmapFromUri(appContext, uri)
+        return try {
+            classify(bitmap)
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
     }
 
-    /**
-     * Build classification result from probabilities with optional plant type filtering.
-     * When plantType is provided, only disease classes belonging to that plant are considered.
-     */
-    private fun buildResult(probabilities: FloatArray, plantType: PlantType?): Result {
-        val workingProbabilities = if (plantType != null && plantType != PlantType.UNKNOWN) {
-            Log.d(TAG, "Filtering probabilities for plant type: $plantType")
-            DiseaseFilter.filterProbabilities(probabilities, plantType)
-        } else {
-            probabilities
-        }
-
-        val ranked = workingProbabilities
-            .mapIndexed { index, confidence -> index to confidence }
-            .sortedByDescending { it.second }
-
-        val top1 = ranked[0]
-        val top2 = ranked.getOrElse(1) { 0 to 0f }
-
-        val top1Index = top1.first
-        val top1Confidence = top1.second
-        val top2Index = top2.first
-        val top2Confidence = top2.second
-        val margin = top1Confidence - top2Confidence
-        val top1ClassName = labels[top1Index]
-        val top2ClassName = labels[top2Index] ?: "unknown"
-
-        // If plant type is specified but the best class doesn't belong to it, reject
-        if (plantType != null && plantType != PlantType.UNKNOWN) {
-            if (!DiseaseFilter.isClassValidForPlant(top1Index, plantType)) {
-                Log.w(TAG, "Top class $top1Index ($top1ClassName) is not valid for plant type $plantType")
-                return errorResult(
-                    message = "No valid disease class found for ${plantType.getDisplayName()}",
-                    top1Index = top1Index,
-                    top1Confidence = top1Confidence,
-                    top2Confidence = top2Confidence,
-                    margin = margin,
-                    reason = RejectedReason.UnknownLeaf
-                )
+    private fun runInference(input: ByteBuffer): FloatArray = synchronized(interpreterLock) {
+        when (outputSpec.dataType) {
+            DataType.FLOAT32 -> {
+                val output = Array(1) { FloatArray(ModelConfig.NUM_CLASSES) }
+                interpreter.run(input, output)
+                output[0]
             }
-        } else if (plantType == PlantType.UNKNOWN) {
-            // If plant type is UNKNOWN, reject the classification
-            Log.w(TAG, "Plant type is UNKNOWN, rejecting classification")
-            return errorResult(
-                message = "Unable to identify plant type",
-                top1Index = top1Index,
-                top1Confidence = top1Confidence,
-                top2Confidence = top2Confidence,
-                margin = margin,
-                reason = RejectedReason.UnknownLeaf
-            )
-        }
-
-        val classification = evaluateClassification(
-            top1Index = top1Index,
-            top1ClassName = top1ClassName,
-            top1Confidence = top1Confidence,
-            top2ClassName = top2ClassName,
-            top2Confidence = top2Confidence,
-            margin = margin
-        )
-
-        val message = when (classification) {
-            is ClassificationResult.Accepted -> {
-                val percent = String.format(Locale.US, "%.1f", top1Confidence * 100)
-                "Prediction: ${classification.top1ClassName} ($percent%)"
+            DataType.UINT8, DataType.INT8 -> {
+                val output = Array(1) { ByteArray(ModelConfig.NUM_CLASSES) }
+                interpreter.run(input, output)
+                FloatArray(ModelConfig.NUM_CLASSES) { index ->
+                    val quantized = if (outputSpec.dataType == DataType.UINT8) {
+                        output[0][index].toInt() and 0xFF
+                    } else {
+                        output[0][index].toInt()
+                    }
+                    (quantized - outputSpec.zeroPoint) * outputSpec.scale
+                }
             }
-            is ClassificationResult.Rejected -> ClassificationMessages.messageFor(classification.reason)
+            else -> error("Unsupported output type: ${outputSpec.dataType}")
         }
-
-        return Result(
-            classification = classification,
-            message = message,
-            probabilities = workingProbabilities,
-            top1Index = top1Index,
-            top1Confidence = top1Confidence,
-            top2Confidence = top2Confidence,
-            margin = margin
-        )
     }
 
-    // PERMANENT THRESHOLD LOGIC
-    private fun evaluateClassification(
-        top1Index: Int,
-        top1ClassName: String?,
-        top1Confidence: Float,
-        top2ClassName: String,
-        top2Confidence: Float,
-        margin: Float
-    ): ClassificationResult = evaluateClassificationScores(
-        top1Index = top1Index,
-        top1ClassName = top1ClassName,
-        top1Confidence = top1Confidence,
-        top2ClassName = top2ClassName,
-        top2Confidence = top2Confidence,
-        margin = margin
+    private fun inspectTensor(tensor: Tensor): TensorSpec = TensorSpec(
+        dataType = tensor.dataType(),
+        shape = tensor.shape(),
+        scale = tensor.quantizationParams().scale,
+        zeroPoint = tensor.quantizationParams().zeroPoint
     )
 
-    private fun errorResult(
-        message: String,
-        top1Index: Int,
-        top1Confidence: Float,
-        top2Confidence: Float,
-        margin: Float,
-        reason: RejectedReason
-    ): Result {
-        val classification = ClassificationResult.Rejected(
-            reason = reason,
-            top1Index = top1Index,
-            top1ClassName = "unknown",
-            top1Confidence = top1Confidence,
-            top2ClassName = "unknown",
-            top2Confidence = top2Confidence,
-            margin = margin
-        )
-        return Result(
-            classification = classification,
-            message = message,
-            probabilities = FloatArray(ModelConfig.NUM_CLASSES),
-            top1Index = top1Index,
-            top1Confidence = top1Confidence,
-            top2Confidence = top2Confidence,
-            margin = margin
-        )
-    }
-
-    private fun inspectTensor(tensor: Tensor, label: String): TensorSpec {
-        val dataType = tensor.dataType()
-        val shape = tensor.shape()
-        val quantParams = tensor.quantizationParams()
-        val scale = quantParams?.scale ?: 1f
-        val zeroPoint = quantParams?.zeroPoint ?: 0
-
-        Log.i(
-            TAG,
-            "$label tensor — dtype=$dataType shape=${shape.contentToString()} " +
-                "scale=$scale zeroPoint=$zeroPoint"
-        )
-
-        return TensorSpec(
-            dataType = dataType,
-            shape = shape,
-            scale = scale,
-            zeroPoint = zeroPoint
-        )
-    }
-
-    private fun dequantizeOutput(raw: ByteArray, spec: TensorSpec): FloatArray {
-        return FloatArray(raw.size) { index ->
-            val quantized = when (spec.dataType) {
-                DataType.UINT8 -> raw[index].toInt() and 0xFF
-                DataType.INT8 -> raw[index].toInt()
-                else -> raw[index].toInt()
-            }
-            (quantized - spec.zeroPoint) * spec.scale
-        }
-    }
-
     fun cleanup() {
-        synchronized(interpreterLock) {
-            ModelLoader.close()
-        }
+        synchronized(interpreterLock) { interpreter.close() }
     }
 
     companion object {
         private const val TAG = "LeafClassifier"
+
+        /** Shared by inference and regression tests. Never filters or renormalizes scores. */
+        internal fun classifyProbabilities(
+            probabilities: FloatArray, labels: Map<Int, String>,
+            confidenceThresholds: FloatArray? = null, marginThresholds: FloatArray? = null,
+            acceptanceEnabled: Boolean = true
+        ): Result {
+            if (probabilities.size != ModelConfig.NUM_CLASSES ||
+                probabilities.any { !it.isFinite() || it !in 0f..1f } ||
+                kotlin.math.abs(probabilities.sum() - 1f) > 0.03f
+            ) {
+                return invalidResult(ClassificationMessages.UNKNOWN_LEAF)
+            }
+
+            var top1Index = 0
+            var top2Index = 1
+            if (probabilities[top2Index] > probabilities[top1Index]) {
+                top1Index = 1
+                top2Index = 0
+            }
+            for (index in 2 until probabilities.size) {
+                if (probabilities[index] > probabilities[top1Index]) {
+                    top2Index = top1Index
+                    top1Index = index
+                } else if (probabilities[index] > probabilities[top2Index]) {
+                    top2Index = index
+                }
+            }
+
+            val top1Confidence = probabilities[top1Index]
+            val top2Confidence = probabilities[top2Index]
+            val margin = top1Confidence - top2Confidence
+            val confidenceThreshold = confidenceThresholds?.get(top1Index) ?: AIConfig.DISEASE_CONFIDENCE_THRESHOLD
+            val marginThreshold = marginThresholds?.get(top1Index) ?: AIConfig.DISEASE_MARGIN_THRESHOLD
+            val classification = evaluateClassificationScores(
+                top1Index = top1Index,
+                top1ClassName = labels[top1Index],
+                top1Confidence = top1Confidence,
+                top2ClassName = labels[top2Index] ?: "unknown",
+                top2Confidence = top2Confidence,
+                margin = margin,
+                confidenceThreshold = confidenceThreshold,
+                marginThreshold = marginThreshold,
+                acceptanceEnabled = acceptanceEnabled
+            )
+            val message = when (classification) {
+                is ClassificationResult.Accepted ->
+                    "Prediction: ${classification.top1ClassName} (${String.format(Locale.US, "%.1f", top1Confidence * 100)}%)"
+                is ClassificationResult.Rejected -> when (classification.reason) {
+                    RejectedReason.LowConfidence -> String.format(Locale.US,
+                        "Model score: %.1f%%. At least %.0f%% is required to confirm this result. Retake a clear photo of one leaf.",
+                        top1Confidence * 100, confidenceThreshold * 100)
+                    RejectedReason.LowMargin -> String.format(Locale.US,
+                        "The closest results are too similar (difference %.1f percentage points; required %.0f). Retake a photo showing the symptoms clearly.",
+                        margin * 100, marginThreshold * 100)
+                    RejectedReason.UnknownLeaf -> ClassificationMessages.UNKNOWN_LEAF
+                }
+            }
+            return Result(classification, message, probabilities, top1Index, top1Confidence, top2Confidence, margin)
+        }
 
         internal fun evaluateClassificationScores(
             top1Index: Int,
@@ -373,78 +214,56 @@ class LeafClassifier(context: Context) {
             top1Confidence: Float,
             top2ClassName: String,
             top2Confidence: Float,
-            margin: Float
+            margin: Float,
+            confidenceThreshold: Float = AIConfig.DISEASE_CONFIDENCE_THRESHOLD,
+            marginThreshold: Float = AIConfig.DISEASE_MARGIN_THRESHOLD,
+            acceptanceEnabled: Boolean = true
         ): ClassificationResult {
-            val safeTop1 = if (top1Confidence.isFinite()) top1Confidence else 0f
-            val safeTop2 = if (top2Confidence.isFinite()) top2Confidence else 0f
-            val safeMargin = if (margin.isFinite()) margin else 0f
-
-            if (top1ClassName == null || top1Index < 0 || !top1Confidence.isFinite() || !margin.isFinite()) {
+            val reason = when {
+                top1ClassName.isNullOrBlank() ||
+                    top1Index !in 0 until ModelConfig.NUM_CLASSES ||
+                    !top1Confidence.isFinite() || top1Confidence !in 0f..1f ||
+                    !top2Confidence.isFinite() || top2Confidence !in 0f..1f ||
+                    !margin.isFinite() || margin !in 0f..1f -> RejectedReason.UnknownLeaf
+                !acceptanceEnabled -> RejectedReason.UnknownLeaf
+                top1Confidence < confidenceThreshold -> RejectedReason.LowConfidence
+                margin < marginThreshold -> RejectedReason.LowMargin
+                else -> null
+            }
+            if (reason != null) {
                 return ClassificationResult.Rejected(
-                    reason = RejectedReason.UnknownLeaf,
+                    reason = reason,
                     top1Index = top1Index,
                     top1ClassName = top1ClassName ?: "unknown",
-                    top1Confidence = safeTop1,
+                    top1Confidence = top1Confidence.takeIf { it.isFinite() } ?: 0f,
                     top2ClassName = top2ClassName,
-                    top2Confidence = safeTop2,
-                    margin = safeMargin
+                    top2Confidence = top2Confidence.takeIf { it.isFinite() } ?: 0f,
+                    margin = margin.takeIf { it.isFinite() } ?: 0f
                 )
             }
-
-            if (safeTop1 < CONFIDENCE_THRESHOLD) {
-                return ClassificationResult.Rejected(
-                    reason = RejectedReason.LowConfidence,
-                    top1Index = top1Index,
-                    top1ClassName = top1ClassName,
-                    top1Confidence = safeTop1,
-                    top2ClassName = top2ClassName,
-                    top2Confidence = safeTop2,
-                    margin = safeMargin
-                )
-            }
-
-            if (safeMargin < MARGIN_THRESHOLD) {
-                return ClassificationResult.Rejected(
-                    reason = RejectedReason.LowMargin,
-                    top1Index = top1Index,
-                    top1ClassName = top1ClassName,
-                    top1Confidence = safeTop1,
-                    top2ClassName = top2ClassName,
-                    top2Confidence = safeTop2,
-                    margin = safeMargin
-                )
-            }
-
             return ClassificationResult.Accepted(
-                prediction = PredictionResult(
-                    classIndex = top1Index,
-                    className = top1ClassName,
-                    confidence = safeTop1
-                ),
+                prediction = PredictionResult(top1Index, top1ClassName!!, top1Confidence),
                 top1Index = top1Index,
                 top1ClassName = top1ClassName,
-                top1Confidence = safeTop1,
+                top1Confidence = top1Confidence,
                 top2ClassName = top2ClassName,
-                top2Confidence = safeTop2,
-                margin = safeMargin
+                top2Confidence = top2Confidence,
+                margin = margin
             )
         }
 
-        // ------------------------------------------------
-        // TEMPORARY PLACEHOLDER.
-        // After collecting calibration CSV:
-        // 1. Filter rows where markedCorrect = TRUE.
-        // 2. Find the MIN confidence.
-        // 3. Find the MIN margin.
-        // 4. Subtract ~0.03 safety buffer.
-        // These become the new thresholds.
-        // Cross-check markedCorrect=FALSE rows.
-        // False predictions should mostly fall BELOW these thresholds.
-        // ------------------------------------------------
-        // PERMANENT THRESHOLD LOGIC
-        // These values are now centralized in AIConfig but kept here for backward compatibility
-        private const val CONFIDENCE_THRESHOLD = AIConfig.DISEASE_CONFIDENCE_THRESHOLD
-        private const val MARGIN_THRESHOLD = AIConfig.DISEASE_MARGIN_THRESHOLD
+        private fun invalidResult(message: String): Result {
+            val classification = ClassificationResult.Rejected(
+                reason = RejectedReason.UnknownLeaf,
+                top1Index = -1,
+                top1ClassName = "unknown",
+                top1Confidence = 0f,
+                top2ClassName = "unknown",
+                top2Confidence = 0f,
+                margin = 0f
+            )
+            return Result(classification, message, FloatArray(ModelConfig.NUM_CLASSES), -1, 0f, 0f, 0f)
+        }
 
         const val UNCERTAIN_MESSAGE = ClassificationMessages.UNKNOWN_LEAF
     }

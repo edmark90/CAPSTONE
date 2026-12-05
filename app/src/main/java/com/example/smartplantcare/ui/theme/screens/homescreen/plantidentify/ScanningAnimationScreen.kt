@@ -58,7 +58,8 @@ private val AccentGreenDim = Color(0xFF16A34A)
 
 @Composable
 fun ScanningAnimationScreen(
-    imageFile: File?
+    imageFile: File?,
+    isDiseaseDetection: Boolean = false
 ) {
     val context = LocalContext.current
     val infiniteTransition = rememberInfiniteTransition(label = "scan_transition")
@@ -94,8 +95,13 @@ fun ScanningAnimationScreen(
     )
 
     var messageIndex by remember { mutableIntStateOf(0) }
-    val messages = remember {
-        listOf(
+    val messages = remember(isDiseaseDetection) {
+        if (isDiseaseDetection) listOf(
+            "Analyzing leaf...",
+            "Checking leaf condition...",
+            "Comparing symptoms...",
+            "Almost done..."
+        ) else listOf(
             "Identifying plant...",
             "Analyzing leaf structure...",
             "Matching species database...",
@@ -231,7 +237,7 @@ fun ScanningAnimationScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Please wait while we identify your plant",
+                    text = if (isDiseaseDetection) "Please wait while we analyze your leaf" else "Please wait while we identify your plant",
                     fontFamily = HomeInterFont,
                     color = Color.White.copy(alpha = 0.6f),
                     fontSize = 13.sp,

@@ -1,0 +1,72 @@
+LATEST 2026-12-05: Fixed stale model metadata on the physical phone; model d912f00e8862 and its contract now match. 68 JVM + 6 physical-phone tests pass. See MODEL_SYNC_FIX.txt. Thresholds remain provisional 80% / 15 points.
+
+CURRENT FOLLOW-UP: Accepted results are enabled with PROVISIONAL 80% confidence / 15 percentage-point margin. The prior blanket calibration block has been removed. These thresholds do not establish accuracy or reliable unknown-image rejection. The scan regression emulator tests below were run before this acceptance-setting change.
+
+Later scan/crash fixes and emulator verification: see SCAN_CRASH_FIX.txt (65 JVM tests, 7 Android tests passed). Physical phone accuracy remains unverified.
+
+SMART PLANT CARE: IMPLEMENTATION AND DEPLOYMENT REPORT
+
+Critical causes verified
+- Android previously center-cropped and supplied RGB [-1,1] to a graph whose first operations are 2*x-1. Training supplies RGB [0,1]. This applied MobileNetV2 preprocessing twice and changed winners on 8/22 diagnostic fixtures.
+- The bundled model_int8.tflite is actually FLOAT32 input/output (10,228,648 bytes). File names cannot identify quantization.
+- Full read-only audit of Downloads/LEAF DISEASE DATASET.zip: 21,959 images; 853 duplicate copies; 10 exact-pixel conflict groups, all between Chili Bacterial Spot and Cercospora Leaf Spot; zero unreadable files.
+- Brightness and Roboflow filename variants previously escaped source grouping. The two augmented Eggplant classes contain 2,000 numbered variants without recoverable source IDs. Their independence cannot be invented from filenames or visual similarity.
+- Low global confidence/margin thresholds had no independent positive/negative camera calibration. A closed-set softmax can be confident on unsupported plants and objects.
+
+Implemented
+- Notebook: exact 22 care-guide labels/order; upright RGB and sRGB conversion; white transparency compositing; full-image TF half-pixel float bilinear 224x224; external [0,1], internal 2*x-1 exactly once.
+- Audit: exact dedup/conflict exclusion, reviewable label corrections/exclusions, filename/near-duplicate source grouping, explicit leakage assertions, mandatory provenance for opaque augmentations, source-balanced class weights. No disease label is guessed from appearance or similarity. Conflicting copies remain excluded until expert review establishes the label.
+- Training: modest lighting/rotation/zoom/blur augmentation; smaller head; moderate dropout; lower head LR; clipped gradients; frozen backbone batch normalization; low-LR final-block fine-tuning. Checkpoints and phase selected by validation macro F1; LR schedule uses validation loss. Settings are starting values, not claimed optimal hyperparameters.
+- Export: measured float32/float16/full INT8 validation comparisons; accuracy, macro F1, per-class recall and probability-agreement loss limits; host latency/size measurements; optional validated format override for device benchmarking. Internal test evaluated after selection.
+- Calibration: independent positive and negative camera validation, per-class confidence/margin selection, minimum support, accepted-accuracy Wilson lower bounds and unknown false-accept upper bounds. Unproven classes remain disabled. Scores are never filtered, renormalized, or increased.
+- Independent field reports: accuracy, macro precision/recall/F1, per-class metrics, confusion matrix, coverage, accepted accuracy and interval estimates, Keras/TFLite agreement. Exact and perceptual overlap across training/validation/test is rejected; humans must still verify plant/session provenance.
+- Android: matching float bilinear RGB preprocessing, tensor-driven integer quantization, sRGB decode, all eight EXIF orientations, full image from BOTH camera and gallery, unusable-image checks, shared offline inference, strict probability validation, hash-bound model/labels/rejection contract. Existing 22 disease care-guide keys are preserved.
+- Deployment tooling validates the bundle before replacing assets and backs up current model/labels/contract/fixtures. Notebook exports lossless PNGs, input tensors and Keras/Python TFLite vectors for Android parity testing. Old notebook execution outputs were cleared to avoid presenting stale metrics after code changes.
+
+Current acceptance behavior -- IMPORTANT
+The existing bundled model has not been independently calibrated. model_contract.json therefore has acceptance_enabled=false. Offline inference still produces its original scores; diagnoses and automatic care recommendations are withheld until a calibrated bundle is installed. Do not simply flip this flag or reduce thresholds. This is a deliberate safeguard while evidence is missing; it does not establish open-set recognition or guarantee rejection of every unknown image after calibration.
+
+Verified locally
+- 62 Android JVM tests passed, including all 22 care-guide mappings and rejection behavior.
+- App debug APK and Android test APK build successfully.
+- Notebook code syntax valid; all stale execution results removed.
+- Synthetic smoke run passed audit/dedup/conflict/corruption checks, grouped splitting, source weights, two-phase MobileNetV2 training, checkpoint save/reload, float32/float16/INT8 conversion, validation selection, Python parity fixtures, threshold calibration and disabling a class hit by a confident unknown. This measures execution only, not disease accuracy.
+- 22 current-model Python TFLite fixtures generated. Current matching Keras checkpoint was not available. No physical Android device was connected, so Android inference, mirrored EXIF tests and device latency have NOT run.
+- No independent real-world camera test set was supplied. Independent accuracy >=90% remains UNVERIFIED. Historical notebook/ZIP scores are internal dataset results and cannot establish that target.
+
+Exact retraining steps (Google Colab)
+1. Open C:\Users\Admin\Downloads\SmartPlantCareCNN.ipynb in Colab. Select Runtime > Change runtime type > T4 GPU. Keep the dataset ZIP on Drive at /content/drive/MyDrive/LEAF DISEASE DATASET.zip, or change SOURCE_ZIP in the first cell.
+2. Review tools/ml/verification/conflicting_labels.csv and conflicting_labels_contact_sheet.jpg with someone qualified to label plant diseases. Use source_groups_required.csv as a starting template for the two opaque augmented classes. The relative_path is CLASS_NAME/file.ext; class_name must be an exact supported key; source_group must be the verified original leaf/photo or plant/session ID shared by every correlated variant; exclude is 0 or 1. Correct reviewed labels only when independently established.
+3. Recover original-source provenance for every retained opaque augmented file, or replace those classes with original labeled images. Unique synthetic filenames are not independent source IDs. If provenance cannot be recovered, exclude those images and obtain enough real independent images; do not bypass the guard. At least three independent families per class are required just to split; substantially more are needed for reliable evaluation.
+4. Put the completed review CSV on Drive and set SOURCE_GROUPS_CSV in the setup cell to its absolute /content/drive/... path. Run the extraction, setup and audit cells. Review dataset_audit.csv, conflicting_labels.csv, near_duplicate_review.csv and dataset_split.csv. Resolve every raised provenance/cross-label issue before training. Add verified review rows for any additional cross-label near-duplicate candidates. The notebook generates its own source_groups_required.csv for retained ambiguous images.
+5. Supply four DISJOINT camera datasets on Drive, separate from training and different plants/sessions: FIELD_VALIDATION_DIR (positive camera validation in the same 22 class directories), NEGATIVE_VALIDATION_DIR (unsupported plants/non-leaves/objects), EXTERNAL_TEST_DIR (untouched positive field test in the 22 class directories), and NEGATIVE_TEST_DIR (untouched unknowns). Include lighting, backgrounds, devices and focus conditions seen by actual users. Negatives may use arbitrary subfolders. Do not put augmentation siblings or multiple views of one plant in different splits. The notebook rejects exact/perceptual overlap, but this cannot prove provenance.
+6. Set those four paths in the setup cell. Calibration needs at least 100 independent negatives and at least 30 accepted validation predictions for each enabled class; its statistical precision requirements may require more. Inadequately supported classes stay disabled. Missing calibration data produces a non-accepting bundle.
+7. Run all cells from the top. Inspect training curves and validation per-class errors; change hyperparameters using validation evidence only. Check tflite_validation_comparison.json, rejection_calibration.json, selected_tflite_test_metrics.json and independent_camera_metrics.json. The last file, rather than training/internal holdout accuracy, is the independent 90% target assessment. Low coverage must not be presented as high overall detection accuracy. For unknowns, inspect independent_unknown_metrics.json.
+8. The final ZIP (also backed up to Drive/SmartPlantCare_AI_Outputs) contains android_bundle/ and parity/. Model format is selected using validation constraints and host CPU latency, not independent test scores. Physical Android latency is still required. For another eligible device-benchmarked format set EXPORT_FORMAT_OVERRIDE to 'float32', 'float16', or 'int8', then regenerate selection/calibration/bundle/fixtures. Do not select formats by repeatedly optimizing the independent test set. The historical Android filename model_int8.tflite is intentionally retained regardless of actual format; the contract records the actual types.
+
+Exact deployment and physical-device checks
+From PowerShell in C:\Users\Admin\AndroidStudioProjects\SmartPlantCare, after extracting the Colab output ZIP to a folder such as C:\Users\Admin\Downloads\spc_retrained:
+
+python tools\ml\deploy_bundle.py 'C:\Users\Admin\Downloads\spc_retrained\android_bundle' --parity 'C:\Users\Admin\Downloads\spc_retrained\parity'
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+
+Connect the intended physical Android phone, enable USB debugging and verify adb devices shows it. Then run:
+
+.\gradlew.bat :app:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.example.smartplantcare.ModelParityInstrumentedTest,com.example.smartplantcare.SingleModelPipelineInstrumentedTest'
+
+Read warm median/p95 runtime timing from:
+C:\Users\Admin\AppData\Local\Android\Sdk\platform-tools\adb.exe logcat -d -s ModelParity:I
+
+The parity test compares every resized RGB value and every class probability against Python, plus Keras vectors from retraining. It checks the model hash before running. The other test covers shared camera/file/gallery paths and eight EXIF orientations. Run on API 24-27 as well as a modern phone if those older Android versions remain supported. Test APK must be regenerated after changing assets. Compile success alone does not establish Android TensorFlow Lite 2.14 runtime compatibility with a newly exported TensorFlow model; an actual device parity run must pass.
+
+Finally test fresh camera and gallery images under field lighting/background/focus conditions, unsupported plants, non-leaves and ambiguous symptoms. Record false accepts and retake rates. If independent test results are used to make changes, retire that test set from final performance certification and collect another independent holdout. Do not publish a 90% claim without those measurements.
+
+Artifacts and recovery
+- Evidence: tools/ml/verification/*.json and *.csv, notebook_smoke.log, android_build.log.
+- Current APK: app/build/outputs/apk/debug/app-debug.apk.
+- Notebook and initial inference-code backups: C:\Users\Admin\Downloads\SmartPlantCare_pipeline_backup_20261204.
+- Existing unrelated local project edits were retained.
+
+Technical references
+MobileNetV2 expects pixels scaled to [-1,1] before the backbone; this pipeline performs that once inside the exported graph: https://www.tensorflow.org/api_docs/python/tf/keras/applications/mobilenet_v2/preprocess_input
+Post-training quantization requires accuracy/performance evaluation rather than assuming INT8 is better: https://developers.google.com/edge/litert/conversion/tensorflow/quantization/post_training_quantization

@@ -12,7 +12,6 @@ import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -104,11 +103,13 @@ import com.example.smartplantcare.ML.DiseaseRepository
 import com.example.smartplantcare.ML.ImageProcessor
 import com.example.smartplantcare.ML.InferencePipeline
 import com.example.smartplantcare.data.ClassificationResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.Executors
+import java.io.File
 
 @Composable
 fun CameraScreen(
@@ -124,14 +125,15 @@ fun CameraScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
-    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     val imageCapture = remember {
         ImageCapture.Builder()
+            .setTargetResolution(android.util.Size(1600, 1200))
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .build()
     }
 
     var scanError by remember { mutableStateOf<String?>(null) }
+    var scanErrorTitle by remember { mutableStateOf("Analysis unavailable") }
     var scanningBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showScanningAnimation by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
@@ -159,7 +161,6 @@ fun CameraScreen(
                 cameraControl?.enableTorch(false)
             } catch (_: Exception) {
             }
-            cameraExecutor.shutdown()
         }
     }
 
@@ -177,6 +178,12 @@ fun CameraScreen(
                     pipeline.runPipeline(bitmap, rotationDegrees = 0)
                 }
 
+                scanErrorTitle = when {
+                    pipelineResult.classification == null -> "Analysis unavailable"
+                    pipelineResult.classification.top1Index < 0 -> "Check image"
+                    else -> "Uncertain result"
+                }
+
                 handlePipelineResult(
                     pipelineResult = pipelineResult,
                     bitmap = bitmap,
@@ -189,8 +196,11 @@ fun CameraScreen(
                         isCapturing = false
                     }
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("CameraScreen", "Processing error", e)
+                scanErrorTitle = "Analysis unavailable"
                 scanError = "Error: ${e.message}"
                 showScanningAnimation = false
                 scanningBitmap = null
@@ -206,18 +216,16 @@ fun CameraScreen(
             isCapturing = true
             coroutineScope.launch {
                 try {
-                    val cropped = withContext(Dispatchers.IO) {
-                        val loaded = ImageProcessor.loadBitmapFromUri(context, selectedUri)
-                        val sq = ImageProcessor.centerCropSquare(loaded)
-                        if (sq !== loaded && !loaded.isRecycled) loaded.recycle()
-                        val scaled = downscaleForDisplay(sq, 1080)
-                        if (scaled !== sq && !sq.isRecycled) sq.recycle()
-                        scaled
+                    val loaded = withContext(Dispatchers.IO) {
+                        ImageProcessor.loadBitmapFromUri(context, selectedUri)
                     }
-                    processAndNavigate(cropped)
+                    processAndNavigate(loaded)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     isCapturing = false
-                    scanError = "Error loading image: ${e.message}"
+                    scanErrorTitle = "Unable to load image"
+                    scanError = "Unable to load this image. Choose another photo."
                 }
             }
         }
@@ -503,53 +511,56 @@ fun CameraScreen(
                             enabled = hasCameraPermission && cameraControl != null && !showScanningAnimation && !isCapturing
                         ) {
                             isCapturing = true
-                            imageCapture.takePicture(
-                                cameraExecutor,
-                                object : ImageCapture.OnImageCapturedCallback() {
-                                    override fun onCaptureSuccess(image: ImageProxy) {
-                                        coroutineScope.launch {
-                                            try {
-                                                val prepared = withContext(Dispatchers.Default) {
-                                                    val rotationDegrees = image.imageInfo.rotationDegrees
-                                                    val rawBitmap = try {
-                                                        image.toBitmap()
-                                                    } finally {
-                                                        image.close()
+                            val outputFile = try {
+                                File.createTempFile("leaf-scan-", ".jpg", context.cacheDir)
+                            } catch (e: Exception) {
+                                scanError = "Unable to save a photo. Free some storage and try again."
+                                isCapturing = false
+                                null
+                            }
+                            if (outputFile != null)
+                            try {
+                                imageCapture.takePicture(
+                                    ImageCapture.OutputFileOptions.Builder(outputFile).build(),
+                                    ContextCompat.getMainExecutor(context),
+                                    object : ImageCapture.OnImageSavedCallback {
+                                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                            if (!coroutineScope.isActive) { outputFile.delete(); return }
+                                            coroutineScope.launch {
+                                                try {
+                                                    val prepared = withContext(Dispatchers.IO) {
+                                                        ImageProcessor.loadBitmapFromFile(outputFile)
+                                                            ?: throw IllegalArgumentException("Unable to decode capture")
                                                     }
-                                                    val argb = rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                                    if (argb !== rawBitmap && !rawBitmap.isRecycled) rawBitmap.recycle()
-                                                    if (argb.width == 0 || argb.height == 0) {
-                                                        if (!argb.isRecycled) argb.recycle()
-                                                        throw IllegalStateException("Invalid image dimensions")
-                                                    }
-                                                    val oriented = ImageProcessor.orientBitmap(argb, rotationDegrees)
-                                                    if (oriented !== argb && !argb.isRecycled) argb.recycle()
-                                                    val cropped = ImageProcessor.centerCropSquare(oriented)
-                                                    if (cropped !== oriented && !oriented.isRecycled) oriented.recycle()
-                                                    val scaled = downscaleForDisplay(cropped, 1080)
-                                                    if (scaled !== cropped && !cropped.isRecycled) cropped.recycle()
-                                                    scaled
+                                                    processAndNavigate(prepared)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    android.util.Log.e("CameraScreen", "Error processing capture", e)
+                                                    scanError = "Unable to process capture. Please try again."
+                                                    isCapturing = false
+                                                } finally {
+                                                    outputFile.delete()
                                                 }
-                                                processAndNavigate(prepared)
-                                            } catch (e: Exception) {
-                                                runCatching { image.close() }
-                                                android.util.Log.e("CameraScreen", "Error processing capture", e)
-                                                scanError = "Failed to process capture"
+                                            }
+                                        }
+                                        override fun onError(e: ImageCaptureException) {
+                                            outputFile.delete()
+                                            android.util.Log.e("CameraScreen", "Capture error", e)
+                                            if (coroutineScope.isActive) {
+                                                scanError = "Capture failed. Please try again."
+                                                showScanningAnimation = false
                                                 isCapturing = false
                                             }
                                         }
                                     }
-
-                                    override fun onError(e: ImageCaptureException) {
-                                        coroutineScope.launch(Dispatchers.Main) {
-                                            android.util.Log.e("CameraScreen", "Capture error", e)
-                                            scanError = "Capture failed: ${e.message}"
-                                            showScanningAnimation = false
-                                            isCapturing = false
-                                        }
-                                    }
-                                }
-                            )
+                                )
+                            } catch (e: Exception) {
+                                outputFile.delete()
+                                android.util.Log.e("CameraScreen", "Unable to start capture", e)
+                                scanError = "Camera is not ready. Please try again."
+                                isCapturing = false
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -643,7 +654,7 @@ fun CameraScreen(
             },
             title = {
                 Text(
-                    text = "Analysis Failed",
+                    text = scanErrorTitle,
                     fontFamily = HomeInterFont,
                     fontWeight = FontWeight.Bold
                 )
@@ -667,13 +678,7 @@ fun CameraScreen(
     }
 }
 
-private fun downscaleForDisplay(bitmap: Bitmap, maxSize: Int): Bitmap {
-    if (bitmap.width <= maxSize && bitmap.height <= maxSize) return bitmap
-    val ratio = maxSize.toFloat() / maxOf(bitmap.width, bitmap.height)
-    val targetW = (bitmap.width * ratio).toInt().coerceAtLeast(1)
-    val targetH = (bitmap.height * ratio).toInt().coerceAtLeast(1)
-    return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
-}
+
 
 private suspend fun handlePipelineResult(
     pipelineResult: InferencePipeline.PipelineResult,
@@ -689,16 +694,17 @@ private suspend fun handlePipelineResult(
     onError: (String) -> Unit,
     onFinishScanning: () -> Unit
 ) {
-    val prediction = pipelineResult.predictionResult
-    val classification = pipelineResult.classification
-    if (pipelineResult.isSuccess && prediction != null && classification != null && bitmap != null) {
-        val diseaseInfo = withContext(Dispatchers.IO) {
-            DiseaseRepository.getDiseaseInfo(prediction.className)
+    try {
+        val prediction = pipelineResult.predictionResult
+        val classification = pipelineResult.classification
+        if (pipelineResult.isSuccess && prediction != null && classification != null && bitmap != null) {
+            val diseaseInfo = withContext(Dispatchers.IO) { DiseaseRepository.getDiseaseInfo(prediction.className) }
+            if (!onAnalyzePhoto(bitmap, rotationDegrees, prediction, diseaseInfo, classification))
+                onError("Unable to open the result. Please try again.")
+        } else {
+            onError(pipelineResult.message)
         }
-        onAnalyzePhoto(bitmap, rotationDegrees, prediction, diseaseInfo, classification)
-        onFinishScanning()
-    } else {
-        onError(pipelineResult.message)
+    } finally {
         onFinishScanning()
     }
 }
@@ -795,8 +801,9 @@ private fun CameraPreview(
                             ctx,
                             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                                 override fun onScale(detector: ScaleGestureDetector): Boolean {
-                                    val ratio = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
-                                    camera.cameraControl.setZoomRatio(ratio * detector.scaleFactor)
+                                    val zoom = camera.cameraInfo.zoomState.value ?: return false
+                                    camera.cameraControl.setZoomRatio((zoom.zoomRatio * detector.scaleFactor)
+                                        .coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
                                     return true
                                 }
                             }

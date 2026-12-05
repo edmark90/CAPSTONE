@@ -1,0 +1,33 @@
+{
+  "root_cause": "Phone APK contained model d912f00e8862 but contract expected old model 9df485c44add; model initialization was rejected before confidence evaluation.",
+  "model_sha256": "d912f00e8862d4719944b6890ec337ad2abdbde327e023cc744e4e3eda874f6c",
+  "acceptance_enabled": true,
+  "confidence_threshold": 0.8,
+  "margin_threshold": 0.15,
+  "calibration_status": "provisional_uncalibrated_thresholds",
+  "unit_tests": {
+    "tests": 68,
+    "failures": 0,
+    "errors": 0
+  },
+  "phone": "RMX3930, Android API 35",
+  "phone_integration_tests": {
+    "passed": 6,
+    "failed": 0,
+    "checks": [
+      "real known-leaf acceptance",
+      "recent cached user-upload acceptance",
+      "22 Keras CPU/Python TFLite/Android parity fixtures",
+      "camera/file/gallery equality",
+      "all eight EXIF orientations",
+      "108 MP upload through the real scanner UI returns an accepted or clearly labeled uncertain result without crashing"
+    ]
+  },
+  "exact_complaint_image": "Filename/path was requested; the recent cache image is not confirmed to be the exact image in the complaint.",
+  "recent_cached_photo_model_score": 0.9911826848983765,
+  "guard_negative_test": "The stale contract from the phone is rejected at build time.",
+  "parity_reference": "CPU Keras with identical checkpoint weights; original Colab vectors/inputs preserved. Comparison tolerances unchanged.",
+  "apk_sha256": "8d31c284b2ac0889534f7af589e2b0faa83813a5337c1ad69986c5e40c7ad9b0",
+  "installed_on_phone": true,
+  "independent_camera_accuracy": "not measured by these regression tests"
+}

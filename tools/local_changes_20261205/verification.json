@@ -1,0 +1,15 @@
+{
+  "confidence_threshold": 0.6,
+  "margin_threshold": 0.15,
+  "unit_tests": {
+    "tests": 72,
+    "failures": 0,
+    "errors": 0
+  },
+  "debug_apk_build": "passed",
+  "android_ui_tests": "compiled; not executed because automatic approval review blocked the local-emulator startup command",
+  "physical_phone": "not queried, controlled, tested, or updated during this task",
+  "backend": "no deployment or database rule changes; presentation fields use existing owner-writable device ACL",
+  "sharing_live_two_account_test": "not run; local fallback/data tests passed",
+  "apk_sha256": "7dfb1d0a03dcf501794134a99c99b7fd5d50208e34973f8326c1924b0f43a5bf"
+}

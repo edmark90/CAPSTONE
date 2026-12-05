@@ -1,0 +1,11 @@
+{
+  "tests": 65,
+  "failures": 0,
+  "errors": 0,
+  "unit_test_result": "passed",
+  "app_and_test_apk_build": "passed",
+  "emulator_instrumentation_tests_passed": 7,
+  "physical_phone_connected": false,
+  "android_python_tflite_parity": "passed_22_fixtures",
+  "camera_accuracy": "not_evaluated"
+}

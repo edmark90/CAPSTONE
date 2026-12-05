@@ -497,6 +497,10 @@ fun MyPlantsScreen(
             )
         }
 
+        uiState.pendingSharedWelcome?.let { welcome ->
+            SharedBoxWelcomeDialog(welcome = welcome, onDismiss = vm::dismissSharedWelcome)
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier

@@ -1,0 +1,344 @@
+﻿python : WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+At line:27 char:1
++ python tools\ml\smoke_notebook.py 'C:\Users\Admin\Downloads\SmartPlan ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (WARNING: All lo...itten to STDERR:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+I0000 00:00:1796380536.069479    8724 port.cc:153] oneDNN custom operations are on. You may see slightly different 
+numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the 
+environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796380538.714974    8724 port.cc:153] oneDNN custom operations are on. You may see slightly different 
+numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the 
+environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+I0000 00:00:1796380541.938517    8724 cpu_feature_guard.cc:227] This TensorFlow binary is optimized to use available 
+CPU instructions in performance-critical operations.
+To enable the following instructions: SSE3 SSE4.1 SSE4.2 AVX AVX2 FMA, in other operations, rebuild TensorFlow with 
+the appropriate compiler flags.
+Dataset root: C:\Users\Admin\AppData\Local\Temp\spc-notebook-smoke-u8bu13d9\data 
+Classes: ['Chili_Bacterial_Spot', 'Chili_Cercospora_Leaf_Spot', 'Chili_Curl_Virus', 'Chili_Healthy_Leaf', 'Chili_Nutrition_Deficiency', 'Chili_White_Spot', 'Eggplant_Cercospora Leaf Spot', 'Eggplant_Healthy Leaf', 'Eggplant_Insect Pest Disease', 'Eggplant_Leaf Spot Disease', 'Eggplant_Mosaic Virus Disease', 'Eggplant_Powdery Mildew', 'Tomato_Bacterial_spot', 'Tomato_Early_blight', 'Tomato_Late_blight', 'Tomato_Leaf_Mold', 'Tomato_Septoria_leaf_spot', 'Tomato_Spider_mites_Two_spotted_spider_mite', 'Tomato__Target_Spot', 'Tomato__Tomato_YellowLeaf__Curl_Virus', 'Tomato__Tomato_mosaic_virus', 'Tomato_healthy']
+Dataset audit: {'corrupt': 1, 'conflicting_label': 2, 'valid': 264, 'duplicate': 1}
+Excluded 2 files in 1 conflicting image groups. Review conflicting_labels.csv. Continuing with unambiguous images only.
+Chili_Bacterial_Spot                total=   12 train=   8 val=   2 test=   2
+Chili_Cercospora_Leaf_Spot          total=   12 train=   8 val=   2 test=   2
+Chili_Curl_Virus                    total=   12 train=   8 val=   2 test=   2
+Chili_Healthy_Leaf                  total=   12 train=   8 val=   2 test=   2
+Chili_Nutrition_Deficiency          total=   12 train=   8 val=   2 test=   2
+Chili_White_Spot                    total=   12 train=   8 val=   2 test=   2
+Eggplant_Cercospora Leaf Spot       total=   12 train=   8 val=   2 test=   2
+Eggplant_Healthy Leaf               total=   12 train=   8 val=   2 test=   2
+Eggplant_Insect Pest Disease        total=   12 train=   8 val=   2 test=   2
+Eggplant_Leaf Spot Disease          total=   12 train=   8 val=   2 test=   2
+Eggplant_Mosaic Virus Disease       total=   12 train=   8 val=   2 test=   2
+Eggplant_Powdery Mildew             total=   12 train=   8 val=   2 test=   2
+Tomato_Bacterial_spot               total=   12 train=   8 val=   2 test=   2
+Tomato_Early_blight                 total=   12 train=   8 val=   2 test=   2
+Tomato_Late_blight                  total=   12 train=   8 val=   2 test=   2
+Tomato_Leaf_Mold                    total=   12 train=   8 val=   2 test=   2
+Tomato_Septoria_leaf_spot           total=   12 train=   8 val=   2 test=   2
+Tomato_Spider_mites_Two_spotted_spider_mite total=   12 train=   8 val=   2 test=   2
+Tomato__Target_Spot                 total=   12 train=   8 val=   2 test=   2
+Tomato__Tomato_YellowLeaf__Curl_Virus total=   12 train=   8 val=   2 test=   2
+Tomato__Tomato_mosaic_virus         total=   12 train=   8 val=   2 test=   2
+Tomato_healthy                      total=   12 train=   8 val=   2 test=   2
+Split sizes: 176 44 44
+
+tf.data pipelines created: train_ds_raw (weighted), val_ds, test_ds
+Model: "smart_plant_care_mobilenetv2"
++--------------------------------------------------------------------------+
+| Layer (type)                    | Output Shape           |       Param # |
+|---------------------------------+------------------------+---------------|
+| input_layer_2 (InputLayer)      | (None, 224, 224, 3)    |             0 |
+|---------------------------------+------------------------+---------------|
+| mobilenet_preprocessing         | (None, 224, 224, 3)    |             0 |
+| (Rescaling)                     |                        |               |
+|---------------------------------+------------------------+---------------|
+| mobilenetv2_0.35_224            | (None, 7, 7, 1280)     |       410,208 |
+| (Functional)                    |                        |               |
+|---------------------------------+------------------------+---------------|
+| global_average_pooling2d        | (None, 1280)           |             0 |
+| (GlobalAveragePooling2D)        |                        |               |
+|---------------------------------+------------------------+---------------|
+| batch_normalization             | (None, 1280)           |         5,120 |
+| (BatchNormalization)            |                        |               |
+|---------------------------------+------------------------+---------------|
+| dense (Dense)                   | (None, 128)            |       163,968 |
+|---------------------------------+------------------------+---------------|
+| dropout (Dropout)               | (None, 128)            |             0 |
+|---------------------------------+------------------------+---------------|
+| dense_1 (Dense)                 | (None, 22)             |         2,838 |
++--------------------------------------------------------------------------+
+ Total params: 582,134 (2.22 MB)
+ Trainable params: 169,366 (661.59 KB)
+ Non-trainable params: 412,768 (1.57 MB)
+WARNING:tensorflow:TensorFlow GPU support is not available on native Windows for TensorFlow >= 2.11. Even if 
+CUDA/cuDNN are installed, GPU will not be used. Please use WSL2 or the TensorFlow-DirectML plugin.
+
+Total MobileNetV2 layers: 154
+
+[1m1/1[0m [32m====================[0m[37m[0m [1m0s[0m 3s/step - accuracy: 0.0000e+00 - loss: 3.0910 - macro_f1: 0.0667
+Epoch 1: val_macro_f1 improved from None to 0.00000, saving model to C:\Users\Admin\AppData\Local\Temp\spc-notebook-smoke-u8bu13d9\output\phase1_best.keras
+
+[1m1/1[0m [32m====================[0m[37m[0m [1m5s[0m 5s/step - accuracy: 0.0000e+00 - loss: 3.0910 - macro_f1: 0.0667 - val_accuracy: 0.0000e+00 - val_loss: 3.0914 - val_macro_f1: 0.0000e+00 - learning_rate: 3.0000e-04
+Restoring model weights from the end of the best epoch: 1.
+
+[1m1/1[0m [32m====================[0m[37m[0m [1m0s[0m 8s/step - accuracy: 0.0000e+00 - loss: 3.0911 - macro_f1: 0.0000e+00
+Epoch 1: val_macro_f1 improved from None to 0.00000, saving model to C:\Users\Admin\AppData\Local\Temp\spc-notebook-smoke-u8bu13d9\output\phase2_best.keras
+
+[1m1/1[0m [32m====================[0m[37m[0m [1m10s[0m 10s/step - accuracy: 0.0000e+00 - loss: 3.0911 - macro_f1: 0.0000e+00 - val_accuracy: 0.0000e+00 - val_loss: 3.0914 - val_macro_f1: 0.0000e+00 - learning_rate: 1.0000e-05
+Restoring model weights from the end of the best epoch: 1.
+W0000 00:00:1796380573.123537    8724 tf_tfl_flatbuffer_helpers.cc:364] Ignored output_format.
+W0000 00:00:1796380573.123637    8724 tf_tfl_flatbuffer_helpers.cc:367] Ignored drop_control_dependency.
+I0000 00:00:1796380573.124506    8724 reader.cc:83] Reading SavedModel from: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380573.139198    8724 reader.cc:52] Reading meta graph with tags { serve }
+I0000 00:00:1796380573.139286    8724 reader.cc:147] Reading SavedModel debug info (if present) from: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380573.325503    8724 mlir_graph_optimization_pass.cc:437] MLIR V1 optimization pass is not enabled
+I0000 00:00:1796380573.358162    8724 loader.cc:236] Restoring SavedModel bundle.
+I0000 00:00:1796380574.619721    8724 loader.cc:220] Running initialization op on SavedModel bundle at path: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380574.914290    8724 loader.cc:471] SavedModel load for tags { serve }; Status: success: OK. Took 
+1789806 microseconds.
+I0000 00:00:1796380575.210328    8724 dump_mlir_util.cc:269] disabling MLIR crash reproducer, set env var 
+`MLIR_CRASH_REPRODUCER_DIRECTORY` to enable.
+I0000 00:00:1796380575.822584    8724 flatbuffer_export.cc:4302] Estimated count of arithmetic ops: 119.593 M  ops, 
+equivalently 59.796 M  MACs
+W0000 00:00:1796380578.692372    8724 tf_tfl_flatbuffer_helpers.cc:364] Ignored output_format.
+W0000 00:00:1796380578.692463    8724 tf_tfl_flatbuffer_helpers.cc:367] Ignored drop_control_dependency.
+I0000 00:00:1796380578.693084    8724 reader.cc:83] Reading SavedModel from: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380578.701815    8724 reader.cc:52] Reading meta graph with tags { serve }
+I0000 00:00:1796380578.701862    8724 reader.cc:147] Reading SavedModel debug info (if present) from: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380578.805550    8724 loader.cc:236] Restoring SavedModel bundle.
+I0000 00:00:1796380579.416800    8724 loader.cc:220] Running initialization op on SavedModel bundle at path: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380579.582032    8724 loader.cc:471] SavedModel load for tags { serve }; Status: success: OK. Took 
+888959 microseconds.
+I0000 00:00:1796380580.098532    8724 flatbuffer_export.cc:4302] Estimated count of arithmetic ops: 119.593 M  ops, 
+equivalently 59.796 M  MACs
+W0000 00:00:1796380582.447004    8724 tf_tfl_flatbuffer_helpers.cc:364] Ignored output_format.
+W0000 00:00:1796380582.447087    8724 tf_tfl_flatbuffer_helpers.cc:367] Ignored drop_control_dependency.
+I0000 00:00:1796380582.447713    8724 reader.cc:83] Reading SavedModel from: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380582.456652    8724 reader.cc:52] Reading meta graph with tags { serve }
+I0000 00:00:1796380582.456708    8724 reader.cc:147] Reading SavedModel debug info (if present) from: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380582.557792    8724 loader.cc:236] Restoring SavedModel bundle.
+I0000 00:00:1796380583.201160    8724 loader.cc:220] Running initialization op on SavedModel bundle at path: 
+C:\Users\Admin\AppData\Local\Temp\tmpg7z0vev_
+I0000 00:00:1796380583.366800    8724 loader.cc:471] SavedModel load for tags { serve }; Status: success: OK. Took 
+919094 microseconds.
+I0000 00:00:1796380583.883378    8724 flatbuffer_export.cc:4302] Estimated count of arithmetic ops: 119.593 M  ops, 
+equivalently 59.796 M  MACs
+fully_quantize: 0, inference_type: 6, input_inference_type: INT8, output_inference_type: INT8
+I0000 00:00:1796380584.538528    8724 flatbuffer_export.cc:4302] Estimated count of arithmetic ops: 119.593 M  ops, 
+equivalently 59.796 M  MACs
+W0000 00:00:1796380584.538601    8724 flatbuffer_export.cc:3851] Skipping runtime version metadata in the model. This 
+will be generated by the exporter.
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+INFO: Created TensorFlow Lite XNNPACK delegate for CPU.
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+C:\Users\Admin\AppData\Local\Programs\Python\Python310\lib\site-packages\tensorflow\lite\python\interpreter.py:457: 
+UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+Selected phase 1: validation macro F1 0.0000, 0.0000
+Selected on validation: float32 Internal holdout: 0.045454545454545456
+This is not independent camera accuracy. Physical Android benchmarking is still required.
+Android bundle: C:\Users\Admin\AppData\Local\Temp\spc-notebook-smoke-u8bu13d9\output\android_bundle diagnosis acceptance: False
+90% independent camera target remains UNVERIFIED. Supply EXTERNAL_TEST_DIR.
+Dataset root: C:\Users\Admin\AppData\Local\Temp\spc-notebook-smoke-u8bu13d9\data 
+Classes: ['Chili_Bacterial_Spot', 'Chili_Cercospora_Leaf_Spot', 'Chili_Curl_Virus', 'Chili_Healthy_Leaf', 'Chili_Nutrition_Deficiency', 'Chili_White_Spot', 'Eggplant_Cercospora Leaf Spot', 'Eggplant_Healthy Leaf', 'Eggplant_Insect Pest Disease', 'Eggplant_Leaf Spot Disease', 'Eggplant_Mosaic Virus Disease', 'Eggplant_Powdery Mildew', 'Tomato_Bacterial_spot', 'Tomato_Early_blight', 'Tomato_Late_blight', 'Tomato_Leaf_Mold', 'Tomato_Septoria_leaf_spot', 'Tomato_Spider_mites_Two_spotted_spider_mite', 'Tomato__Target_Spot', 'Tomato__Tomato_YellowLeaf__Curl_Virus', 'Tomato__Tomato_mosaic_virus', 'Tomato_healthy']
+Dataset audit: {'corrupt': 1, 'conflicting_label': 2, 'valid': 265, 'duplicate': 1}
+Excluded 2 files in 1 conflicting image groups. Review conflicting_labels.csv. Continuing with unambiguous images only.
+{
+  "syntax_cells": "passed",
+  "audit_duplicate_conflict_corrupt_guards": "passed",
+  "grouped_split_and_source_weights": "passed",
+  "two_phase_mobilenet_training": "passed_on_synthetic_images",
+  "float32_float16_int8_export": "passed",
+  "validation_selection_and_python_parity": "passed",
+  "uncalibrated_diagnosis_guard": "passed",
+  "validation_calibration_and_unknown_class_disabling": "passed",
+  "opaque_augmentation_guard": "passed",
+  "disease_accuracy": "not measured"
+}

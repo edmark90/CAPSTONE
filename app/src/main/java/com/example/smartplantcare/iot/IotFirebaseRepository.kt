@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.CacheControl
 import okhttp3.ConnectionPool
 import okhttp3.Dns
@@ -1238,11 +1239,26 @@ class IotFirebaseRepository {
         deviceId: String,
         role: DeviceRole,
         ownerUid: String,
-        ownershipEpoch: Long
+        ownershipEpoch: Long,
+        ownerName: String = "",
+        ownerEmail: String = ""
     ): Result<ShareInvite> = runCatching {
         require(role == DeviceRole.OPERATOR || role == DeviceRole.VIEWER) {
             "Invite role must be Operator or Viewer."
         }
+        val owner = FirebaseAuth.getInstance().currentUser ?: error("Please sign in again.")
+        require(owner.uid == ownerUid) { "The signed-in account changed. Please try again." }
+        // Share only the owner's presentation fields inside the existing device ACL.
+        // Members never need access to another user's private /users profile or tokens.
+        val photo = owner.photoUrl?.toString()
+            ?: owner.providerData.firstOrNull { it.photoUrl != null }?.photoUrl?.toString().orEmpty()
+        rootRef.child("devices").child(deviceId).child("acl").child("members").child(ownerUid)
+            .updateChildren(mapOf(
+                "displayName" to ownerName.trim().ifBlank { owner.displayName.orEmpty() }
+                    .ifBlank { owner.email.orEmpty().substringBefore('@') },
+                "email" to owner.email.orEmpty().ifBlank { ownerEmail.trim() },
+                "photoUrl" to photo.takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty()
+            )).await()
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val random = SecureRandom()
         val code = buildString {
@@ -1418,6 +1434,32 @@ class IotFirebaseRepository {
             ).await()
 
         resolvedDevId
+    }
+
+    /** Called only after redemption, when the new member may read this device. */
+    suspend fun fetchSharedBoxWelcome(deviceId: String): Result<SharedBoxWelcome> = runCatching {
+        withTimeout(5_000L) {
+            val uid = FirebaseAuth.getInstance().currentUser?.uid ?: error("Please sign in again.")
+            val device = rootRef.child("devices").child(deviceId)
+            val meta = device.child("meta").get().await()
+            val ownerUid = meta.child("ownerUid").getValue(String::class.java).orEmpty()
+                .ifBlank { device.child("acl").child("ownerUid").get().await().getValue(String::class.java).orEmpty() }
+            require(ownerUid.isNotBlank()) { "The plant box owner is unavailable." }
+            coroutineScope {
+                val owner = async { device.child("acl").child("members").child(ownerUid).get().await() }
+                val member = async { device.child("acl").child("members").child(uid).get().await() }
+                val profile = owner.await()
+                SharedBoxWelcome(
+                    deviceId = deviceId,
+                    boxName = meta.child("displayName").getValue(String::class.java).orEmpty().ifBlank { "SmartPlantCare Box" },
+                    ownerUid = ownerUid,
+                    ownerName = profile.child("displayName").getValue(String::class.java).orEmpty(),
+                    ownerEmail = profile.child("email").getValue(String::class.java).orEmpty(),
+                    ownerPhotoUrl = profile.child("photoUrl").getValue(String::class.java).orEmpty(),
+                    role = DeviceRole.fromSlug(member.await().child("role").getValue(String::class.java))
+                )
+            }
+        }
     }
 
     /**

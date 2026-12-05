@@ -1,0 +1,9 @@
+{
+  "fixtures": 22,
+  "input_dtype": "float32",
+  "output_dtype": "float32",
+  "winners_changed_by_double_normalization": 8,
+  "keras_parity": "requires matching retrained Keras checkpoint",
+  "android_parity": "requires device",
+  "accuracy": "not measured; these fixtures are not independent test images"
+}
