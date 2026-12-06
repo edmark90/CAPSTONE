@@ -26,7 +26,8 @@ class ReservoirAndIrrigationRegressionTest {
         deviceId = "spc-unit-0001",
         status = DeviceStatus(
             online = true,
-            lastSeenAt = 1_795_400_000_000L,
+            lastSeenAt = IotDomainLogic.estimatedServerNowMs(),
+            bootId = "test-boot", ready = true, commandProtocolVersion = 2,
             mode = "OUTDOOR",
             autoIrrigationEnabled = true,
             rainSuspensionActive = false,

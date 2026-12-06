@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-06",
+  "android": {
+    "build": "assembleDebug PASS",
+    "unit_tests": 77,
+    "failures": 0,
+    "lint": "PASS; 0 errors, 165 warnings, 4 hints"
+  },
+  "firmware": {
+    "platformio_build": "PASS",
+    "static_ram_bytes": 72060,
+    "flash_bytes": 1285955,
+    "flash_partition_bytes": 1310720,
+    "native_controller_stream_scenarios": 24
+  },
+  "firebase": {
+    "rules_emulator_scenarios": 20,
+    "functions_typescript_build": "PASS",
+    "production_deployment": false
+  },
+  "physical_hardware_tests_run": false,
+  "hardware_flashed": false
+}

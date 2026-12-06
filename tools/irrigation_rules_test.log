@@ -1,0 +1,21 @@
+PASS normal ordered 4000ms lifecycle and atomic cleanup
+PASS normal ordered 8000ms lifecycle and atomic cleanup
+PASS normal ordered 12000ms lifecycle and atomic cleanup
+PASS owner/operator control and viewer isolation
+PASS immutable requests reject duplicate/reordered writes and stale ownership
+PASS legacy, expired, future and delayed offline requests rejected
+PASS hardware admission {"online":false}
+PASS hardware admission {"ready":false}
+PASS hardware admission {"lastSeenAt":1796488541326}
+PASS hardware admission {"bootId":"boot-b"}
+PASS hardware admission {"reservoirSysState":"EMPTY"}
+PASS hardware admission {"reservoirSysState":"SENSOR_FAULT"}
+PASS hardware admission {"pumpState":"ON"}
+PASS hardware admission {"rainSuspensionActive":true}
+PASS hardware admission {"emergencyStop":true}
+PASS reboot reconciliation after PENDING
+PASS reboot reconciliation after ACKNOWLEDGED
+PASS reboot reconciliation after RUNNING
+PASS reboot reconciliation after COMPLETED
+PASS cancellation and expiration are terminal
+20 irrigation rules scenarios passed

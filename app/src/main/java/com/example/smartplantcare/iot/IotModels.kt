@@ -108,6 +108,8 @@ data class DeviceStatus(
     val online: Boolean = false,
     val lastSeenAt: Long = 0L,
     val bootId: String = "",
+    val ready: Boolean = false,
+    val commandProtocolVersion: Int = 0,
     val firmwareVersion: String = "3.2.0-rtos",
     val ipAddress: String = "",
     val wifiRssi: Int = -127,
@@ -498,7 +500,8 @@ object IotDomainLogic {
     const val DEFAULT_CLAIM_CODE = "SPC-CLAIM-0001"
     const val MIN_PULSE_MS = 1000L
     const val MAX_PULSE_MS = 15000L
-    const val COMMAND_TTL_MS = 60000L
+    const val COMMAND_PROTOCOL_VERSION = 2
+    const val COMMAND_TTL_MS = 10_000L
     const val EVENT_MAX_PUSH_AGE_MS = 120_000L
     const val SENSOR_FAULT_COOLDOWN_MS = 3_600_000L
     const val ADVISORY_EVENT_COOLDOWN_MS = 900_000L
@@ -642,7 +645,7 @@ object IotDomainLogic {
      */
     fun computeCommandTimeouts(durationMs: Long): Pair<Long, Long> {
         val clampedDuration = clampPulseDurationMs(durationMs)
-        val ackTimeoutMs = 25_000L
+        val ackTimeoutMs = COMMAND_TTL_MS + 2_000L
         val completionTimeoutMs = ackTimeoutMs + clampedDuration + 15_000L
         return ackTimeoutMs to completionTimeoutMs
     }
@@ -671,13 +674,60 @@ object IotDomainLogic {
      * Monotonic freshness & state-change check so stale REST/WebSocket snapshots can NEVER
      * overwrite newer live data, while still accepting legitimate reboot/status/meta/config updates.
      */
+    fun mergeCommandResults(
+        current: Map<String, CommandResult>,
+        incoming: Map<String, CommandResult>
+    ): Map<String, CommandResult> = current + incoming.mapValues { (id, next) ->
+        val previous = current[id]
+        when {
+            previous == null -> next
+            commandStateRank(previous.state) >= 3 -> previous
+            next.updatedAt < previous.updatedAt -> previous
+            commandStateRank(next.state) < commandStateRank(previous.state) -> previous
+            else -> next
+        }
+    }
+
+    private fun commandStateRank(state: String): Int = when (state.uppercase(Locale.US)) {
+        "ACCEPTED", "ACKNOWLEDGED" -> 1
+        "RUNNING" -> 2
+        "COMPLETED", "DONE", "FAILED", "REJECTED", "ABORTED", "CANCELLED", "EXPIRED" -> 3
+        else -> 0
+    }
+
+    fun isHardwareWateringZone(snapshot: LiveDeviceSnapshot, cropSlug: String): Boolean {
+        val status = snapshot.status
+        if (status.pumpState != "ON" || status.activeValve != cropSlug) return false
+        val result = snapshot.commandResults[status.activeCommandId] ?: return true
+        return commandStateRank(result.state) < 3 || result.updatedAt < status.lastSeenAt
+    }
+
+    fun canReleaseUnconfirmedCommand(snapshot: LiveDeviceSnapshot, commandId: String, createdAtMs: Long): Boolean {
+        val latestPossibleStop = createdAtMs + COMMAND_TTL_MS + MAX_PULSE_MS + 5_000L
+        return createdAtMs > 0 && !snapshot.isFromLocalCache &&
+            isDeviceOnlineFresh(snapshot, staleThresholdMs = COMMAND_TTL_MS) &&
+            snapshot.status.lastSeenAt > latestPossibleStop && snapshot.status.pumpState == "OFF" &&
+            !snapshot.status.isActivelyIrrigating && snapshot.status.activeCommandId != commandId
+    }
+
+    fun reconcileLiveSnapshot(candidate: LiveDeviceSnapshot, current: LiveDeviceSnapshot?): LiveDeviceSnapshot {
+        if (current == null || current.deviceId != candidate.deviceId || current.isFromLocalCache) return candidate
+        val results = mergeCommandResults(current.commandResults, candidate.commandResults)
+        return if (candidate.status.lastSeenAt < current.status.lastSeenAt) {
+            current.copy(commandResults = results)
+        } else {
+            candidate.copy(commandResults = results,
+                telemetry = if (candidate.telemetry.updatedAt < current.telemetry.updatedAt) current.telemetry else candidate.telemetry)
+        }
+    }
+
     fun isSnapshotNewerOrChanged(candidate: LiveDeviceSnapshot, current: LiveDeviceSnapshot?): Boolean {
         if (current == null || current.isFromLocalCache) return true
         val sameBoot = candidate.status.bootId.isBlank() ||
             current.status.bootId.isBlank() ||
             candidate.status.bootId == current.status.bootId
         val onlineChanged = candidate.status.online != current.status.online
-        val commandResultsChanged = candidate.commandResults != current.commandResults
+        val commandResultsChanged = mergeCommandResults(current.commandResults, candidate.commandResults) != current.commandResults
         val candLastSeen = candidate.status.lastSeenAt
         val curLastSeen = current.status.lastSeenAt
         val candTelTs = candidate.telemetry.updatedAt
@@ -720,15 +770,6 @@ object IotDomainLogic {
             candidate.commandResults != current.commandResults
     }
 
-    /**
-     * Generates a compact, collision-resistant deterministic command ID strictly <= 36 chars
-     * (fitting ESP32's 40-byte NVS & RAM command ring buffers) so REST + SDK retries are idempotent.
-     */
-    fun generateDeterministicCommandId(uid: String, nowMs: Long, randomNonce: Int): String {
-        val uidHash = (uid.hashCode() and 0xFFFF).toString(16).padStart(4, '0')
-        val nonceHex = (randomNonce and 0xFFFF).toString(16).padStart(4, '0')
-        return "cmd_${nowMs}_${uidHash}_${nonceHex}".take(36)
-    }
 
     /**
      * Authoritative offset (`serverTimeMs - clientTimeMs`) populated from Firebase RTDB
@@ -891,6 +932,7 @@ object IotDomainLogic {
         }
 
         val resSysState = resolvedReservoirSystemState(status, telemetry, config)
+        if (!telemetry.reservoirValid) return "Reservoir sensor unavailable"
         if (resSysState == "SENSOR_FAULT") {
             return "Reservoir sensor unavailable"
         }
@@ -910,6 +952,12 @@ object IotDomainLogic {
         }
         if (status.isInSoakSettle && status.activeValve.equals(cropSlug, ignoreCase = true)) {
             return "Soaking • Soil absorbing water"
+        }
+        if (!isDeviceOnlineFresh(snapshot, staleThresholdMs = COMMAND_TTL_MS) || snapshot.isFromLocalCache) {
+            return "Device offline or waiting for fresh status"
+        }
+        if (!status.ready || status.bootId.isBlank() || status.commandProtocolVersion != COMMAND_PROTOCOL_VERSION) {
+            return "Device not ready or firmware update required"
         }
         return null
     }

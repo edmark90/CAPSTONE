@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <sys/time.h>
 
 namespace {
 constexpr const char* CMD_DEDUPE_NVS_NS = "spc_cmds";
@@ -21,9 +22,11 @@ struct RtcActiveWateringBreadcrumb {
 RTC_NOINIT_ATTR RtcActiveWateringBreadcrumb gRtcIrrBreadcrumb;
 
 uint64_t currentWallClockEpochMs(uint32_t nowMs, uint64_t fallbackEpochMs) {
-  time_t nowSec = time(nullptr);
-  if (nowSec > 1700000000L) {
-    return static_cast<uint64_t>(nowSec) * 1000ULL + (nowMs % 1000ULL);
+  (void)nowMs;
+  struct timeval wallTime;
+  gettimeofday(&wallTime, nullptr);
+  if (wallTime.tv_sec > 1700000000L) {
+    return static_cast<uint64_t>(wallTime.tv_sec) * 1000ULL + wallTime.tv_usec / 1000ULL;
   }
   if (fallbackEpochMs > 1700000000000ULL) {
     return fallbackEpochMs;
@@ -213,6 +216,12 @@ void IrrigationController::serviceSafetyInterlocks(uint32_t nowMs,
 
   if (!isStartingOrWatering) return;
 
+  if (activeRunIsManual_ && !pumpRanThisCycle_ &&
+      (!networkOnline_ || currentWallClockEpochMs(nowMs, latestKnownEpochMs_) >= activeCommandExpiresAtMs_)) {
+    beginSafeAbortStopSequence(nowMs, "IRRIGATION_ABORTED", "Connection lost or command expired before pump start");
+    return;
+  }
+
   // 5. Reservoir protection applies to BOTH manual AND automatic irrigation!
   //    Uses safe shutdown sequence (Pump OFF -> 250ms pressure relief -> Valve OFF).
   if (!reservoir_ || !reservoir_->isPumpAllowed(nowMs)) {
@@ -241,17 +250,11 @@ void IrrigationController::serviceSafetyInterlocks(uint32_t nowMs,
   if (state_ == IrrigationState::PUMP_WATERING) {
     const uint32_t curMs = millis();
     const uint32_t pumpElapsed = uint32_t(curMs - pumpStartedAtMs_);
-    const uint8_t zIdx = static_cast<uint8_t>(activeZone_);
-    const uint32_t cfgZoneMaxMs = (zIdx < 3) ? cfg.zones[zIdx].maxPumpOnMs
-                                             : Config::DEFAULT_MAX_ZONE_PUMP_ON_MS;
-    const uint32_t effectiveMaxZoneMs =
-        (currentTargetDurationMs_ > cfgZoneMaxMs) ? currentTargetDurationMs_ : cfgZoneMaxMs;
-
     if (pumpElapsed > Config::GLOBAL_HARD_MAX_PUMP_ON_MS ||
-        pumpElapsed > effectiveMaxZoneMs + 1500UL) {
+        pumpElapsed > currentTargetDurationMs_ + Config::PUMP_RUNTIME_GRACE_MS) {
       Serial.printf("[IRRIG-DIAG] HARD_LIMIT_ABORT caller=serviceSafetyInterlocks elapsed=%lu ms maxZone=%lu ms target=%lu ms\n",
                     static_cast<unsigned long>(pumpElapsed),
-                    static_cast<unsigned long>(effectiveMaxZoneMs),
+                    static_cast<unsigned long>(currentTargetDurationMs_ + Config::PUMP_RUNTIME_GRACE_MS),
                     static_cast<unsigned long>(currentTargetDurationMs_));
       faultLockoutLatched_ = true;
       abortActiveCycleHard(curMs, "POWER_OR_RELAY_FAULT", "Maximum pump runtime safety limit exceeded");
@@ -553,6 +556,7 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
       // STEP 4: Pump is already OFF; wait 250ms pressure relief before closing solenoid valve
       if (uint32_t(curMs - stateEnteredAtMs_) >= Config::PUMP_STOP_SETTLE_MS) {
         relays_->closeAllValves("advanceStateMachine:PUMP_STOPPING");
+        lastActuatorOffAtMs_ = curMs;
         updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
         state_            = IrrigationState::CLOSING_VALVE;
         stateEnteredAtMs_ = curMs;
@@ -585,7 +589,7 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
         }
         if (activeRunIsManual_ && activeCommandId_[0] != '\0') {
           queueCommandReport(activeCommandId_,
-                             strcmp(lastAbortReason_, "Stopped by user command") == 0 ? "DONE" : "ABORTED",
+                             strcmp(lastAbortReason_, "Stopped by user command") == 0 ? "CANCELLED" : "FAILED",
                              lastAbortReason_);
         }
         if (events_ && activeZone_ != CropZoneId::NONE) {
@@ -636,7 +640,7 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
       }
 
       if (activeRunIsManual_ && activeCommandId_[0] != '\0') {
-        queueCommandReport(activeCommandId_, "DONE", "Manual watering pulse completed");
+        queueCommandReport(activeCommandId_, "COMPLETED", "Manual watering pulse completed");
       }
 
       if (events_) {
@@ -696,6 +700,7 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
                                          const RuntimeConfig& cfg,
                                          OwnershipState ownershipState) {
   if (!cmd.valid || cmd.commandId[0] == '\0') return;
+  ownershipEpoch_ = currentOwnershipEpoch;
 
   if (currentEpochMs > 1700000000000ULL) {
     latestKnownEpochMs_ = currentEpochMs;
@@ -705,12 +710,11 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
   if (isCommandAlreadyProcessed(cmd.commandId)) {
     return;
   }
-  recordCommandProcessed(cmd.commandId);
 
   if (ownershipState != OwnershipState::OWNED) {
     Serial.printf("[IRRIG] REJECTED cmd=%s: Device not claimed (state=%d)\n",
                   cmd.commandId, static_cast<int>(ownershipState));
-    queueCommandReport(cmd.commandId, "REJECTED", "Device is not claimed by an active owner");
+    queueCommandReport(cmd.commandId, "FAILED", "Device is not claimed by an active owner");
     return;
   }
 
@@ -738,7 +742,7 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
     } else if (relays_) {
       relays_->emergencyAllOff();
     }
-    queueCommandReport(cmd.commandId, "DONE", "Watering stopped immediately");
+    queueCommandReport(cmd.commandId, "COMPLETED", "Watering stopped immediately");
     return;
   }
 
@@ -748,7 +752,20 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
                   cmd.commandId,
                   static_cast<unsigned long>(cmd.ownershipEpoch),
                   static_cast<unsigned long>(currentOwnershipEpoch));
-    queueCommandReport(cmd.commandId, "REJECTED", "Ownership epoch mismatch");
+    queueCommandReport(cmd.commandId, "FAILED", "Ownership epoch mismatch");
+    return;
+  }
+
+  if (cmd.protocolVersion != CommandProtocol::VERSION ||
+      bootId_[0] == '\0' || strcmp(cmd.expectedBootId, bootId_) != 0) {
+    recordCommandProcessed(cmd.commandId);
+    queueCommandReport(cmd.commandId, "FAILED", "Incompatible or interrupted device boot session");
+    return;
+  }
+  const uint64_t effectiveEpochMs = currentWallClockEpochMs(nowMs, currentEpochMs);
+  if (!CommandProtocol::isFresh(cmd.createdAtMs, cmd.expiresAtMs, effectiveEpochMs)) {
+    recordCommandProcessed(cmd.commandId);
+    queueCommandReport(cmd.commandId, "EXPIRED", "Command expired or timestamp invalid");
     return;
   }
 
@@ -758,11 +775,11 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
       stateEnteredAtMs_ = nowMs;
       Serial.printf("[IRRIG] CLEAR_EMERGENCY succeeded (cmd=%s -> state=%s)\n",
                     cmd.commandId, irrigationStateString(state_));
-      queueCommandReport(cmd.commandId, "DONE", "Emergency lockout cleared");
+      queueCommandReport(cmd.commandId, "COMPLETED", "Emergency lockout cleared");
     } else {
       Serial.printf("[IRRIG] CLEAR_EMERGENCY rejected (cmd=%s): hardware fault still active\n",
                     cmd.commandId);
-      queueCommandReport(cmd.commandId, "REJECTED", "Hardware relay consistency fault still active");
+      queueCommandReport(cmd.commandId, "FAILED", "Hardware relay consistency fault still active");
     }
     return;
   }
@@ -770,28 +787,12 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
   if (cmd.type == CommandType::MUTE_BUZZER) {
     if (buzzer_) buzzer_->setMuted(true);
     muteBuzzerRequested_ = true;
-    queueCommandReport(cmd.commandId, "DONE", "Buzzer muted");
+    queueCommandReport(cmd.commandId, "COMPLETED", "Buzzer muted");
     return;
   }
 
-  // Prevent stale offline commands from executing before wall-clock is verified on reconnect!
-  const uint64_t effectiveEpochMs = currentWallClockEpochMs(nowMs, currentEpochMs);
-  const bool clockVerified = (effectiveEpochMs > 1700000000000ULL);
-  if (!clockVerified) {
-    Serial.printf("[IRRIG] REJECTED cmd=%s: Wall-clock not yet synchronized after boot/reconnect\n",
-                  cmd.commandId);
-    queueCommandReport(cmd.commandId, "REJECTED", "Device clock syncing after reconnect — please tap Water again");
-    return;
-  }
-
-  if (cmd.expiresAtMs == 0 ||
-      effectiveEpochMs > cmd.expiresAtMs ||
-      (cmd.createdAtMs > 0 && (cmd.expiresAtMs - cmd.createdAtMs) > Config::MANUAL_CMD_MAX_TTL_MS)) {
-    Serial.printf("[IRRIG] REJECTED expired cmd=%s (now=%llu > exp=%llu)\n",
-                  cmd.commandId,
-                  static_cast<unsigned long long>(effectiveEpochMs),
-                  static_cast<unsigned long long>(cmd.expiresAtMs));
-    queueCommandReport(cmd.commandId, "REJECTED", "Command expired before execution");
+  if (!networkOnline_ || state_ == IrrigationState::SELF_TEST || state_ == IrrigationState::BOOT_SAFE) {
+    queueCommandReport(cmd.commandId, "FAILED", "Device is not ready for manual watering");
     return;
   }
 
@@ -799,17 +800,13 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
       (cmd.crop != CropZoneId::TOMATO &&
        cmd.crop != CropZoneId::CHILI &&
        cmd.crop != CropZoneId::EGGPLANT)) {
-    queueCommandReport(cmd.commandId, "REJECTED", "Invalid command type or crop zone");
+    queueCommandReport(cmd.commandId, "FAILED", "Invalid command type or crop zone");
     return;
   }
 
   // Validate millisecond duration strictly against hard safety limits (1,000..15,000 ms).
   // Never let a stale/smaller /config maxRuntimeMs reject valid 4s/8s/12s manual durations!
-  const uint8_t zIdx = static_cast<uint8_t>(cmd.crop);
-  const uint32_t maxAllowedMs =
-      (cfg.zones[zIdx].maxPumpOnMs > Config::DEFAULT_MAX_ZONE_PUMP_ON_MS)
-          ? Config::DEFAULT_MAX_ZONE_PUMP_ON_MS
-          : Config::DEFAULT_MAX_ZONE_PUMP_ON_MS;
+  const uint32_t maxAllowedMs = Config::DEFAULT_MAX_ZONE_PUMP_ON_MS;
   if (cmd.durationMs < Config::MIN_VALID_PULSE_MS || cmd.durationMs > maxAllowedMs) {
     char msg[80];
     snprintf(msg, sizeof(msg), "Invalid duration %lu ms (expected %lu..%lu ms)",
@@ -817,7 +814,7 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
              static_cast<unsigned long>(Config::MIN_VALID_PULSE_MS),
              static_cast<unsigned long>(maxAllowedMs));
     Serial.printf("[IRRIG-DIAG] REJECTED cmd=%s: %s\n", cmd.commandId, msg);
-    queueCommandReport(cmd.commandId, "REJECTED", msg);
+    queueCommandReport(cmd.commandId, "FAILED", msg);
     return;
   }
 
@@ -826,7 +823,7 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
   if (!isGlobalSafetyOk(nowMs, cfg, ownershipState, true, rejectReason, sizeof(rejectReason))) {
     Serial.printf("[IRRIG] REJECTED manual %s (cmd=%s): %s\n",
                   cropZoneDisplayName(cmd.crop), cmd.commandId, rejectReason);
-    queueCommandReport(cmd.commandId, "REJECTED", rejectReason);
+    queueCommandReport(cmd.commandId, "FAILED", rejectReason);
     return;
   }
 
@@ -840,7 +837,7 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
                   cmd.commandId,
                   irrigationStateString(state_),
                   cropZoneDisplayName(activeZone_));
-    queueCommandReport(cmd.commandId, "REJECTED", "Another irrigation cycle is currently active");
+    queueCommandReport(cmd.commandId, "FAILED", "Another irrigation cycle is currently active");
     return;
   }
 
@@ -849,10 +846,23 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
       isZoneSoaking(cmd.crop, nowMs, cfg)) {
     Serial.printf("[IRRIG] REJECTED cmd=%s: %s soil is soaking\n",
                   cmd.commandId, cropZoneDisplayName(cmd.crop));
-    queueCommandReport(cmd.commandId, "REJECTED", "Soaking in progress: soil absorbing water");
+    queueCommandReport(cmd.commandId, "FAILED", "Soaking in progress: soil absorbing water");
     return;
   }
 
+  if (uint32_t(nowMs - lastActuatorOffAtMs_) < CommandProtocol::MIN_RELAY_REST_MS ||
+      reportCount_ > Config::CMD_REPORT_QUEUE_CAPACITY - 3) {
+    queueCommandReport(cmd.commandId, "FAILED", "Device cooling down or result delivery pending");
+    return;
+  }
+  // Persist before any relay activation; failure must leave the actuators OFF.
+  const size_t slot = processedCmdHead_ % Config::PROCESSED_CMD_RING_SIZE;
+  if (!persistProcessedCommandSlot(slot, cmd.commandId, (slot + 1) % Config::PROCESSED_CMD_RING_SIZE)) {
+    queueCommandReport(cmd.commandId, "FAILED", "Cannot persist duplicate execution guard");
+    return;
+  }
+  recordCommandProcessed(cmd.commandId);
+  activeCommandExpiresAtMs_ = cmd.expiresAtMs;
   const uint32_t acceptMs      = millis();
   activeZone_                  = cmd.crop;
   activeRunIsManual_           = true;
@@ -872,10 +882,11 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
                 reservoir_ ? reservoir_->reading().waterLevelPct : NAN,
                 reservoir_ ? reservoirSysStateString(reservoir_->reading().sysState) : "NULL",
                 rainWeather_ ? rainIntegrationStateString(rainWeather_->rainStatus().integrationState) : "NULL");
-  queueCommandReport(cmd.commandId, "ACCEPTED", "Queued for valve opening");
+  queueCommandReport(cmd.commandId, "ACKNOWLEDGED", "Queued for valve opening");
 }
 
 void IrrigationController::triggerEmergencyStop(const char* reason) {
+  if (isIrrigationCycleActive()) abortActiveCycleHard(millis(), "IRRIGATION_ABORTED", reason);
   emergencyStopLatched_ = true;
   if (relays_) {
     relays_->emergencyAllOff();
@@ -984,18 +995,17 @@ void IrrigationController::loadProcessedCommandsFromNvs() {
   prefs.end();
 }
 
-void IrrigationController::persistProcessedCommandSlot(size_t slotIdx,
+bool IrrigationController::persistProcessedCommandSlot(size_t slotIdx,
                                                        const char* commandId,
                                                        size_t nextHead) {
   Preferences prefs;
-  if (!prefs.begin(CMD_DEDUPE_NVS_NS, false)) {
-    return;
-  }
+  if (!prefs.begin(CMD_DEDUPE_NVS_NS, false)) return false;
   char key[8];
   snprintf(key, sizeof(key), "c%u", static_cast<unsigned int>(slotIdx));
-  prefs.putString(key, commandId ? commandId : "");
-  prefs.putUChar("head", static_cast<uint8_t>(nextHead % Config::PROCESSED_CMD_RING_SIZE));
+  const bool saved = prefs.putString(key, commandId) == strlen(commandId);
+  const bool headSaved = prefs.putUChar("head", static_cast<uint8_t>(nextHead)) == 1;
   prefs.end();
+  return saved && headSaved;
 }
 
 void IrrigationController::clearProcessedCommandsForReset() {
@@ -1096,6 +1106,7 @@ void IrrigationController::abortActiveCycleHard(uint32_t nowMs,
     relays_->emergencyAllOff("abortActiveCycleHard");
   }
   updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
+  lastActuatorOffAtMs_ = nowMs;
 
   snprintf(lastAbortReason_, sizeof(lastAbortReason_), "%s",
            reason ? reason : "Safety abort");
@@ -1119,7 +1130,7 @@ void IrrigationController::abortActiveCycleHard(uint32_t nowMs,
   }
 
   if (activeRunIsManual_ && activeCommandId_[0] != '\0') {
-    queueCommandReport(activeCommandId_, "ABORTED", lastAbortReason_);
+    queueCommandReport(activeCommandId_, "FAILED", lastAbortReason_);
   }
 
   if (events_ && activeZone_ != CropZoneId::NONE) {
@@ -1294,33 +1305,35 @@ void IrrigationController::recordCommandProcessed(const char* commandId) {
            "%s",
            commandId);
   processedCmdHead_ = (slot + 1) % Config::PROCESSED_CMD_RING_SIZE;
-  persistProcessedCommandSlot(slot, processedCmdIds_[slot], processedCmdHead_);
 }
 
 void IrrigationController::queueCommandReport(const char* commandId,
                                               const char* state,
                                               const char* reason) {
   if (!commandId || commandId[0] == '\0' || !state) return;
-
-  if (reportCount_ > 0) {
-    const size_t lastIdx =
-        (reportTail_ + Config::CMD_REPORT_QUEUE_CAPACITY - 1) % Config::CMD_REPORT_QUEUE_CAPACITY;
-    CommandExecutionReport& tailRep = reportQueue_[lastIdx];
-    if (tailRep.hasReport && strcmp(tailRep.commandId, commandId) == 0 && !tailRep.isTerminal()) {
-      tailRep.updatedAtMs = millis();
-      snprintf(tailRep.state, sizeof(tailRep.state), "%s", state);
-      snprintf(tailRep.reason, sizeof(tailRep.reason), "%s", reason ? reason : "");
-      return;
-    }
-  }
+  // Reserve the remaining execution transitions even under a flood of rejected requests.
+  if (isIrrigationCycleActive() && strcmp(commandId, activeCommandId_) != 0 &&
+      reportCount_ >= Config::CMD_REPORT_QUEUE_CAPACITY - 2) return;
 
   if (reportCount_ >= Config::CMD_REPORT_QUEUE_CAPACITY) {
-    popOldestCommandReport();
+    // Retain existing delivery evidence and stop accepting further watering.
+    faultLockoutLatched_ = true;
+    if (relays_) relays_->emergencyAllOff("commandReportOverflow");
+    Serial.printf("[CMD-DIAG] REPORT_QUEUE_FULL cmd=%s state=%s\n", commandId, state);
+    return;
   }
+  if (CommandProtocol::isTerminal(state) && !isCommandAlreadyProcessed(commandId)) recordCommandProcessed(commandId);
 
   CommandExecutionReport& rep = reportQueue_[reportTail_];
   rep.hasReport   = true;
   rep.updatedAtMs = millis();
+  rep.ownershipEpoch = ownershipEpoch_;
+  rep.executionDurationMs = strcmp(state, "ACKNOWLEDGED") != 0 &&
+      strcmp(commandId, activeCommandId_) == 0 && pumpStartedAtMs_ != 0
+      ? uint32_t((pumpStoppedAtMs_ != 0 ? pumpStoppedAtMs_ : millis()) - pumpStartedAtMs_) : 0;
+  Serial.printf("[CMD-DIAG] TRANSITION cmd=%s state=%s t=%lu duration=%lu ms\n",
+                commandId, state, static_cast<unsigned long>(rep.updatedAtMs),
+                static_cast<unsigned long>(rep.executionDurationMs));
   snprintf(rep.commandId, sizeof(rep.commandId), "%s", commandId);
   snprintf(rep.state, sizeof(rep.state), "%s", state);
   snprintf(rep.reason, sizeof(rep.reason), "%s", reason ? reason : "");

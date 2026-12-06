@@ -157,8 +157,20 @@ class SingleModelInferenceTest {
     fun uncalibratedModelCannotIssueCareGuidesEvenWhenCertain() {
         val p = FloatArray(22); p[0] = 1f
         val result = LeafClassifier.classifyProbabilities(p, labels, acceptanceEnabled = false)
-        assertRejected(result, RejectedReason.UnknownLeaf)
+        assertRejected(result, RejectedReason.UncalibratedModel)
         assertEquals(1f, result.top1Confidence, 0f)
+    }
+
+    @Test
+    fun invalidThresholdArraysCannotAcceptAConfidentHealthyResult() {
+        val p = FloatArray(22).apply { this[21] = 1f }
+        for (thresholds in listOf(FloatArray(21), FloatArray(23), FloatArray(22) { Float.NaN },
+            FloatArray(22) { -1f }, FloatArray(22) { Float.POSITIVE_INFINITY })) {
+            assertRejected(LeafClassifier.classifyProbabilities(p, labels, confidenceThresholds = thresholds),
+                RejectedReason.UnknownLeaf)
+            assertRejected(LeafClassifier.classifyProbabilities(p, labels, marginThresholds = thresholds),
+                RejectedReason.UnknownLeaf)
+        }
     }
 
     @Test

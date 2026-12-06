@@ -84,9 +84,10 @@ void FirebaseClientManager::workerTaskTrampoline(void* arg) {
 }
 
 uint64_t FirebaseClientManager::currentEpochMs() const {
-  time_t nowSec = time(nullptr);
-  if (nowSec > 1700000000L) {
-    return static_cast<uint64_t>(nowSec) * 1000ULL + (millis() % 1000ULL);
+  struct timeval wallTime;
+  gettimeofday(&wallTime, nullptr);
+  if (wallTime.tv_sec > 1700000000L) {
+    return static_cast<uint64_t>(wallTime.tv_sec) * 1000ULL + wallTime.tv_usec / 1000ULL;
   }
   return static_cast<uint64_t>(millis());
 }
@@ -365,6 +366,7 @@ void FirebaseClientManager::workerLoop() {
     if (snap.portalOrWifiTestBusy) {
       abortAsyncScanIfActive();
       resetRtdbConnection();
+      commandStream_.stop();
       wifiConnectedFlag_ = (WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] != 0);
       vTaskDelay(pdMS_TO_TICKS(80));
       continue;
@@ -374,6 +376,7 @@ void FirebaseClientManager::workerLoop() {
     serviceNetworkAndTimeCore0(nowMs, snap);
 
     if (!wifiConnectedFlag_) {
+      commandStream_.stop();
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
@@ -407,46 +410,34 @@ void FirebaseClientManager::workerLoop() {
     }
 
     if (!isOwnedNow) {
+      commandStream_.stop();
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
 
-    // 2. HIGHEST PRIORITY: Flush pending CommandExecutionReport (ACCEPTED / RUNNING / DONE / REJECTED / ABORTED)
-    //    BEFORE any event, telemetry, or background sync so the mobile app never hits false ack timeout!
+    // 2. Flush ordered hardware command reports before nonessential network work.
     if (hasStagedReport) {
       flushStagedCommandReportCore0(millis(), snap);
     }
 
-    // 3. Fast /commandRequests poll (1.0s while watering so Stop arrives immediately; 1.5s idle)
-    const uint32_t cmdIntervalMs = snap.actuatorBusy ? 1000UL : 1500UL;
-    if (lastCommandPollAtMs_ == 0 || uint32_t(millis() - lastCommandPollAtMs_) >= cmdIntervalMs) {
+    // Dedicated SSE socket receives commands without polling or request-state writes.
+    commandStream_.service(buildRtdbUrl("/devices/" + String(snap.deviceId) + "/commandRequests.json"),
+                           this, &FirebaseClientManager::receiveCommandStreamEvent);
+    const bool shouldReadCommandInbox = commandStream_.connected() ? commandInboxDirty_ :
+        (lastCommandPollAtMs_ == 0 || uint32_t(millis() - lastCommandPollAtMs_) >= Config::INTERVAL_COMMAND_POLL_MS);
+    if (shouldReadCommandInbox) {
       lastCommandPollAtMs_ = millis();
-      const size_t enqueuedCmds = syncPendingCommandsCore0(lastCommandPollAtMs_, snap);
-      if (enqueuedCmds > 0) {
+      if (syncPendingCommandsCore0(lastCommandPollAtMs_, snap) > 0) {
         lastCommandActivityAtMs_ = millis();
-        // Yield briefly (~90ms) so Core 1 drains inboundCmds_, accepts/rejects the command,
-        // stages ACCEPTED/REJECTED, and updates latestSnap_ with actuatorBusy/activeCommandId.
-        vTaskDelay(pdMS_TO_TICKS(90));
-        bool freshHasReport = false;
-        if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-          snap           = latestSnap_;
-          freshHasReport = (stagedReportStatus_ == StagedStatus::READY_FOR_CORE0);
-          forceTelemetry = forceTelemetryFlag_;
-          forceTelemetryFlag_ = false;
-          xSemaphoreGive(mailboxMutex_);
-        }
-        if (freshHasReport) {
-          flushStagedCommandReportCore0(millis(), snap);
-        }
-        const uint32_t pubNow = millis();
-        lastTelemetryAtMs_ = pubNow;
-        if (publishStatusAndTelemetryCore0(pubNow, snap)) {
-          recordLiveSampleForHistoryCore0(pubNow, snap);
-        }
-        // Loop immediately so background meta/config/weather/history NEVER delay command acks!
-        vTaskDelay(pdMS_TO_TICKS(15));
+        // Let Core 1 stage execution evidence before other network work.
+        vTaskDelay(pdMS_TO_TICKS(1));
         continue;
       }
+    }
+    if (hasStagedReport) {
+      // Acknowledge the sent mailbox before staging the next ordered transition.
+      vTaskDelay(pdMS_TO_TICKS(1));
+      continue;
     }
 
     // 4. Flush pending DeviceEventRecord & BuzzerMute config (after command reports & polls)
@@ -1001,6 +992,9 @@ bool FirebaseClientManager::publishStatusAndTelemetryCore0(
   st["online"]                   = true;
   st["lastSeenAt"][".sv"]        = "timestamp";
   st["bootId"]                   = snap.bootId;
+  st["commandProtocolVersion"]   = CommandProtocol::VERSION;
+  st["ready"] = snap.irrState != IrrigationState::BOOT_SAFE && snap.irrState != IrrigationState::SELF_TEST &&
+                !snap.faultLockout && !snap.emergencyStop && snap.reservoir.valid;
   st["firmwareVersion"]          = Config::FIRMWARE_VERSION;
   st["ipAddress"]                = WiFi.localIP().toString();
   st["wifiRssi"]                 = static_cast<int>(wifiRssiShared_);
@@ -1145,6 +1139,13 @@ bool FirebaseClientManager::flushStagedCommandReportCore0(
   if (!hasReport || !report.hasReport) {
     return false;
   }
+  if (report.ownershipEpoch != snap.ownershipEpoch) {
+    if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
+      stagedReportStatus_ = StagedStatus::FAILED_PERMANENT;
+      xSemaphoreGive(mailboxMutex_);
+    }
+    return false;
+  }
 
   const uint32_t t0 = millis();
   JsonDocument doc;
@@ -1152,15 +1153,20 @@ bool FirebaseClientManager::flushStagedCommandReportCore0(
   doc["state"]            = report.state;
   doc["reason"]           = report.reason;
   doc["updatedAt"][".sv"] = "timestamp";
-  doc["ownershipEpoch"]   = snap.ownershipEpoch;
+  doc["ownershipEpoch"]   = report.ownershipEpoch;
+  doc["bootId"]           = snap.bootId;
+  doc["executionDurationMs"] = report.executionDurationMs;
+  doc["deviceUptimeMs"] = report.updatedAtMs;
+  JsonDocument patch;
+  patch[String("commandResults/") + report.commandId] = doc;
+  if (report.isTerminal()) patch[String("commandRequests/") + report.commandId] = nullptr;
 
   String body, resp;
   body.reserve(256);
-  serializeJson(doc, body);
-  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) +
-                            "/commandResults/" + String(report.commandId) + ".json?print=silent");
+  serializeJson(patch, body);
+  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + ".json?print=silent");
   int httpCode = 0;
-  const bool ok = httpRequestJson("PUT", url, body, resp, snap.actuatorBusy, &httpCode);
+  const bool ok = httpRequestJson("PATCH", url, body, resp, snap.actuatorBusy, &httpCode);
   const uint32_t putLatencyMs = uint32_t(millis() - t0);
   Serial.printf("[CMD-DIAG] REPORT_PUT cmd=%s state=%s http=%d ok=%s rtt=%lu ms reason='%s'\n",
                 report.commandId,
@@ -1170,12 +1176,6 @@ bool FirebaseClientManager::flushStagedCommandReportCore0(
                 static_cast<unsigned long>(putLatencyMs),
                 report.reason);
 
-  if (ok && report.isTerminal()) {
-    String delUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
-                                 "/commandRequests/" + String(report.commandId) + ".json?print=silent");
-    String delResp;
-    httpRequestJson("DELETE", delUrl, "", delResp, snap.actuatorBusy);
-  }
   if (ok) {
     lastSuccessfulSyncMs_    = nowMs;
     lastCommandActivityAtMs_ = millis();
@@ -1630,150 +1630,147 @@ bool FirebaseClientManager::isCmdInSnapshotProcessed(const Core1ToCore0Snapshot&
   return false;
 }
 
+void FirebaseClientManager::receiveCommandStreamEvent(void* context, const String& payload, bool isPatch) {
+  auto* self = static_cast<FirebaseClientManager*>(context);
+  JsonDocument event;
+  if (deserializeJson(event, payload) != DeserializationError::Ok) return;
+  const String path = event["path"] | "/";
+  JsonVariant data = event["data"];
+  if (path == "/") {
+    if (!isPatch) {
+      self->pendingCommandInbox_.clear();
+      self->pendingCommandInbox_.set(data);
+    } else {
+      for (JsonPair entry : data.as<JsonObject>()) {
+        if (entry.value().isNull()) self->pendingCommandInbox_.remove(entry.key());
+        else self->pendingCommandInbox_[entry.key()] = entry.value();
+      }
+    }
+  } else {
+    const String key = path.substring(1);
+    // Commands are immutable; only complete command additions and deletions matter.
+    if (key.indexOf('/') >= 0) return;
+    if (data.isNull()) self->pendingCommandInbox_.remove(key);
+    else self->pendingCommandInbox_[key] = data;
+  }
+  self->commandInboxDirty_ = true;
+}
+
+void FirebaseClientManager::reconcileInterruptedCommand(
+    const char* commandId, const Core1ToCore0Snapshot& snap) {
+  if (snap.actuatorBusy || snap.hasPendingReports) { commandInboxDirty_ = true; return; }
+  const String resultPath = String("commandResults/") + commandId;
+  String response;
+  if (!httpRequestJson("GET", buildRtdbUrl("/devices/" + String(snap.deviceId) + "/" + resultPath + ".json"),
+                       "", response, false)) { commandInboxDirty_ = true; return; }
+  JsonDocument result;
+  if (deserializeJson(result, response) != DeserializationError::Ok) return;
+  const char* state = result["state"] | "";
+  JsonDocument patch;
+  if (!CommandProtocol::isTerminal(state)) {
+    JsonObject failure = patch[resultPath].to<JsonObject>();
+    failure["commandId"] = commandId;
+    failure["state"] = "FAILED";
+    failure["reason"] = "Interrupted or incompatible boot session; never resumed";
+    failure["updatedAt"][".sv"] = "timestamp";
+    failure["ownershipEpoch"] = snap.ownershipEpoch;
+    failure["bootId"] = snap.bootId;
+  }
+  patch[String("commandRequests/") + commandId] = nullptr;
+  String body;
+  serializeJson(patch, body);
+  if (!httpRequestJson("PATCH", buildRtdbUrl("/devices/" + String(snap.deviceId) + ".json?print=silent"),
+                       body, response, false)) commandInboxDirty_ = true;
+  Serial.printf("[CMD-DIAG] RECONCILE cmd=%s prior=%s t=%lu\n", commandId, state,
+                static_cast<unsigned long>(millis()));
+}
+
 size_t FirebaseClientManager::syncPendingCommandsCore0(uint32_t nowMs,
                                                        const Core1ToCore0Snapshot& snap) {
   (void)nowMs;
   const uint32_t pollStartMs = millis();
-  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/commandRequests.json");
-  String resp;
-  if (!httpRequestJson("GET", url, "", resp, snap.actuatorBusy)) {
-    return 0;
+  if (!commandStream_.connected()) {
+    String response;
+    if (!httpRequestJson("GET", buildRtdbUrl("/devices/" + String(snap.deviceId) + "/commandRequests.json"),
+                         "", response, snap.actuatorBusy)) return 0;
+    pendingCommandInbox_.clear();
+    if (deserializeJson(pendingCommandInbox_, response) != DeserializationError::Ok) return 0;
   }
-
-  if (resp.length() <= 4 || resp == "null" || resp == "{}") {
-    return 0;
-  }
-
-  JsonDocument doc;
-  if (deserializeJson(doc, resp) != DeserializationError::Ok || !doc.is<JsonObject>()) {
-    return 0;
-  }
-
-  const uint64_t nowEpoch = currentEpochMs();
-  bool cleanedOneLegacy = false;
+  commandInboxDirty_ = false;
 
   CommandRequest parsedBatch[Config::INBOUND_CMD_QUEUE_CAPACITY];
   size_t parsedCount = 0;
 
-  for (JsonPair kv : doc.as<JsonObject>()) {
-    const char* cmdKey = kv.key().c_str();
-    if (!cmdKey || cmdKey[0] == '\0') continue;
+  for (size_t priority = 0; priority < 2; ++priority) {
+    for (JsonPair kv : pendingCommandInbox_.as<JsonObject>()) {
+      const char* cmdKey = kv.key().c_str();
+      if (!cmdKey || cmdKey[0] == '\0') continue;
 
-    JsonObject cmdObj = kv.value().as<JsonObject>();
-    const char* state = cmdObj["state"] | "PENDING";
+      JsonObject cmdObj = kv.value().as<JsonObject>();
+      const char* type = cmdObj["type"] | "";
+      const bool isStop = strcmp(type, "STOP_WATERING") == 0;
+      if ((priority == 0) != isStop) continue;
+      const char* state = cmdObj["state"] | "PENDING";
 
-    if (strcmp(state, "PROCESSED") == 0) {
-      const uint64_t expMs = cmdObj["expiresAt"] | 0ULL;
-      const bool isActiveCmd = (strcmp(snap.activeCommandId, cmdKey) == 0);
-      if (!snap.actuatorBusy && !cleanedOneLegacy && !isActiveCmd && !snap.hasPendingReports &&
-          nowEpoch > 1700000000000ULL && (expMs == 0ULL || nowEpoch > expMs + 60000ULL)) {
-        cleanedOneLegacy = true;
-        String resUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
-                                     "/commandResults/" + String(cmdKey) + ".json");
-        String existingRes;
-        bool resultRecorded = httpRequestJson("GET", resUrl, "", existingRes, false) &&
-                              existingRes.length() > 4 && existingRes != "null";
-        if (!resultRecorded) {
-          JsonDocument archDoc;
-          archDoc["commandId"]        = cmdKey;
-          archDoc["state"]            = "DONE";
-          archDoc["reason"]           = "Archived completed command";
-          archDoc["updatedAt"][".sv"] = "timestamp";
-          archDoc["ownershipEpoch"]   = snap.ownershipEpoch;
-          String archBody, archResp;
-          serializeJson(archDoc, archBody);
-          resultRecorded = httpRequestJson("PUT", resUrl, archBody, archResp, false);
-        }
-        if (resultRecorded) {
-          String delUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
-                                       "/commandRequests/" + String(cmdKey) + ".json");
-          String delResp;
-          httpRequestJson("DELETE", delUrl, "", delResp, false);
-        }
-      }
-      continue;
-    }
-
-    if (strcmp(state, "PENDING") != 0) {
-      continue;
-    }
-
-    // Duplicate replay guard against Core 1's processed command ring
-    if (isCmdInSnapshotProcessed(snap, cmdKey)) {
-      String ackUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
-                                   "/commandRequests/" + String(cmdKey) + "/state.json");
-      String ackResp;
-      httpRequestJson("PUT", ackUrl, "\"PROCESSED\"", ackResp, snap.actuatorBusy);
-      continue;
-    }
-
-    if (parsedCount >= Config::INBOUND_CMD_QUEUE_CAPACITY) {
-      break;
-    }
-
-    CommandRequest req;
-    req.valid = true;
-    snprintf(req.commandId, sizeof(req.commandId), "%s", cmdKey);
-
-    const char* typeStr = cmdObj["type"] | "";
-    if (strcmp(typeStr, "WATER_CROP") == 0) {
-      req.type = CommandType::WATER_CROP;
-    } else if (strcmp(typeStr, "STOP_WATERING") == 0) {
-      req.type = CommandType::STOP_WATERING;
-    } else if (strcmp(typeStr, "CLEAR_EMERGENCY") == 0) {
-      req.type = CommandType::CLEAR_EMERGENCY;
-    } else if (strcmp(typeStr, "MUTE_BUZZER") == 0) {
-      req.type = CommandType::MUTE_BUZZER;
-    } else {
-      req.type = CommandType::NONE;
-    }
-
-    const char* cropStr = cmdObj["crop"] | "none";
-    if (strcmp(cropStr, "tomato") == 0) req.crop = CropZoneId::TOMATO;
-    else if (strcmp(cropStr, "chili") == 0) req.crop = CropZoneId::CHILI;
-    else if (strcmp(cropStr, "eggplant") == 0) req.crop = CropZoneId::EGGPLANT;
-    else req.crop = CropZoneId::NONE;
-
-    if (!cmdObj["durationMs"].isNull()) {
-      const int64_t rawDur = cmdObj["durationMs"].as<int64_t>();
-      req.durationMs = (rawDur > 0 && rawDur <= 60000LL)
-                           ? static_cast<uint32_t>(rawDur)
-                           : Config::DEFAULT_WATER_PULSE_MS;
-    } else {
-      req.durationMs = Config::DEFAULT_WATER_PULSE_MS;
-    }
-    req.ownershipEpoch = cmdObj["ownershipEpoch"] | 0;
-    req.createdAtMs    = cmdObj["createdAt"] | 0ULL;
-    req.expiresAtMs    = cmdObj["expiresAt"] | 0ULL;
-
-    parsedBatch[parsedCount++] = req;
-  }
-
-  // Deterministic ordering: ALWAYS dispatch STOP_WATERING commands BEFORE any WATER_CROP!
-  size_t enqueuedCount = 0;
-  const uint32_t pollRttMs = uint32_t(millis() - pollStartMs);
-  for (size_t pass = 0; pass < 2; ++pass) {
-    for (size_t i = 0; i < parsedCount; ++i) {
-      const bool isStop = (parsedBatch[i].type == CommandType::STOP_WATERING);
-      if ((pass == 0 && !isStop) || (pass == 1 && isStop)) {
+      if (strlen(cmdKey) >= sizeof(CommandRequest::commandId)) continue;
+      const char* expectedBootId = cmdObj["expectedBootId"] | "";
+      const bool sameSession = strcmp(expectedBootId, snap.bootId) == 0;
+      if (!sameSession || (strcmp(state, "PROCESSED") == 0 && !isCmdInSnapshotProcessed(snap, cmdKey))) {
+        reconcileInterruptedCommand(cmdKey, snap);
         continue;
       }
-      if (enqueueInboundCommandFromCore0(parsedBatch[i])) {
-        ++enqueuedCount;
-        const uint32_t ackStartMs = millis();
-        String ackUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) +
-                                     "/commandRequests/" + String(parsedBatch[i].commandId) + "/state.json?print=silent");
-        String ackResp;
-        const bool ackOk = httpRequestJson("PUT", ackUrl, "\"PROCESSED\"", ackResp, snap.actuatorBusy);
-        Serial.printf("[CMD-DIAG] RX_ENQUEUED cmd=%s type=%d crop=%s dur=%lu ms pollRtt=%lu ms procAckOk=%s procRtt=%lu ms\n",
-                      parsedBatch[i].commandId,
-                      static_cast<int>(parsedBatch[i].type),
-                      cropZoneDisplayName(parsedBatch[i].crop),
-                      static_cast<unsigned long>(parsedBatch[i].durationMs),
-                      static_cast<unsigned long>(pollRttMs),
-                      ackOk ? "YES" : "NO",
-                      static_cast<unsigned long>(uint32_t(millis() - ackStartMs)));
+      if (strcmp(state, "PENDING") != 0 || isCmdInSnapshotProcessed(snap, cmdKey)) continue;
+
+      if (parsedCount >= Config::INBOUND_CMD_QUEUE_CAPACITY) {
+        commandInboxDirty_ = true;
+        break;
       }
+
+      CommandRequest req;
+      req.valid = true;
+      snprintf(req.commandId, sizeof(req.commandId), "%s", cmdKey);
+
+      if (strcmp(type, "WATER_CROP") == 0) {
+        req.type = CommandType::WATER_CROP;
+      } else if (strcmp(type, "STOP_WATERING") == 0) {
+        req.type = CommandType::STOP_WATERING;
+      } else if (strcmp(type, "CLEAR_EMERGENCY") == 0) {
+        req.type = CommandType::CLEAR_EMERGENCY;
+      } else if (strcmp(type, "MUTE_BUZZER") == 0) {
+        req.type = CommandType::MUTE_BUZZER;
+      } else {
+        req.type = CommandType::NONE;
+      }
+
+      const char* cropStr = cmdObj["crop"] | "none";
+      if (strcmp(cropStr, "tomato") == 0) req.crop = CropZoneId::TOMATO;
+      else if (strcmp(cropStr, "chili") == 0) req.crop = CropZoneId::CHILI;
+      else if (strcmp(cropStr, "eggplant") == 0) req.crop = CropZoneId::EGGPLANT;
+      else req.crop = CropZoneId::NONE;
+
+      req.durationMs = cmdObj["durationMs"] | 0UL;
+      req.protocolVersion = cmdObj["protocolVersion"] | 0;
+      snprintf(req.expectedBootId, sizeof(req.expectedBootId), "%s", expectedBootId);
+      req.ownershipEpoch = cmdObj["ownershipEpoch"] | 0;
+      req.createdAtMs    = cmdObj["createdAt"] | 0ULL;
+      req.expiresAtMs    = cmdObj["expiresAt"] | 0ULL;
+
+      parsedBatch[parsedCount++] = req;
+    }
+  }
+
+
+  size_t enqueuedCount = 0;
+  const uint32_t receiveLatencyMs = uint32_t(millis() - pollStartMs);
+  for (size_t i = 0; i < parsedCount; ++i) {
+    // Retry any item whose controller/report mailbox has not consumed it yet.
+    commandInboxDirty_ = true;
+    if (enqueueInboundCommandFromCore0(parsedBatch[i])) {
+      ++enqueuedCount;
+      Serial.printf("[CMD-DIAG] RX cmd=%s t=%lu duration=%lu receiveLatency=%lu ms\n",
+                    parsedBatch[i].commandId, static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(parsedBatch[i].durationMs),
+                    static_cast<unsigned long>(receiveLatencyMs));
     }
   }
   return enqueuedCount;

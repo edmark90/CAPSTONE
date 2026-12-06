@@ -18,10 +18,12 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include "Config.h"
+#include "CommandStream.h"
 #include "EventNotificationManager.h"
 #include "IrrigationController.h"
 #include "Models.h"
@@ -160,6 +162,8 @@ class FirebaseClientManager {
   bool   fetchOpenMeteoDirectAndCache(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   syncConfigNodeCore0(const Core1ToCore0Snapshot& snap);
   size_t syncPendingCommandsCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
+  static void receiveCommandStreamEvent(void* context, const String& payload, bool isPatch);
+  void reconcileInterruptedCommand(const char* commandId, const Core1ToCore0Snapshot& snap);
 
   bool   isCmdInSnapshotProcessed(const Core1ToCore0Snapshot& snap, const char* cmdId) const;
   bool   enqueueInboundCommandFromCore0(const CommandRequest& cmd);
@@ -257,10 +261,10 @@ class FirebaseClientManager {
   int8_t                      wifiRssiShared_               = -127;
 
   // Atomic status flags readable by Core 1
-  volatile bool               wifiConnectedFlag_            = false;
-  volatile bool               authReadyFlag_                = false;
-  volatile bool               cloudMetaVerifiedThisBoot_    = false;
-  volatile uint32_t           lastSuccessfulSyncMs_         = 0;
+  std::atomic<bool>           wifiConnectedFlag_{false};
+  std::atomic<bool>           authReadyFlag_{false};
+  std::atomic<bool>           cloudMetaVerifiedThisBoot_{false};
+  std::atomic<uint32_t>       lastSuccessfulSyncMs_{0};
 
   // Core 0 worker-private state
   bool                        wifiAttemptActive_            = false;
@@ -294,6 +298,9 @@ class FirebaseClientManager {
 
   uint32_t                    lastMetaPollAtMs_             = 0;
   uint32_t                    lastTelemetryAtMs_            = 0;
+  CommandStream               commandStream_;
+  JsonDocument                pendingCommandInbox_;
+  bool                        commandInboxDirty_ = false;
   uint32_t                    lastCommandPollAtMs_          = 0;
   uint32_t                    lastCommandActivityAtMs_      = 0;
   uint32_t                    lastConfigPollAtMs_           = 0;

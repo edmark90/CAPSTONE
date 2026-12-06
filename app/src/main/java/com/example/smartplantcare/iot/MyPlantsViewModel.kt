@@ -1,12 +1,14 @@
 package com.example.smartplantcare.iot
 
 import android.content.Context
+import android.annotation.SuppressLint
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
+import androidx.core.content.edit
 import androidx.lifecycle.viewModelScope
 import com.example.smartplantcare.data.NotificationHistory
 import com.example.smartplantcare.data.NotificationHistoryRepository
@@ -22,8 +24,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 enum class MyPlantsStep {
     SCAN_ESP32,
@@ -633,7 +637,10 @@ class MyPlantsViewModel(
         )
     }
 
-    private fun applyLiveSnapshot(deviceId: String, snapshot: LiveDeviceSnapshot?, fromRealtime: Boolean) {
+    private fun applyLiveSnapshot(deviceId: String, incoming: LiveDeviceSnapshot?, fromRealtime: Boolean) {
+        if (_uiState.value.activeDeviceId != null && _uiState.value.activeDeviceId != deviceId) return
+        val previouslyTrackedCommand = _uiState.value.pendingCommandId
+        val snapshot = incoming?.let { IotDomainLogic.reconcileLiveSnapshot(it, _uiState.value.liveSnapshot) }
         val nowMs = System.currentTimeMillis()
         if (fromRealtime && snapshot != null && !snapshot.isFromLocalCache) {
             lastRealtimeDeliveryAtMs = nowMs
@@ -678,8 +685,8 @@ class MyPlantsViewModel(
                             (IotDomainLogic.estimatedServerNowMs() - st.pendingCommandCreatedAtMs).coerceAtLeast(0L)
                         } else 0L
                         when (stateUpper) {
-                            "ACCEPTED" -> {
-                                nextPhase = PendingCommandPhase.ACKNOWLEDGED
+                            "ACCEPTED", "ACKNOWLEDGED" -> {
+                                if (nextPhase != PendingCommandPhase.EXECUTING) nextPhase = PendingCommandPhase.ACKNOWLEDGED
                                 if (lastReportedCmdId != reportToken) {
                                     lastReportedCmdId = reportToken
                                     Log.i("SpcCmdDiag", "ACK cmd=$trackedId state=ACCEPTED latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
@@ -693,7 +700,7 @@ class MyPlantsViewModel(
                                     Log.i("SpcCmdDiag", "EXEC cmd=$trackedId state=RUNNING latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
                                 }
                             }
-                            "DONE" -> {
+                            "DONE", "COMPLETED" -> {
                                 if (lastReportedCmdId != reportToken) {
                                     lastReportedCmdId = reportToken
                                     Log.i("SpcCmdDiag", "DONE cmd=$trackedId latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
@@ -705,7 +712,7 @@ class MyPlantsViewModel(
                                 nextPendingCrop = null
                                 nextPhase = PendingCommandPhase.IDLE
                             }
-                            "REJECTED", "ABORTED" -> {
+                            "REJECTED", "ABORTED", "FAILED", "CANCELLED", "EXPIRED" -> {
                                 if (lastReportedCmdId != reportToken) {
                                     lastReportedCmdId = reportToken
                                     Log.w("SpcCmdDiag", "$stateUpper cmd=$trackedId latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
@@ -724,24 +731,20 @@ class MyPlantsViewModel(
                         }
                     }
 
-                    if (nextPendingCmd != null && !isStaleForPending) {
-                        val activeMatchesCmd = snapshot.status.activeCommandId.isNotBlank() &&
-                            snapshot.status.activeCommandId == nextPendingCmd
-                        if (snapshot.status.isActivelyIrrigating &&
-                            (activeMatchesCmd ||
-                                (nextPendingCrop != null && snapshot.status.activeValve.equals(nextPendingCrop, ignoreCase = true)))
-                        ) {
-                            nextPhase = PendingCommandPhase.EXECUTING
-                        } else if (!snapshot.status.isActivelyIrrigating &&
-                            nextPhase == PendingCommandPhase.EXECUTING &&
-                            !activeMatchesCmd
-                        ) {
-                            pendingCommandTimeoutJob?.cancel()
-                            nextPendingCrop = null
-                            nextPendingCmd = null
-                            nextPendingCreatedAt = 0L
-                            nextPhase = PendingCommandPhase.IDLE
-                        }
+                    if (nextPendingCmd != null && !isStaleForPending &&
+                        snapshot.status.activeCommandId == nextPendingCmd &&
+                        snapshot.status.pumpState == "ON") {
+                        nextPhase = PendingCommandPhase.EXECUTING
+                    }
+                    if (nextPendingCmd != null && nextPhase != PendingCommandPhase.SUBMITTING &&
+                        IotDomainLogic.canReleaseUnconfirmedCommand(snapshot, trackedId, st.pendingCommandCreatedAtMs)) {
+                        nextPendingCmd = null
+                        nextPendingCreatedAt = 0L
+                        nextPendingCrop = null
+                        nextPhase = PendingCommandPhase.IDLE
+                        nextUnknownWatering = false
+                        nextSnackbar = "Device is safely idle. The previous request has no completion confirmation."
+                        pendingCommandTimeoutJob?.cancel()
                     }
                 }
             }
@@ -775,6 +778,10 @@ class MyPlantsViewModel(
                 lastSyncLatencyMs = if (snapshot != null && snapshot.lastSyncLatencyMs > 0L) snapshot.lastSyncLatencyMs else st.lastSyncLatencyMs,
                 snackbarMessage = nextSnackbar
             )
+        }
+
+        if (previouslyTrackedCommand != null && _uiState.value.pendingCommandId == null && snapshot != null) {
+            fastCachePrefs.edit { remove(pendingWaterKey(deviceId)) }
         }
 
         // If ESP32 status.ownershipEpoch differs from /meta/ownershipEpoch while OWNED,
@@ -1020,8 +1027,7 @@ class MyPlantsViewModel(
     /**
      * Background safety-net watchdog (active across BOTH Home and My Plants tabs):
      * - Immediately promotes cached cold-start state to verified live data via authenticated REST.
-     * - Uses ultra-lightweight 2-request heartbeat REST (`/status` + `/telemetry`) whenever WebSocket
-     *   is quiet >= 8s or a command is pending, keeping mobile sync fast (2-4s) even on jittery Wi-Fi.
+     * - Uses heartbeat REST only when realtime delivery is stale or unavailable.
      * - Automatically recovers BOTH stalled WebSockets (>=20s silent) AND dead-on-arrival sockets
      *   (never delivered within 12s after startup/Wi-Fi switch), with a 30s cooldown.
      */
@@ -1054,9 +1060,7 @@ class MyPlantsViewModel(
                 val wsQuietMs = if (lastRealtimeDeliveryAtMs > 0L) (now - lastRealtimeDeliveryAtMs) else Long.MAX_VALUE
 
                 if (phoneOnlineNow && eligibleScreen) {
-                    val hasPendingCmd = st.pendingCommandId != null
                     val shouldProbeRest = isCachedOrEmpty ||
-                        hasPendingCmd ||
                         currentStale ||
                         wsQuietMs >= 8_000L
 
@@ -1099,7 +1103,6 @@ class MyPlantsViewModel(
 
                 val nextDelayMs = when {
                     !phoneOnlineNow -> 2_500L
-                    _uiState.value.pendingCommandId != null -> 1_400L
                     currentStale || isCachedOrEmpty -> 3_200L
                     wsQuietMs >= 8_000L -> 4_000L
                     else -> 6_000L
@@ -1115,6 +1118,7 @@ class MyPlantsViewModel(
         }
         liveDeviceJob?.cancel()
         liveObserverStartedAtMs = System.currentTimeMillis()
+        restorePendingWater(deviceId)
         liveDeviceJob = viewModelScope.launch {
             repository.observeDevice(deviceId).collect { snapshot ->
                 applyLiveSnapshot(deviceId, snapshot, fromRealtime = true)
@@ -2463,7 +2467,8 @@ class MyPlantsViewModel(
         val st = _uiState.value
         val uid = boundUid ?: return
         val snapshot = st.liveSnapshot ?: return
-        if (st.isSubmittingAction || st.pendingCommandPhase != PendingCommandPhase.IDLE) {
+        if (st.isSubmittingAction || st.pendingCommandId != null || st.isWateringStatusUnknownDisconnected ||
+            st.pendingCommandPhase != PendingCommandPhase.IDLE) {
             return
         }
         if (!NetworkMonitor.refreshOnlineState()) {
@@ -2497,14 +2502,28 @@ class MyPlantsViewModel(
             snapshot.status.ownershipEpoch
         }
 
+        val commandId = UUID.randomUUID().toString()
+        _uiState.update {
+            it.copy(isSubmittingAction = true, pendingCommandId = commandId,
+                pendingWaterCrop = cropSlug, pendingCommandCreatedAtMs = submittedServerMs,
+                pendingCommandPhase = PendingCommandPhase.SUBMITTING)
+        }
+        val pendingRecord = JSONObject().apply {
+            put("id", commandId)
+            put("createdAt", submittedServerMs)
+            put("crop", cropSlug)
+            put("durationMs", durationMs)
+        }.toString()
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isSubmittingAction = true,
-                    pendingWaterCrop = cropSlug,
-                    pendingCommandCreatedAtMs = submittedServerMs,
-                    pendingCommandPhase = PendingCommandPhase.SUBMITTING
-                )
+            val persisted = withContext(Dispatchers.IO) {
+                persistPendingWater(snapshot.deviceId, pendingRecord)
+            }
+            if (!persisted) {
+                _uiState.update { it.copy(isSubmittingAction = false, pendingCommandId = null,
+                    pendingCommandCreatedAtMs = 0L, pendingWaterCrop = null,
+                    pendingCommandPhase = PendingCommandPhase.IDLE,
+                    snackbarMessage = "Cannot save command tracking. Watering request was not sent.") }
+                return@launch
             }
             repository.sendCommand(
                 deviceId = snapshot.deviceId,
@@ -2512,20 +2531,22 @@ class MyPlantsViewModel(
                 requestedByUid = uid,
                 ownershipEpoch = effectiveEpoch,
                 cropSlug = cropSlug,
-                durationMs = durationMs
+                durationMs = durationMs,
+                expectedBootId = snapshot.status.bootId,
+                expiresAtMs = submittedServerMs + IotDomainLogic.COMMAND_TTL_MS,
+                commandId = commandId
             ).onSuccess { cmdId ->
                 val prettyCrop = cropSlug.replaceFirstChar { it.uppercase() }
                 Log.i("SpcCmdDiag", "SENT cmd=$cmdId device=${snapshot.deviceId} crop=$cropSlug durationMs=$durationMs epoch=$effectiveEpoch")
-                _uiState.update {
-                    it.copy(
-                        isSubmittingAction = false,
-                        pendingCommandId = cmdId,
-                        pendingCommandCreatedAtMs = submittedServerMs,
-                        pendingWaterCrop = cropSlug,
-                        pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK,
-                        snackbarMessage = "Sent ${seconds}s watering request for $prettyCrop..."
-                    )
+                _uiState.update { current ->
+                    if (current.pendingCommandId != cmdId) current.copy(isSubmittingAction = false)
+                    else current.copy(isSubmittingAction = false,
+                        pendingCommandPhase = if (current.pendingCommandPhase == PendingCommandPhase.SUBMITTING)
+                            PendingCommandPhase.SENT_WAITING_ACK else current.pendingCommandPhase,
+                        snackbarMessage = "Sent ${seconds}s watering request for $prettyCrop...")
                 }
+                // A report may arrive before the HTTP response; consume the latest evidence now.
+                _uiState.value.liveSnapshot?.let { applyLiveSnapshot(snapshot.deviceId, it, fromRealtime = false) }
                 val (ackTimeoutMs, hardCompletionTimeoutMs) = IotDomainLogic.computeCommandTimeouts(durationMs)
                 startPendingCommandWatchdog(
                     deviceId = snapshot.deviceId,
@@ -2535,9 +2556,11 @@ class MyPlantsViewModel(
                     timeoutMessage = "Device did not respond in time. Check Wi-Fi and tap Refresh."
                 )
             }.onFailure { err ->
+                fastCachePrefs.edit { remove(pendingWaterKey(snapshot.deviceId)) }
                 _uiState.update {
                     it.copy(
                         isSubmittingAction = false,
+                        pendingCommandId = null,
                         pendingCommandCreatedAtMs = 0L,
                         pendingWaterCrop = null,
                         pendingCommandPhase = PendingCommandPhase.IDLE,
@@ -2581,73 +2604,54 @@ class MyPlantsViewModel(
         hardCompletionTimeoutMs: Long,
         timeoutMessage: String
     ) {
+        _uiState.value.liveSnapshot?.let { applyLiveSnapshot(deviceId, it, fromRealtime = false) }
+        if (_uiState.value.pendingCommandId != cmdId) return
         pendingCommandTimeoutJob?.cancel()
         pendingCommandTimeoutJob = viewModelScope.launch {
-            val startedAtMs = SystemClock.elapsedRealtime()
-            var ackCheckedFinal = false
-
-            // Fast dedicated commandResult polling (every 1.5s) while waiting for ACK/completion,
-            // so we never wait up to 6s in the background watchdog sleep and NEVER declare a false
-            // timeout without first verifying /commandResults/{cmdId} directly via REST!
-            while (true) {
-                delay(1_500L)
-                val cur = _uiState.value
-                if (cur.pendingCommandId != cmdId || cur.pendingCommandPhase == PendingCommandPhase.IDLE) {
-                    return@launch
-                }
-
+            val ageMs = (IotDomainLogic.estimatedServerNowMs() - _uiState.value.pendingCommandCreatedAtMs).coerceAtLeast(0L)
+            val startedAtMs = SystemClock.elapsedRealtime() - ageMs
+            for (deadlineMs in listOf(ackTimeoutMs, hardCompletionTimeoutMs)) {
+                delay((deadlineMs - (SystemClock.elapsedRealtime() - startedAtMs)).coerceAtLeast(0L))
+                if (_uiState.value.pendingCommandId != cmdId) return@launch
+                val waitingForAck = _uiState.value.pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK
+                if (deadlineMs == ackTimeoutMs && !waitingForAck) continue
                 if (NetworkMonitor.refreshOnlineState()) {
-                    verifyPendingCommandViaRest(deviceId, cmdId)
+                    withTimeoutOrNull(6_000L) { verifyPendingCommandViaRest(deviceId, cmdId) }
                 }
-
-                val afterProbe = _uiState.value
-                if (afterProbe.pendingCommandId != cmdId || afterProbe.pendingCommandPhase == PendingCommandPhase.IDLE) {
-                    return@launch
+                val current = _uiState.value
+                if (current.pendingCommandId != cmdId) return@launch
+                if (deadlineMs == ackTimeoutMs && current.pendingCommandPhase != PendingCommandPhase.SENT_WAITING_ACK) continue
+                Log.w("SpcCmdDiag", "STATUS_TIMEOUT cmd=$cmdId at=${IotDomainLogic.estimatedServerNowMs()} phase=${current.pendingCommandPhase}")
+                _uiState.update { state ->
+                    if (state.pendingCommandId != cmdId) state else state.copy(
+                        pendingWaterCrop = null,
+                        isWateringStatusUnknownDisconnected = true,
+                        snackbarMessage = if (deadlineMs == ackTimeoutMs) timeoutMessage else
+                            "Device completion is unconfirmed. Refresh to confirm watering status."
+                    )
                 }
-
-                val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
-
-                if (!ackCheckedFinal &&
-                    elapsedMs >= ackTimeoutMs &&
-                    afterProbe.pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK
-                ) {
-                    ackCheckedFinal = true
-                    Log.w("SpcCmdDiag", "ACK_TIMEOUT cmd=$cmdId elapsed=${elapsedMs}ms (after final REST verify)")
-                    _uiState.update { st ->
-                        if (st.pendingCommandId == cmdId && st.pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK) {
-                            st.copy(
-                                pendingCommandId = null,
-                                pendingCommandCreatedAtMs = 0L,
-                                pendingWaterCrop = null,
-                                pendingCommandPhase = PendingCommandPhase.IDLE,
-                                snackbarMessage = timeoutMessage
-                            )
-                        } else {
-                            st
-                        }
-                    }
-                    return@launch
-                }
-
-                if (elapsedMs >= hardCompletionTimeoutMs) {
-                    Log.w("SpcCmdDiag", "COMPLETION_TIMEOUT cmd=$cmdId phase=${afterProbe.pendingCommandPhase} elapsed=${elapsedMs}ms")
-                    _uiState.update { st ->
-                        if (st.pendingCommandId == cmdId && st.pendingCommandPhase != PendingCommandPhase.IDLE) {
-                            st.copy(
-                                pendingCommandId = null,
-                                pendingCommandCreatedAtMs = 0L,
-                                pendingWaterCrop = null,
-                                pendingCommandPhase = PendingCommandPhase.IDLE,
-                                snackbarMessage = "Command timed out waiting for completion. Tap Refresh to confirm device state."
-                            )
-                        } else {
-                            st
-                        }
-                    }
-                    return@launch
-                }
+                // Keep the ID until a terminal device report, including across app restarts.
             }
         }
+    }
+
+    private fun pendingWaterKey(deviceId: String) = "pending_water_${boundUid}_$deviceId"
+
+    @SuppressLint("UseKtx") // The commit result gates sending a hardware command.
+    private fun persistPendingWater(deviceId: String, record: String): Boolean =
+        fastCachePrefs.edit().putString(pendingWaterKey(deviceId), record).commit()
+
+    private fun restorePendingWater(deviceId: String) {
+        if (_uiState.value.pendingCommandId != null) return
+        val saved = fastCachePrefs.getString(pendingWaterKey(deviceId), null) ?: return
+        val record = runCatching { JSONObject(saved) }.getOrNull() ?: return
+        val id = record.optString("id").takeIf { it.isNotBlank() } ?: return
+        _uiState.update { it.copy(pendingCommandId = id,
+            pendingCommandCreatedAtMs = record.optLong("createdAt"),
+            pendingWaterCrop = record.optString("crop"),
+            pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK) }
+        val (ack, completion) = IotDomainLogic.computeCommandTimeouts(record.optLong("durationMs"))
+        startPendingCommandWatchdog(deviceId, id, ack, completion, "Device acknowledgment is unconfirmed. Refresh to check status.")
     }
 
     fun triggerEmergencyStop() {

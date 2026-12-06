@@ -2,6 +2,8 @@ package com.example.smartplantcare
 
 import com.example.smartplantcare.ML.AIConfig
 import com.example.smartplantcare.ML.LeafClassifier
+import com.example.smartplantcare.data.ClassificationResult
+import com.example.smartplantcare.data.RejectedReason
 import com.google.gson.JsonParser
 import java.io.File
 import java.security.MessageDigest
@@ -31,15 +33,19 @@ class BundledModelContractTest {
     }
 
     @Test
-    fun enabledPolicyCanAcceptStrongScoresWithoutChangingThem() {
+    fun enabledBundleAcceptsStrongScoresForAll22ClassesWithoutChangingThem() {
         val confidence = contract.getAsJsonArray("confidence_thresholds").map { it.asFloat }.toFloatArray()
         val margin = contract.getAsJsonArray("margin_thresholds").map { it.asFloat }.toFloatArray()
-        assertTrue("The current scanner must not blanket-reject every photo", contract["acceptance_enabled"].asBoolean)
-        val candidate = (0 until 22).first { confidence[it] <= 1 && margin[it] <= 1 }
-        val scores = FloatArray(22).apply { this[candidate] = 1f }
-        val result = LeafClassifier.classifyProbabilities(scores, labels, confidence, margin, true)
-        assertTrue(result.isAccepted)
-        assertArrayEquals(scores, result.probabilities, 0f)
+        val allowed = contract["acceptance_enabled"].asBoolean
+        assertTrue("The current bundle explicitly enables score-based predictions", allowed)
+        for (candidate in 0 until 22) {
+            val scores = FloatArray(22).apply { this[candidate] = 1f }
+            val result = LeafClassifier.classifyProbabilities(scores, labels, confidence, margin, allowed)
+            assertTrue(result.isAccepted)
+            assertEquals(labels[candidate], result.prediction!!.className)
+            assertEquals(candidate, result.top1Index)
+            assertArrayEquals(scores, result.probabilities, 0f)
+        }
     }
 
     @Test
@@ -53,16 +59,17 @@ class BundledModelContractTest {
     }
 
     @Test
-    fun sixtyPercentIsInclusiveAndLowerScoresRemainRejected() {
+    fun enabledBundleStillRejectsWeakScoresAndHonorsExplicitDisable() {
         val confidence = contract.getAsJsonArray("confidence_thresholds").map { it.asFloat }.toFloatArray()
         val margin = contract.getAsJsonArray("margin_thresholds").map { it.asFloat }.toFloatArray()
-        assertTrue(confidence.all { it == 0.60f })
-        assertEquals(0.60f, AIConfig.DISEASE_CONFIDENCE_THRESHOLD, 0f)
-        val boundary = FloatArray(22).apply { this[0] = 0.6f; this[1] = 0.4f }
-        assertTrue(LeafClassifier.classifyProbabilities(boundary, labels, confidence, margin, true).isAccepted)
-        val below = FloatArray(22).apply { this[0] = 0.599f; this[1] = 0.401f }
-        val rejected = LeafClassifier.classifyProbabilities(below, labels, confidence, margin, true)
-        assertFalse(rejected.isAccepted)
-        assertEquals(0.599f, rejected.top1Confidence, 0f)
+        val scores = FloatArray(22).apply { this[21] = 0.55f; this[0] = 0.45f }
+        val weak = LeafClassifier.classifyProbabilities(scores, labels, confidence, margin,
+            contract["acceptance_enabled"].asBoolean)
+        assertFalse(weak.isAccepted)
+        assertEquals(RejectedReason.LowConfidence, (weak.classification as ClassificationResult.Rejected).reason)
+        val strong = FloatArray(22).apply { this[21] = 1f }
+        val disabled = LeafClassifier.classifyProbabilities(strong, labels, confidence, margin, false)
+        assertFalse(disabled.isAccepted)
+        assertNull(disabled.prediction)
     }
 }

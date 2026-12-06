@@ -121,13 +121,13 @@ constexpr float    DEFAULT_EGGPLANT_STOP_PCT         = 58.0f;
 // and 100% aligned with Firebase RTDB .validate rule (1000 ms <= durationMs <= 15000 ms).
 constexpr uint32_t VALVE_OPEN_SETTLE_MS              = 1000;   // Valve ON -> 1000 ms (1s) lead -> Pump ON
 constexpr uint32_t PUMP_STOP_SETTLE_MS               = 250;    // Pump OFF -> 250 ms pressure relief -> Valve OFF
+constexpr uint32_t PUMP_RUNTIME_GRACE_MS             = 250;    // Independent safety-loop deadline margin
 constexpr uint32_t MIN_VALID_PULSE_MS                = 1000;   // Minimum valid watering pulse (1.0 s)
 constexpr uint32_t DEFAULT_WATER_PULSE_MS            = 4000;   // Default supervised pulse (4.0 s = 4000 ms)
 constexpr uint32_t DEFAULT_MAX_ZONE_PUMP_ON_MS       = 15000;  // Max configurable pulse/session runtime (15.0 s)
 constexpr uint32_t GLOBAL_HARD_MAX_PUMP_ON_MS        = 30000;  // Absolute hardware safety ceiling (30.0 s)
 constexpr uint32_t DEFAULT_SOAK_SETTLE_MS            = 25000;  // 25 s soak settle before re-evaluating soil
 constexpr uint32_t DEFAULT_ZONE_COOLDOWN_MS          = 180000; // 3 min minimum between auto cycles on same zone
-constexpr uint32_t MANUAL_CMD_MAX_TTL_MS             = 60000;  // Reject commands older than 60 s
 
 // ─── Environmental (DHT22 & LDR) Defaults ────────────────────────────────────
 constexpr float    DEFAULT_TEMP_HIGH_C               = 35.0f;
@@ -162,7 +162,7 @@ constexpr uint16_t BEEP_BOOT_ON_MS                   = 150;
 constexpr size_t   EVENT_QUEUE_CAPACITY              = 16;
 constexpr size_t   IRRIGATION_HISTORY_QUEUE_CAPACITY = 16;
 constexpr size_t   PROCESSED_CMD_RING_SIZE           = 12;
-constexpr size_t   CMD_REPORT_QUEUE_CAPACITY         = 8;
+constexpr size_t   CMD_REPORT_QUEUE_CAPACITY         = 24;
 constexpr size_t   INBOUND_CMD_QUEUE_CAPACITY        = 6;
 constexpr uint32_t WIFI_RECONNECT_MIN_MS             = 5000;
 constexpr uint32_t WIFI_RECONNECT_MAX_MS             = 60000;

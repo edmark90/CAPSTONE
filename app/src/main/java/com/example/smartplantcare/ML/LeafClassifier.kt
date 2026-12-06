@@ -29,6 +29,7 @@ class LeafClassifier(context: Context) {
     private val interpreter = ModelLoader.createInterpreter(appContext)
     private val inputSpec: TensorSpec
     private val outputSpec: TensorSpec
+    private var reusableInput: ByteBuffer? = null
 
     init {
         try {
@@ -82,18 +83,20 @@ class LeafClassifier(context: Context) {
     }
 
     /** Pass rotation 0 for images that already have EXIF orientation applied. */
-    fun classify(bitmap: Bitmap, rotationDegrees: Int = 0): Result {
-        return try {
+    fun classify(bitmap: Bitmap, rotationDegrees: Int = 0): Result = synchronized(interpreterLock) {
+        try {
             require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) { "Invalid image" }
             ImageProcessor.qualityIssue(bitmap)?.let { return invalidResult(it) }
-            val input = ImageProcessor.buildModelInput(bitmap, rotationDegrees, inputSpec)
+            val input = ImageProcessor.buildModelInput(bitmap, rotationDegrees, inputSpec, reusableInput)
+            reusableInput = input
             classifyProbabilities(runInference(input), labels, contract.confidenceThresholds,
                 contract.marginThresholds, contract.acceptanceEnabled).also { result ->
                 if (com.example.smartplantcare.BuildConfig.DEBUG) {
                     Log.i(TAG, "model=${contract.modelId} top1=${result.top1Index} score=${result.top1Confidence} " +
                         "margin=${result.margin} requiredConfidence=${contract.confidenceThresholds.getOrNull(result.top1Index)} " +
                         "requiredMargin=${contract.marginThresholds.getOrNull(result.top1Index)} " +
-                        "accepted=${result.isAccepted} reason=${(result.classification as? ClassificationResult.Rejected)?.reason}")
+                        "calibration=${contract.calibrationStatus} accepted=${result.isAccepted} " +
+                        "reason=${(result.classification as? ClassificationResult.Rejected)?.reason}")
                 }
             }
         } catch (e: Exception) {
@@ -156,7 +159,11 @@ class LeafClassifier(context: Context) {
         ): Result {
             if (probabilities.size != ModelConfig.NUM_CLASSES ||
                 probabilities.any { !it.isFinite() || it !in 0f..1f } ||
-                kotlin.math.abs(probabilities.sum() - 1f) > 0.03f
+                kotlin.math.abs(probabilities.sum() - 1f) > 0.03f ||
+                listOfNotNull(confidenceThresholds, marginThresholds).any { thresholds ->
+                    thresholds.size != ModelConfig.NUM_CLASSES ||
+                        thresholds.any { !it.isFinite() || it !in 0f..1.1f }
+                }
             ) {
                 return invalidResult(ClassificationMessages.UNKNOWN_LEAF)
             }
@@ -202,6 +209,7 @@ class LeafClassifier(context: Context) {
                     RejectedReason.LowMargin -> String.format(Locale.US,
                         "The closest results are too similar (difference %.1f percentage points; required %.0f). Retake a photo showing the symptoms clearly.",
                         margin * 100, marginThreshold * 100)
+                    RejectedReason.UncalibratedModel -> ClassificationMessages.UNCALIBRATED_MODEL
                     RejectedReason.UnknownLeaf -> ClassificationMessages.UNKNOWN_LEAF
                 }
             }
@@ -225,7 +233,9 @@ class LeafClassifier(context: Context) {
                     !top1Confidence.isFinite() || top1Confidence !in 0f..1f ||
                     !top2Confidence.isFinite() || top2Confidence !in 0f..1f ||
                     !margin.isFinite() || margin !in 0f..1f -> RejectedReason.UnknownLeaf
-                !acceptanceEnabled -> RejectedReason.UnknownLeaf
+                !acceptanceEnabled -> RejectedReason.UncalibratedModel
+                !confidenceThreshold.isFinite() || confidenceThreshold !in 0f..1.1f ||
+                    !marginThreshold.isFinite() || marginThreshold !in 0f..1.1f -> RejectedReason.UnknownLeaf
                 top1Confidence < confidenceThreshold -> RejectedReason.LowConfidence
                 margin < marginThreshold -> RejectedReason.LowMargin
                 else -> null

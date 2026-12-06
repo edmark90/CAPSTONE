@@ -348,6 +348,8 @@ struct CommandRequest {
   uint32_t    ownershipEpoch = 0;
   uint64_t    createdAtMs    = 0;
   uint64_t    expiresAtMs    = 0;
+  uint8_t     protocolVersion = 0;
+  char        expectedBootId[28] = {0};
 };
 
 struct DiagnosticsMetrics {

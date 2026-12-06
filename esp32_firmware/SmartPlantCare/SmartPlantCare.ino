@@ -341,6 +341,7 @@ void setup() {
 
   // 6. Initialize Irrigation Controller & Diagnostics
   gIrrigation.begin(&gRelays, &gSoil, &gReservoir, &gRainWeather, &gBuzzer, &gEvents);
+  gIrrigation.setBootId(gProvisioning.bootId());
   gDiagnostics.begin();
 
   // Report if previous watering run was interrupted by brownout/watchdog/reset
@@ -404,8 +405,10 @@ void loop() {
                              gEvents,
                              gLcd);
 
+  gIrrigation.setNetworkOnline(WiFi.status() == WL_CONNECTED && gFirebase.isFirebaseAuthenticated() &&
+                               gFirebase.hasVerifiedCloudMeta() &&
+                               uint32_t(nowMs - gFirebase.lastSyncUptimeMs()) < CommandProtocol::TTL_MS);
   serviceCore0InboundMailboxes(nowMs);
-  gIrrigation.setNetworkOnline(gFirebase.isWifiConnected());
   gIrrigation.setOwnershipEpoch(gProvisioning.ownershipEpoch());
   gIrrigation.updateWallClockEpochMs(gFirebase.currentEpochMs());
 

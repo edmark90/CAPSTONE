@@ -164,15 +164,23 @@ fun CameraScreen(
         }
     }
 
-    fun processAndNavigate(bitmap: Bitmap) {
+    fun processAndNavigate(decode: () -> Bitmap, onComplete: () -> Unit = {}) {
         if (isFlashOn) {
             isFlashOn = false
             runCatching { cameraControl?.enableTorch(false) }
         }
-        scanningBitmap = bitmap
-        showScanningAnimation = true
+        isCapturing = true
         coroutineScope.launch {
+            var ownedBitmap: Bitmap? = null
+            var displayed = false
             try {
+                // Assign before returning across the dispatcher boundary. Cancellation
+                // during decoding must not lose ownership of the allocated bitmap.
+                withContext(Dispatchers.IO) { ownedBitmap = decode() }
+                val bitmap = checkNotNull(ownedBitmap)
+                scanningBitmap = bitmap
+                displayed = true
+                showScanningAnimation = true
                 val pipelineResult = withContext(Dispatchers.Default) {
                     val pipeline = InferencePipeline.getInstance(context)
                     pipeline.runPipeline(bitmap, rotationDegrees = 0)
@@ -189,12 +197,7 @@ fun CameraScreen(
                     bitmap = bitmap,
                     rotationDegrees = 0,
                     onAnalyzePhoto = onAnalyzePhoto,
-                    onError = { scanError = it },
-                    onFinishScanning = {
-                        showScanningAnimation = false
-                        scanningBitmap = null
-                        isCapturing = false
-                    }
+                    onError = { scanError = it }
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -202,32 +205,26 @@ fun CameraScreen(
                 android.util.Log.e("CameraScreen", "Processing error", e)
                 scanErrorTitle = "Analysis unavailable"
                 scanError = "Error: ${e.message}"
-                showScanningAnimation = false
+            } finally {
                 scanningBitmap = null
+                showScanningAnimation = false
                 isCapturing = false
+                // Compose may retain a display list past the state change. Once an
+                // image has been displayed, let GC release it after those references
+                // disappear; recycling here races the render thread. A cancelled
+                // decode that never reached the screen can be freed immediately.
+                if (!displayed) ownedBitmap?.let { if (!it.isRecycled) it.recycle() }
             }
-        }
+        }.invokeOnCompletion { onComplete() }
     }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let { selectedUri ->
-            isCapturing = true
-            coroutineScope.launch {
-                try {
-                    val loaded = withContext(Dispatchers.IO) {
-                        ImageProcessor.loadBitmapFromUri(context, selectedUri)
-                    }
-                    processAndNavigate(loaded)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    isCapturing = false
-                    scanErrorTitle = "Unable to load image"
-                    scanError = "Unable to load this image. Choose another photo."
-                }
-            }
+            processAndNavigate(decode = {
+                ImageProcessor.loadBitmapFromUri(context, selectedUri)
+            })
         }
     }
 
@@ -260,7 +257,7 @@ fun CameraScreen(
                     hasFlashUnit = camera.cameraInfo.hasFlashUnit()
                 }
             )
-            // Centered cutout overlay framing the exact square scan zone
+            // Framing guide only; inference retains the full frame, as in training.
             ViewfinderCutoutOverlay(boxSize = boxSize)
         } else {
             Column(
@@ -526,23 +523,13 @@ fun CameraScreen(
                                     object : ImageCapture.OnImageSavedCallback {
                                         override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                             if (!coroutineScope.isActive) { outputFile.delete(); return }
-                                            coroutineScope.launch {
-                                                try {
-                                                    val prepared = withContext(Dispatchers.IO) {
-                                                        ImageProcessor.loadBitmapFromFile(outputFile)
-                                                            ?: throw IllegalArgumentException("Unable to decode capture")
-                                                    }
-                                                    processAndNavigate(prepared)
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch (e: Exception) {
-                                                    android.util.Log.e("CameraScreen", "Error processing capture", e)
-                                                    scanError = "Unable to process capture. Please try again."
-                                                    isCapturing = false
-                                                } finally {
-                                                    outputFile.delete()
-                                                }
-                                            }
+                                            processAndNavigate(
+                                                decode = {
+                                                    ImageProcessor.loadBitmapFromFile(outputFile)
+                                                        ?: throw IllegalArgumentException("Unable to decode capture")
+                                                },
+                                                onComplete = { outputFile.delete() }
+                                            )
                                         }
                                         override fun onError(e: ImageCaptureException) {
                                             outputFile.delete()
@@ -691,22 +678,17 @@ private suspend fun handlePipelineResult(
         com.example.smartplantcare.data.DiseaseResult?,
         ClassificationResult?
     ) -> Boolean,
-    onError: (String) -> Unit,
-    onFinishScanning: () -> Unit
+    onError: (String) -> Unit
 ) {
-    try {
-        val prediction = pipelineResult.predictionResult
-        val classification = pipelineResult.classification
-        if (pipelineResult.isSuccess && prediction != null && classification != null && bitmap != null) {
-            val diseaseInfo = withContext(Dispatchers.IO) { DiseaseRepository.getDiseaseInfo(prediction.className) }
-            if (!onAnalyzePhoto(bitmap, rotationDegrees, prediction, diseaseInfo, classification))
-                onError("Unable to open the result. Please try again.")
-        } else {
-            onError(pipelineResult.message)
-        }
-    } finally {
-        onFinishScanning()
+    val prediction = pipelineResult.predictionResult
+    val classification = pipelineResult.classification
+    if (pipelineResult.isSuccess && prediction != null && classification != null && bitmap != null) {
+        val diseaseInfo = withContext(Dispatchers.IO) { DiseaseRepository.getDiseaseInfo(prediction.className) }
+        val transferred = onAnalyzePhoto(bitmap, rotationDegrees, prediction, diseaseInfo, classification)
+        if (!transferred) onError("Unable to open the result. Please try again.")
+        return
     }
+    onError(pipelineResult.message)
 }
 
 @Composable

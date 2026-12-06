@@ -1,0 +1,131 @@
+SmartPlantCare irrigation reliability changes
+
+Confirmed code-level causes
+1. Android REST submission fell back to Firebase SDK setValue/await. An offline
+   write could survive the user's session. Requests lacked a boot binding and
+   rules accepted stale timestamps and mutable/replayed requests.
+2. Firmware synchronously wrote PROCESSED before uploading controller evidence.
+   Its legacy cleanup fabricated DONE for requests without execution evidence.
+3. The controller coalesced queued reports while Core 0 could own a staged copy.
+   ACK/RUNNING evidence could be overwritten. Firebase result writes and request
+   deletion used separate requests.
+4. Android stored the command ID after the HTTP write completed. A hardware
+   report arriving earlier could be missed, then the UI reset to waiting for ACK.
+   Concurrent REST watchdogs and realtime callbacks could regress snapshots;
+   crop matching and idle snapshots inferred execution without a matching result.
+5. Firmware constructed epoch milliseconds from time(seconds) + millis()%1000.
+   Those clocks have unrelated fractional seconds, corrupting timestamp checks.
+
+Lifecycle and safety contract
+- commandRequests/<UUID> is immutable PENDING intent. commandResults/<UUID> is
+  hardware-authored ACKNOWLEDGED -> RUNNING -> COMPLETED execution evidence.
+  FAILED, CANCELLED and EXPIRED terminate unsuccessful requests. Legacy result
+  names remain readable; incompatible watering requests are rejected.
+- Firebase resolves createdAt and result updatedAt using server timestamps.
+  A fixed 10-second request deadline is never extended by offline delivery.
+  Admission checks boot ID, protocol version, heartbeat, ownership epoch,
+  role, readiness, output enablement, reservoir, rain and active pump state.
+  Firmware independently validates the request and current local safety gates.
+- Accepted watering IDs are persisted before activation; failure to persist
+  prevents watering. Boot IDs use 64 random bits. Reboot always starts OFF and
+  reconciles prior requests as failed/interrupted without inventing completion.
+- Manual duration starts at actual pump activation. The local nonblocking state
+  machine retains valve pre-open and pressure-relief timing. Network loss before
+  starting cancels activation. An already-running pulse remains locally bounded
+  and finishes its selected duration unless a safety condition interrupts it.
+  The independent safety loop enforces target duration + 250ms as a fault limit.
+- Reports are immutable FIFO entries. Completion and request deletion commit
+  atomically. Backpressure reserves execution reports; excess demand cannot
+  overwrite completion evidence. Existing rain/reservoir/soil/Auto logic remains.
+- Firebase SSE replaces routine firmware command polling; bounded REST fallback
+  remains for a failed stream. Core 0 owns all network operations; Core 1 owns
+  timing and relay safety. Android uses realtime results with deadline/recovery
+  probes, persists tracking before submission and reconciles reports monotonically.
+  A timeout means unconfirmed execution, never successful irrigation. A fresh
+  safe OFF snapshot beyond the entire possible execution window can release
+  orphaned tracking without claiming the request completed.
+- Logs include command ID, transition, device uptime/server timestamp, selected
+  duration, measured execution duration and network latency.
+
+Files changed and purpose
+Android iot/IotFirebaseRepository.kt: one-shot online submission, server timestamps,
+  live preflight, protocol fields and listener cleanup; offline SDK fallback removed.
+Android iot/IotModels.kt: readiness contract, timeout limits, monotonic result/snapshot
+  reconciliation, admission guards and safe recovery of unconfirmed tracking.
+Android iot/MyPlantsViewModel.kt: track before sending, durable restart recovery,
+  hardware report handling, command correlation and deadline-based watchdogs.
+MyPlantsDashboard.kt: bind watering to pump/device execution evidence.
+Firmware CommandProtocol.h and CommandStream.*: shared validation and bounded SSE.
+Firmware IrrigationController.*: transitions, FIFO reports, persistent replay guard,
+  cooldown, independent timeout, emergency result reporting and UTC clock repair.
+Firmware FirebaseClientManager.*: command streaming, atomic terminal reporting,
+  boot reconciliation, readiness publishing and UTC clock repair.
+Firmware Models.h/Config.h/SmartPlantCare.ino: protocol/mailbox fields, safety
+  constants and boot/network readiness wiring.
+Firmware ProvisioningPairingManager.cpp/DiagnosticsManager.cpp: stronger boot IDs
+  and updated bench command protocol fields.
+Firebase database.rules.json: immutable admission, freshness, device authority,
+  state transition and ownership/operator/viewer enforcement.
+Android regression tests, firmware tests/native + run-native.ps1, and
+  firebase_backend/tests/irrigation-rules.test.cjs: focused regression coverage.
+
+Obsolete behavior removed
+SDK offline command fallback; deterministic low-entropy command IDs; normal-path
+command polling; per-command PROCESSED writes; 90ms network-worker delay; fabricated
+legacy completion; report coalescing/oldest-report eviction; separate terminal
+cleanup request; competing frequent command-result polling; crop-only execution
+correlation; idle-as-completion inference; redundant duration-validation ternary.
+
+Verified results (2026-12-06)
+- Android assembleDebug, 77 unit tests (0 failures) and lintDebug passed.
+  Lint: 0 errors, 165 warnings, 4 hints. Project warnings remain; this is not a
+  warning-free baseline. Existing Kapt/toolchain warnings also remain.
+- ESP32 PlatformIO build passed: 72,060 bytes static RAM; 1,285,955 bytes flash
+  of the 1,310,720-byte partition (98.1%). Runtime TLS heap remains unmeasured.
+- 24 native controller/stream scenarios passed, including every HTTP chunk
+  boundary within a command event, using production controller/parser sources.
+- 20 Firebase Database Emulator scenarios passed; functions TypeScript build passed.
+- Logs and machine-readable results: tools/irrigation_*.log and
+  tools/irrigation_verification.json. No physical hardware tests were run.
+
+Validation commands (run from repository root unless specified)
+  .\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+  pio run -d esp32_firmware
+  powershell -File esp32_firmware/tests/run-native.ps1 -Zig <path-to-zig.exe>
+  npm --prefix firebase_backend/functions run build
+  cd firebase_backend
+  firebase emulators:exec --project demo-smartplantcare --only database "node tests/irrigation-rules.test.cjs"
+
+This environment's Firebase CLI required Java 21; its Android Studio JBR was
+incomplete. Rules were tested with the cached Database Emulator 4.11.2 jar using
+Java 17, bound to 127.0.0.1:9000. The test installs rules only in its demo namespace
+and requires FIREBASE_DATABASE_EMULATOR_HOST. No production Firebase was accessed.
+SSE behavior follows https://firebase.google.com/docs/database/rest/retrieve-data
+Server timestamp format: https://firebase.google.com/docs/reference/rest/database/
+
+Remaining limitations and physical acceptance tests
+- Code/build/emulator/native verification cannot establish relay timing or sensor
+  protection on the actual ESP32. Measure 4/8/12-second pump ON intervals and
+  pressure relief with a scope/logic analyzer and representative power supply.
+- Test full power loss and soft resets before ACK, during valve opening, while
+  pumping and after pump OFF; verify relays stay OFF until a fresh request or a
+  fresh Auto evaluation. Repeat with old requests present in Firebase.
+- Disconnect WAN and Wi-Fi during each phase, reconnect, restart Android, inject
+  duplicate/out-of-order events, exercise missing ACKs and consecutive cycles,
+  and confirm no replay and prompt UI recovery. Firebase unavailability may delay
+  reporting; it cannot provide immediate cloud status during an outage.
+- Verify reservoir empty/fault/refill during Manual and Auto, current soil
+  thresholds, rain suspension/recovery, Manual/Auto conflicts, emergency stop,
+  pairing, sharing permissions and notifications end to end on the target device.
+- Event reception shares Core 0 with bounded HTTPS operations. Measure actual
+  command/status latency during slow TLS handshakes and background requests.
+  Excessively delayed requests expire safely rather than execute late.
+- Check TLS/SSE heap and task stack high-water marks over a long soak. Firmware
+  flash is close to the existing partition limit; build logs record actual size.
+- Firmware must have a valid synchronized UTC clock. Heartbeat detection has a
+  bounded stale window; a powered-off device cannot report its loss instantly.
+- An interrupted run whose final report never reached Firebase is FAILED/unknown,
+  even if some water flowed. Completion is never fabricated after a reboot.
+- Rules, firmware and Android changes are local and have not been deployed,
+  flashed or exercised against live actuators. Roll out together with outputs
+  safely OFF. Install restrictive rules before enabling the updated clients.

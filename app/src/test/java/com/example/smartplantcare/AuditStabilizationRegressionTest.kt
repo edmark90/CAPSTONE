@@ -78,12 +78,12 @@ class AuditStabilizationRegressionTest {
         val (ack8, done8) = IotDomainLogic.computeCommandTimeouts(8_000L)
         val (ack12, done12) = IotDomainLogic.computeCommandTimeouts(12_000L)
 
-        assertEquals(25_000L, ack4)
-        assertEquals(25_000L, ack8)
-        assertEquals(25_000L, ack12)
-        assertEquals(44_000L, done4)
-        assertEquals(48_000L, done8)
-        assertEquals(52_000L, done12)
+        assertEquals(12_000L, ack4)
+        assertEquals(12_000L, ack8)
+        assertEquals(12_000L, ack12)
+        assertEquals(31_000L, done4)
+        assertEquals(35_000L, done8)
+        assertEquals(39_000L, done12)
         assertTrue(done12 > done8 && done8 > done4)
     }
 

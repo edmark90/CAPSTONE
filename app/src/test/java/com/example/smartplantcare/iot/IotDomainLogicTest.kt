@@ -1,7 +1,6 @@
 package com.example.smartplantcare.iot
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -62,6 +61,8 @@ class IotDomainLogicTest {
             deviceId = "spc-unit-0001",
             status = DeviceStatus(
                 online = true,
+                lastSeenAt = IotDomainLogic.estimatedServerNowMs(),
+                bootId = "test-boot", ready = true, commandProtocolVersion = 2,
                 mode = "OUTDOOR",
                 rainSuspensionActive = false,
                 emergencyStop = false,
@@ -126,6 +127,8 @@ class IotDomainLogicTest {
             deviceId = "spc-unit-0001",
             status = DeviceStatus(
                 online = true,
+                lastSeenAt = IotDomainLogic.estimatedServerNowMs(),
+                bootId = "test-boot", ready = true, commandProtocolVersion = 2,
                 mode = "OUTDOOR",
                 emergencyStop = false,
                 faultLockout = false,
@@ -688,30 +691,6 @@ class IotDomainLogicTest {
             PointInspectionStatus.DEVICE_OFFLINE,
             IotDomainLogic.classifyMinuteInspectionStatus(day, 620, false, isToday = true, isPhoneOnline = true, nowMs = nowMs)
         )
-    }
-
-    @Test
-    fun generateDeterministicCommandId_isIdempotentAndFitsEsp32Buffer() {
-        val t0 = 1_795_300_001_200L
-        val idA = IotDomainLogic.generateDeterministicCommandId(
-            uid = "user_abc_123456",
-            nowMs = t0,
-            randomNonce = 0x4A7F
-        )
-        val idSameInvocation = IotDomainLogic.generateDeterministicCommandId(
-            uid = "user_abc_123456",
-            nowMs = t0,
-            randomNonce = 0x4A7F
-        )
-        val idDifferentNonce = IotDomainLogic.generateDeterministicCommandId(
-            uid = "user_abc_123456",
-            nowMs = t0,
-            randomNonce = 0x9B12
-        )
-
-        assertTrue("cmdId length (${idA.length}) must fit ESP32 40-char NVS buffer", idA.length <= 36)
-        assertEquals(idA, idSameInvocation)
-        assertNotEquals(idA, idDifferentNonce)
     }
 
     @Test

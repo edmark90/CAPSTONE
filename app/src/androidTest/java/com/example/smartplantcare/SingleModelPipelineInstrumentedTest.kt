@@ -10,6 +10,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.smartplantcare.ML.ImageProcessor
 import com.example.smartplantcare.ML.InferencePipeline
 import com.example.smartplantcare.ML.LeafClassifier
+import com.example.smartplantcare.ML.ModelLoader
+import com.example.smartplantcare.data.ClassificationResult
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import org.junit.Assert.*
@@ -19,6 +23,94 @@ import org.junit.runner.RunWith
 /** Exercises model loading, Android preprocessing and the shared scan paths, not accuracy. */
 @RunWith(AndroidJUnit4::class)
 class SingleModelPipelineInstrumentedTest {
+    @Test
+    fun largePhotoGeometryMatchesNotebookForModernAndLegacyDecoders() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = Bitmap.createBitmap(2001, 1334, Bitmap.Config.ARGB_8888)
+        source.eraseColor(Color.GREEN)
+        val file = File.createTempFile("thumbnail-geometry-", ".jpg", context.cacheDir)
+        try {
+            file.outputStream().use { assertTrue(source.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+            val legacy = ImageProcessor.decodeSampled { file.inputStream() }
+            try {
+                assertEquals(1600, legacy.width)
+                assertEquals(1067, legacy.height)
+            } finally { legacy.recycle() }
+            for (orientation in listOf(1, 6, 7)) {
+                ExifInterface(file.absolutePath).apply {
+                    setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
+                    saveAttributes()
+                }
+                val camera = ImageProcessor.loadBitmapFromFile(file)!!
+                val gallery = ImageProcessor.loadBitmapFromUri(context, Uri.fromFile(file))
+                try {
+                    assertEquals(if (orientation == 1) 1600 else 1067, camera.width)
+                    assertEquals(if (orientation == 1) 1067 else 1600, camera.height)
+                    assertTrue("Camera and gallery must decode identical pixels", camera.sameAs(gallery))
+                } finally { camera.recycle(); gallery.recycle() }
+            }
+        } finally { source.recycle(); file.delete() }
+    }
+
+    @Test
+    fun reusedInputBuffersAndConcurrentScansPreserveScoresAndAcceptance() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val assets = instrumentation.context.assets
+        val bitmaps = listOf("class_00.png", "class_21.png").map { name ->
+            assets.open("ml_parity/$name").use { BitmapFactory.decodeStream(it) }!!
+        }
+        val classifier = LeafClassifier(context)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val expected = bitmaps.map { classifier.classify(it) }
+            val jobs = (0 until 12).map { index ->
+                executor.submit<LeafClassifier.Result> { classifier.classify(bitmaps[index % 2]) }
+            }
+            jobs.forEachIndexed { index, job ->
+                val result = job.get(30, TimeUnit.SECONDS)
+                val reference = expected[index % 2]
+                assertArrayEquals(reference.probabilities, result.probabilities, 0f)
+                assertEquals(reference.isAccepted, result.isAccepted)
+                assertEquals(reference.prediction, result.prediction)
+                assertFalse(bitmaps[index % 2].isRecycled)
+            }
+        } finally {
+            executor.shutdownNow()
+            executor.awaitTermination(30, TimeUnit.SECONDS)
+            classifier.cleanup()
+            bitmaps.forEach { it.recycle() }
+        }
+    }
+
+    @Test
+    fun bufferReusePreservesEveryRgbValueAndReturnsIndependentResults() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ModelLoader.createInterpreter(context).use { interpreter ->
+            val tensor = interpreter.getInputTensor(0)
+            val params = tensor.quantizationParams()
+            val spec = LeafClassifier.TensorSpec(tensor.dataType(), tensor.shape(), params.scale, params.zeroPoint)
+            val bitmap = Bitmap.createBitmap(3, 2, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.setPixels(intArrayOf(Color.RED, Color.GREEN, Color.BLUE, Color.WHITE, Color.BLACK,
+                    Color.rgb(12, 34, 56)), 0, 3, 0, 0, 3, 2)
+                val first = ImageProcessor.buildModelInput(bitmap, 0, spec)
+                val expected = FloatArray(first.asFloatBuffer().remaining())
+                first.asFloatBuffer().get(expected)
+                bitmap.eraseColor(Color.BLUE)
+                val reused = ImageProcessor.buildModelInput(bitmap, 0, spec, first)
+                assertSame(first, reused)
+                val values = reused.asFloatBuffer()
+                while (values.hasRemaining()) {
+                    assertEquals(0f, values.get(), 0f)
+                    assertEquals(0f, values.get(), 0f)
+                    assertEquals(1f, values.get(), 0f)
+                }
+                assertTrue("The previous snapshot must retain its red channel", expected[0] > 0.9f)
+            } finally { bitmap.recycle() }
+        }
+    }
+
     @Test
     fun fileAndGalleryHonorAllEightExifOrientations() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

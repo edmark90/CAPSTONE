@@ -81,8 +81,21 @@ object ImageProcessor {
         require(width > 0 && height > 0) { "Invalid or unsupported image" }
         val edge = maxOf(width, height)
         if (edge <= MAX_DECODE_EDGE) return intArrayOf(width, height)
-        val ratio = MAX_DECODE_EDGE.toDouble() / edge
-        return intArrayOf(maxOf(1, (width * ratio).toInt()), maxOf(1, (height * ratio).toInt()))
+        // Pillow thumbnail chooses the integer size with the closest aspect ratio;
+        // flooring both dimensions changes 6000x4000 into 1600x1066 instead of 1600x1067.
+        val aspect = width.toDouble() / height
+        fun nearestAspect(value: Double, error: (Int) -> Double): Int =
+            listOf(floor(value).toInt(), kotlin.math.ceil(value).toInt())
+                .minBy { error(it) }.coerceAtLeast(1)
+        return if (width >= height) {
+            intArrayOf(MAX_DECODE_EDGE, nearestAspect(MAX_DECODE_EDGE / aspect) {
+                if (it == 0) 0.0 else kotlin.math.abs(aspect - MAX_DECODE_EDGE.toDouble() / it)
+            })
+        } else {
+            intArrayOf(nearestAspect(MAX_DECODE_EDGE * aspect) {
+                kotlin.math.abs(aspect - it.toDouble() / MAX_DECODE_EDGE)
+            }, MAX_DECODE_EDGE)
+        }
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
@@ -93,7 +106,7 @@ object ImageProcessor {
         decoder.setTargetSize(size[0], size[1])
     }
 
-    private fun decodeSampled(openStream: () -> InputStream?): Bitmap {
+    internal fun decodeSampled(openStream: () -> InputStream?): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val headerStream = openStream() ?: throw IllegalArgumentException("Unable to open image")
         headerStream.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -105,19 +118,40 @@ object ImageProcessor {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
         }
-        return openStream()?.use { BitmapFactory.decodeStream(it, null, options) }
+        val decoded = openStream()?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: throw IllegalArgumentException("Invalid or unsupported image")
+        // The legacy decoder samples in powers of two. Return the same target
+        // geometry as the notebook/modern decoder, rather than a smaller rectangle.
+        val target = decodedDimensions(bounds.outWidth, bounds.outHeight)
+        return try {
+            if (decoded.width == target[0] && decoded.height == target[1]) decoded else {
+                Bitmap.createScaledBitmap(decoded, target[0], target[1], true)
+                    .also { if (it !== decoded) decoded.recycle() }
+            }
+        } catch (e: Throwable) {
+            decoded.recycle()
+            throw e
+        }
     }
 
     /** RGB [0,1], full image, TF half-pixel bilinear in float before quantization.
      * The model owns the ONLY MobileNetV2 [-1,1] normalization. */
-    fun buildModelInput(source: Bitmap, rotationDegrees: Int, inputSpec: LeafClassifier.TensorSpec): ByteBuffer {
+    fun buildModelInput(
+        source: Bitmap, rotationDegrees: Int, inputSpec: LeafClassifier.TensorSpec,
+        reusableBuffer: ByteBuffer? = null
+    ): ByteBuffer {
         val oriented = orientBitmap(source, rotationDegrees)
         var temporary: Bitmap? = null
         try {
             val argb = ensureArgb8888(oriented, recycleSource = false)
             if (argb !== oriented) temporary = argb
-            val buffer = allocateInputBuffer(inputSpec.dataType)
+            val requiredBytes = ModelConfig.INPUT_WIDTH * ModelConfig.INPUT_HEIGHT * ModelConfig.CHANNELS *
+                if (inputSpec.dataType == DataType.FLOAT32) 4 else 1
+            val buffer = reusableBuffer?.also {
+                require(it.isDirect && it.capacity() == requiredBytes && !it.isReadOnly) { "Invalid input buffer" }
+                it.clear()
+                it.order(ByteOrder.nativeOrder())
+            } ?: allocateInputBuffer(inputSpec.dataType)
             fillInputBuffer(argb, buffer, inputSpec)
             buffer.rewind()
             return buffer

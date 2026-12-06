@@ -377,8 +377,10 @@ void DiagnosticsManager::processCliLine(
     if (wallEpochMs == 0ULL) {
       Serial.println(F("[CLI] Clock not yet synced; wait for Wi-Fi/NTP before running CLI water."));
     }
+    req.protocolVersion = CommandProtocol::VERSION;
+    snprintf(req.expectedBootId, sizeof(req.expectedBootId), "%s", provisioning.bootId());
     req.createdAtMs = wallEpochMs;
-    req.expiresAtMs = (wallEpochMs > 0ULL) ? (wallEpochMs + 30000ULL) : 0ULL;
+    req.expiresAtMs = (wallEpochMs > 0ULL) ? (wallEpochMs + CommandProtocol::TTL_MS) : 0ULL;
     irrigation.handleCommand(
         req, nowMs, wallEpochMs, provisioning.ownershipEpoch(), ioConfig, provisioning.ownershipState());
   } else if (strcmp(cmd, "stop") == 0) {
@@ -393,8 +395,10 @@ void DiagnosticsManager::processCliLine(
     if (wallEpochMs == 0ULL) {
       Serial.println(F("[CLI] Clock not yet synced; wait for Wi-Fi/NTP before running CLI water."));
     }
+    req.protocolVersion = CommandProtocol::VERSION;
+    snprintf(req.expectedBootId, sizeof(req.expectedBootId), "%s", provisioning.bootId());
     req.createdAtMs = wallEpochMs;
-    req.expiresAtMs = (wallEpochMs > 0ULL) ? (wallEpochMs + 30000ULL) : 0ULL;
+    req.expiresAtMs = (wallEpochMs > 0ULL) ? (wallEpochMs + CommandProtocol::TTL_MS) : 0ULL;
     irrigation.handleCommand(
         req, nowMs, wallEpochMs, provisioning.ownershipEpoch(), ioConfig, provisioning.ownershipState());
   } else if (strcmp(cmd, "estop") == 0) {

@@ -181,10 +181,8 @@ void ProvisioningPairingManager::begin(RuntimeConfig& ioConfig) {
   snprintf(wifiPassword_, sizeof(wifiPassword_), "%s", pass.c_str());
   snprintf(setupApSsid_, sizeof(setupApSsid_), "SPC-SETUP-%s", deviceId_);
 
-  uint32_t randSuffix = esp_random() & 0xFFFFu;
-  snprintf(bootId_, sizeof(bootId_), "b%04X-%lu",
-           static_cast<unsigned int>(randSuffix),
-           static_cast<unsigned long>(millis()));
+  snprintf(bootId_, sizeof(bootId_), "b%08lX%08lX",
+           static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()));
 
   ownershipState_ = static_cast<OwnershipState>(
       prefs_.getUChar("ownState", static_cast<uint8_t>(OwnershipState::UNCLAIMED)));

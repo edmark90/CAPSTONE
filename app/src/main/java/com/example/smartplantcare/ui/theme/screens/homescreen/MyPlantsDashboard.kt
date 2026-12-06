@@ -574,9 +574,10 @@ internal fun MyPlantsDashboardScreen(
                                 !isDeviceOnline -> "Device offline"
                                 else -> baseLockReason
                             }
-                            val isZoneWatering = isDeviceOnline && status.isActivelyIrrigating && status.activeValve == zone.slug
+                            val isZoneWatering = isDeviceOnline && (IotDomainLogic.isHardwareWateringZone(snapshot, zone.slug) ||
+                                (uiState.pendingCommandPhase == PendingCommandPhase.EXECUTING && uiState.pendingWaterCrop == zone.slug))
                             val isZoneSoaking = isDeviceOnline && status.isInSoakSettle && status.activeValve == zone.slug
-                            val isZoneStarting = isDeviceOnline && !status.isActivelyIrrigating && uiState.pendingWaterCrop == zone.slug
+                            val isZoneStarting = isDeviceOnline && !isZoneWatering && uiState.pendingWaterCrop == zone.slug
                             val zoneCommandPhase = if (uiState.pendingWaterCrop == zone.slug) {
                                 uiState.pendingCommandPhase
                             } else {
@@ -1105,14 +1106,14 @@ private fun ProCropZoneCard(
         PendingCommandPhase.SUBMITTING -> "Sending"
         PendingCommandPhase.SENT_WAITING_ACK -> "Connecting"
         PendingCommandPhase.ACKNOWLEDGED -> "Starting"
-        PendingCommandPhase.EXECUTING -> "Starting"
+        PendingCommandPhase.EXECUTING -> "Watering"
         PendingCommandPhase.IDLE -> "Starting"
     }
     val phaseButtonLabel = when (pendingCommandPhase) {
         PendingCommandPhase.SUBMITTING -> "Sending..."
         PendingCommandPhase.SENT_WAITING_ACK -> "Connecting..."
         PendingCommandPhase.ACKNOWLEDGED -> "Starting..."
-        PendingCommandPhase.EXECUTING -> "Starting water..."
+        PendingCommandPhase.EXECUTING -> "Watering..."
         PendingCommandPhase.IDLE -> "Starting..."
     }
 

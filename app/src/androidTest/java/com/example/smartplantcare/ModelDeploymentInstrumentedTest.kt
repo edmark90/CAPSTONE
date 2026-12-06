@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ModelDeploymentInstrumentedTest {
     @Test
-    fun matchingBundleCanAcceptAKnownLeafUsingRealInference() = runBlocking {
+    fun enabledBundleAcceptsAKnownLeafThroughTheRealScanner() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val file = File.createTempFile("deployed-leaf-", ".png", context.cacheDir)
@@ -27,8 +27,11 @@ class ModelDeploymentInstrumentedTest {
             val result = InferencePipeline.getInstance(context).runPipelineFromUri(context, Uri.fromFile(file))
             assertNotNull("Model failed to initialize: ${result.message}", result.classification)
             assertTrue(result.message, result.classification is ClassificationResult.Accepted)
+            val classification = result.classification as ClassificationResult.Accepted
+            assertEquals("Chili_Bacterial_Spot", classification.top1ClassName)
+            assertTrue(classification.top1Confidence >= 0.8f)
+            assertTrue(result.isSuccess)
             assertEquals("Chili_Bacterial_Spot", result.predictionResult!!.className)
-            assertTrue(result.predictionResult!!.confidence >= 0.8f)
         } finally { file.delete() }
     }
 
@@ -41,9 +44,10 @@ class ModelDeploymentInstrumentedTest {
         assumeTrue("Specified cached upload is unavailable", file.isFile)
         val result = InferencePipeline.getInstance(context).runPipelineFromUri(context, Uri.fromFile(file))
         assertNotNull("The scanner did not start: ${result.message}", result.classification)
-        assertTrue("The recent uploaded leaf was rejected: ${result.message}", result.isSuccess)
-        Log.i("ModelDeployment", "Recent user-upload result: ${result.predictionResult?.className} " +
-            "score=${result.predictionResult?.confidence}")
+        assertTrue("The known cached upload should pass its existing score checks: ${result.message}", result.isSuccess)
+        assertNotNull(result.predictionResult)
+        Log.i("ModelDeployment", "Recent user-upload candidate: ${result.classification?.top1ClassName} " +
+            "score=${result.classification?.top1Confidence}")
         Unit
     }
 }

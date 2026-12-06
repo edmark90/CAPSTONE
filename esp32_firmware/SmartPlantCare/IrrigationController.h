@@ -11,6 +11,7 @@
 #include <string.h>
 #include "BuzzerManager.h"
 #include "Config.h"
+#include "CommandProtocol.h"
 #include "EventNotificationManager.h"
 #include "Models.h"
 #include "RainWeatherManager.h"
@@ -21,14 +22,14 @@
 struct CommandExecutionReport {
   bool     hasReport     = false;
   char     commandId[40] = {0};
-  char     state[16]     = {0};  // ACCEPTED, REJECTED, RUNNING, DONE, ABORTED
+  char     state[16]     = {0};
   char     reason[80]    = {0};
   uint32_t updatedAtMs   = 0;
+  uint32_t executionDurationMs = 0;
+  uint32_t ownershipEpoch = 0;
 
   bool isTerminal() const {
-    return strcmp(state, "DONE") == 0 ||
-           strcmp(state, "REJECTED") == 0 ||
-           strcmp(state, "ABORTED") == 0;
+    return CommandProtocol::isTerminal(state);
   }
 };
 
@@ -60,6 +61,7 @@ class IrrigationController {
                      OwnershipState ownershipState);
 
   void triggerEmergencyStop(const char* reason);
+  void setBootId(const char* bootId) { snprintf(bootId_, sizeof(bootId_), "%s", bootId); }
   bool clearEmergencyStop();
 
   IrrigationState state() const { return state_; }
@@ -117,7 +119,7 @@ class IrrigationController {
 
  private:
   void loadProcessedCommandsFromNvs();
-  void persistProcessedCommandSlot(size_t slotIdx, const char* commandId, size_t nextHead);
+  bool persistProcessedCommandSlot(size_t slotIdx, const char* commandId, size_t nextHead);
   void updateRtcActiveBreadcrumb(bool active, CropZoneId zone, bool isManual);
   void checkRtcInterruptedBreadcrumb();
   void enqueueIrrigationHistory(uint32_t nowMs,
@@ -183,6 +185,9 @@ class IrrigationController {
   CropZoneId                bootInterruptedZone_      = CropZoneId::NONE;
   char                      lastAbortReason_[80]      = "NONE";
   bool                      networkOnline_            = false;
+  char                      bootId_[28]               = {0};
+  uint64_t                  activeCommandExpiresAtMs_ = 0;
+  uint32_t                  lastActuatorOffAtMs_      = 0;
   uint32_t                  ownershipEpoch_           = 0;
 
   char                      processedCmdIds_[Config::PROCESSED_CMD_RING_SIZE][40] = {{0}};

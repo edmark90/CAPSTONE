@@ -10,6 +10,7 @@ import com.google.firebase.database.ValueEventListener
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
@@ -31,6 +32,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.security.SecureRandom
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -289,7 +291,10 @@ class IotFirebaseRepository {
             }
         }
         ref.addValueEventListener(listener)
-        awaitClose { ref.removeEventListener(listener) }
+        awaitClose {
+            ref.removeEventListener(listener)
+            ref.keepSynced(false)
+        }
     }
 
     suspend fun fetchUserRevocationsViaRest(uid: String): Result<List<AccessRevocationEvent>> = runCatching {
@@ -1121,86 +1126,70 @@ class IotFirebaseRepository {
         }
     }
 
-    /**
-     * Submits a remote irrigation/safety command with strict idempotency & duplicate-execution protection:
-     * 1. Pre-generates ONE deterministic [cmdId] (<=36 chars for ESP32 NVS ring buffer).
-     * 2. Attempts fast authenticated REST PUT first.
-     * 3. On transport uncertainty, verifies `/commandResults/{cmdId}` & `/commandRequests/{cmdId}` BEFORE
-     *    attempting SDK fallback on the exact same [cmdId], so a command can NEVER execute twice!
-     */
+    /** Sends once over HTTPS. Execution requests must never enter the SDK offline write queue. */
     suspend fun sendCommand(
         deviceId: String,
         type: String,
         requestedByUid: String,
         ownershipEpoch: Long,
         cropSlug: String? = null,
-        durationMs: Long? = null
+        durationMs: Long? = null,
+        expectedBootId: String = "",
+        expiresAtMs: Long? = null,
+        commandId: String = UUID.randomUUID().toString()
     ): Result<String> = runCatching {
+        val statusResponse = executeAuthenticatedRest("GET", "/devices/$deviceId/status.json", requireAuth = true)
+        check(statusResponse.code in 200..299) { "Cannot verify device availability" }
+        val status = JSONObject(statusResponse.body)
+        val bootId = status.optString("bootId")
+        if (type == "WATER_CROP") {
+            check(status.optBoolean("online") && status.optBoolean("ready") &&
+                status.optInt("commandProtocolVersion") == IotDomainLogic.COMMAND_PROTOCOL_VERSION &&
+                bootId.isNotBlank() && bootId == expectedBootId &&
+                IotDomainLogic.estimatedServerNowMs() - status.optLong("lastSeenAt") in 0..IotDomainLogic.COMMAND_TTL_MS
+            ) { "Device offline, restarting, or not ready. Refresh before watering." }
+        }
         val now = IotDomainLogic.estimatedServerNowMs()
-        val expiresAt = now + IotDomainLogic.COMMAND_TTL_MS
-        val cmdId = IotDomainLogic.generateDeterministicCommandId(
-            uid = requestedByUid,
-            nowMs = now,
-            randomNonce = SecureRandom().nextInt(0x10000)
-        )
-        val clampedDur = durationMs?.let { IotDomainLogic.clampPulseDurationMs(it) }
-
-        val jsonPayload = JSONObject().apply {
+        val deadline = expiresAtMs ?: (now + IotDomainLogic.COMMAND_TTL_MS)
+        check(deadline > now) { "Request expired while checking device availability" }
+        val payload = JSONObject().apply {
             put("type", type)
             put("state", "PENDING")
+            put("protocolVersion", IotDomainLogic.COMMAND_PROTOCOL_VERSION)
+            put("expectedBootId", bootId)
             put("requestedByUid", requestedByUid)
             put("ownershipEpoch", ownershipEpoch)
-            put("createdAt", now)
-            put("expiresAt", expiresAt)
+            put("createdAt", JSONObject().put(".sv", "timestamp"))
+            // Keep the original deadline: resolving createdAt later must not rejuvenate an offline request.
+            put("expiresAt", deadline)
             if (!cropSlug.isNullOrBlank()) put("crop", cropSlug)
-            if (clampedDur != null) put("durationMs", clampedDur)
+            durationMs?.let { put("durationMs", IotDomainLogic.clampPulseDurationMs(it)) }
         }
-
-        val restDelivered = runCatching {
-            val resp = executeAuthenticatedRest(
-                method = "PUT",
-                pathWithJsonAndOptionalQuery = "/devices/$deviceId/commandRequests/$cmdId.json",
-                jsonBody = jsonPayload.toString(),
-                requireAuth = true
-            )
-            Log.d(TAG, "sendCommand(REST, type=$type, id=$cmdId): HTTP ${resp.code} in ${resp.durationMs}ms")
-            resp.code in 200..299
-        }.getOrDefault(false)
-
-        if (restDelivered) {
-            return@runCatching cmdId
+        val response = runCatching {
+            executeAuthenticatedRest("PUT", "/devices/$deviceId/commandRequests/$commandId.json",
+                payload.toString(), requireAuth = true)
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            null
         }
-
-        // Transport uncertain (e.g. read timeout after server commit): check if server already recorded it!
-        val alreadyOnServer = runCatching {
-            val checkRes = executeAuthenticatedRest("GET", "/devices/$deviceId/commandResults/$cmdId.json")
-            val hasRes = checkRes.code in 200..299 && checkRes.body.trim().let { it.isNotEmpty() && it != "null" }
-            if (hasRes) true else {
-                val checkReq = executeAuthenticatedRest("GET", "/devices/$deviceId/commandRequests/$cmdId.json")
-                checkReq.code in 200..299 && checkReq.body.trim().let { it.isNotEmpty() && it != "null" }
+        Log.i("SpcCmdDiag", "PENDING cmd=$commandId at=$now boot=$bootId http=${response?.code} durationMs=$durationMs")
+        if (response != null && response.code !in 200..299) {
+            val result = fetchCommandResultViaRest(deviceId, commandId)
+            val request = runCatching {
+                executeAuthenticatedRest("GET", "/devices/$deviceId/commandRequests/$commandId.json")
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                null
             }
-        }.getOrDefault(false)
-
-        if (alreadyOnServer) {
-            return@runCatching cmdId
+            if (result.isFailure || request == null || request.code !in 200..299) return@runCatching commandId
+            check(result.getOrNull() != null || request.body.trim() != "null") {
+                "Command rejected by server (${response.code})"
+            }
         }
-
-        // Safe fallback using the EXACT SAME deterministic cmdId
-        val payload = mutableMapOf<String, Any>(
-            "type" to type,
-            "state" to "PENDING",
-            "requestedByUid" to requestedByUid,
-            "ownershipEpoch" to ownershipEpoch,
-            "createdAt" to now,
-            "expiresAt" to expiresAt
-        )
-        if (!cropSlug.isNullOrBlank()) payload["crop"] = cropSlug
-        if (clampedDur != null) payload["durationMs"] = clampedDur
-
-        rootRef.child("devices").child(deviceId).child("commandRequests").child(cmdId)
-            .setValue(payload)
-            .await()
-        cmdId
+        // A lost HTTP response is uncertain delivery; retain this ID and await device evidence.
+        commandId
+    }.onFailure { error ->
+        if (error is CancellationException) throw error
     }
 
     suspend fun updateDeviceConfig(deviceId: String, config: DeviceConfig): Result<Unit> = runCatching {
@@ -2432,6 +2421,8 @@ class IotFirebaseRepository {
             online = s.child("online").asBool(false),
             lastSeenAt = s.child("lastSeenAt").asLong(0L),
             bootId = s.child("bootId").asStr(""),
+            ready = s.child("ready").asBool(false),
+            commandProtocolVersion = s.child("commandProtocolVersion").asInt(0),
             firmwareVersion = s.child("firmwareVersion").asStr(meta.firmwareVersion),
             ipAddress = s.child("ipAddress").asStr(""),
             wifiRssi = s.child("wifiRssi").asInt(-127),
@@ -2729,6 +2720,8 @@ class IotFirebaseRepository {
             online = s.bool("online", false),
             lastSeenAt = s.lng("lastSeenAt", 0L),
             bootId = s.str("bootId", ""),
+            ready = s.bool("ready", false),
+            commandProtocolVersion = s.intVal("commandProtocolVersion", 0),
             firmwareVersion = s.str("firmwareVersion", meta.firmwareVersion),
             ipAddress = s.str("ipAddress", ""),
             wifiRssi = s.intVal("wifiRssi", -127),

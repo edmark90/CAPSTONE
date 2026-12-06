@@ -33,6 +33,7 @@ class ModelParityInstrumentedTest {
         val outputAtol = manifest.getDouble("output_atol").toFloat()
         val timings = mutableListOf<Double>()
         var maxInputDifference = 0f
+        var maxOutputDifference = 0f
         ModelLoader.createInterpreter(context).use { interpreter ->
             val tensor = interpreter.getInputTensor(0)
             val params = tensor.quantizationParams()
@@ -73,6 +74,8 @@ class ModelParityInstrumentedTest {
                         }
                     }
                     for (c in values.indices) {
+                        maxOutputDifference = maxOf(maxOutputDifference,
+                            kotlin.math.abs(reference.getDouble(c).toFloat() - values[c]))
                         assertEquals("Python/Android probability mismatch", reference.getDouble(c).toFloat(), values[c], outputAtol)
                         if (keras != null) assertEquals("Keras/Android probability mismatch", keras.getDouble(c).toFloat(), values[c],
                             manifest.optDouble("keras_output_atol", outputAtol.toDouble()).toFloat())
@@ -88,5 +91,6 @@ class ModelParityInstrumentedTest {
         assertTrue("RGB/resize/normalization mismatch: max difference=$maxInputDifference, allowed=$inputAtol", maxInputDifference <= inputAtol)
         timings.sort()
         Log.i("ModelParity", "Android warm invoke median=${timings[timings.size / 2]}ms p95=${timings[(timings.size * .95).toInt()]}ms")
+        Log.i("ModelParity", "maxInputDifference=$maxInputDifference maxOutputDifference=$maxOutputDifference")
     }
 }
