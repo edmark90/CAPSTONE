@@ -1,3 +1,85 @@
+Follow-up investigation and fixes (2026-12-06)
+
+Previous command IDs/TTL, boot binding, NVS replay guard, FIFO execution reports,
+atomic terminal cleanup, SSE and network-core isolation were verified and retained.
+The existing 20 RTDB emulator scenarios pass without changing database rules.
+
+Remaining root causes and targeted changes
+- IotModels.kt let a later upload timestamp resurrect a terminal command's pump
+  snapshot; MyPlantsDashboard.kt also treated sticky EXECUTING tracking as current
+  watering. Matching terminal evidence now wins, stale/cache/offline status cannot
+  show active watering, and terminal results clear the disconnected-unknown flag
+  in MyPlantsViewModel.kt. An OFF snapshot does not invent successful completion.
+- Relay shutoff still depended on the same loop as synchronous sensor calls and
+  serial work. RelayController.h/.cpp now use one monotonic ESP timer, armed at
+  pump GPIO activation before serial output, to stop the pump and close valves
+  after the existing 250ms relief interval. Critical sections and cutoff latches
+  prevent periodic GPIO reassertion from reenergizing outputs. Timer start failure
+  leaves outputs OFF; relief scheduling failure closes valves safely.
+  IrrigationController.h/.cpp consume actual cutoff time and preserve all safety
+  gates, the 1s valve pre-open, Auto moisture stop, and manual duration semantics.
+- A brief offline/reconnect interval within the 10s TTL could retain a pre-start
+  request. Connection recovery now sets a minimum creation timestamp; old requests
+  expire and pre-pump manual runs cancel immediately on observed connection loss.
+  Active pumping remains locally bounded through a network outage.
+- Firmware coalesced distinct unsent irrigation lifecycle events. They now retain
+  individual IDs. IDs use boot + sequence within the device path, preventing long
+  names from truncating the unique suffix in the fixed-size buffer.
+- Android/backend advisory cooldowns suppressed repeated cycles. Start/completion
+  events now deduplicate by event ID, without advisory cooldown. The backend
+  onDeviceEventCreated trigger explicitly targets asia-southeast1, uses high
+  priority data-only messages for lifecycle events, includes device name and
+  resolves the owner even without its redundant ACL member entry.
+  Existing token registration/rotation/pruning, notification permission request,
+  high-importance channel and shared FCM/foreground event ledger were verified.
+- BotanicalReferenceUi.kt forced four climate readings into narrow equal cells.
+  It now reflows to 4/2/1 columns using available width and font scale, preserves
+  existing colors/cards/icons, shows Temperature in full, removes value ellipses,
+  reuses sensorPercentageText, and consistently represents light as a percentage.
+
+Validation for this follow-up
+- Android build + 80 unit tests: PASS, 0 failures. Lint: PASS, 0 errors,
+  166 warnings and 4 hints (existing project warnings remain).
+- 3 Android emulator UI tests: PASS. Climate cases include 280/320/600dp,
+  font scales 1.0/1.6/2.0, live and unavailable readings. Painted line bounds and
+  ellipsizing are checked directly; paragraph maximum width is not glyph width.
+- 33 native scenarios: PASS, compiling production controller, relay driver,
+  event queue and stream parser. Includes exact simulated 4/8/12s pulses while
+  the main loop is stalled, 250ms relief, timer failures, offline/reconnect/reboot,
+  safety aborts, event ID uniqueness, and duplicate/ordered command evidence.
+- Firebase rules emulator: 20 scenarios PASS. Functions TypeScript build: PASS.
+  Production FCM trigger with mocked RTDB/messaging: PASS for region, recipients,
+  repeated cycles, duplicate events, priority, ownership and advisory cooldown.
+- ESP32 build: PASS; static RAM 72,140 bytes; flash 1,287,535 / 1,310,720 bytes
+  (98.2%). Compared with the recorded prior build: +80 static RAM bytes and
+  +1,580 flash bytes. No new production dependency, polling loop, listener or task.
+- Evidence: tools/irrigation_followup_*.log and tools/irrigation_verification.json.
+  Native tests/adapters, Android unit/UI tests and backend notification tests
+  were updated alongside the production files above; compiled Functions JS/maps
+  were regenerated from TypeScript.
+
+Remaining physical and deployment acceptance
+No ESP32 was flashed, no actuators were exercised, and no production Firebase
+or FCM delivery was tested. Deploy the Android/firmware/backend changes together
+with outputs safely OFF; verify the Singapore trigger is active. Measure real
+4/8/12s pump GPIO/relay/flow intervals and valve pre-open/relief under sensor,
+TLS/network and serial load. ESP timer task scheduling/flash contention and
+mechanical relay latency still need physical measurement. Exercise WAN/Wi-Fi loss,
+brief reconnects, reboots in every phase, fresh-command admission, reservoir/rain/
+emergency stops and UI recovery. Heartbeat detection has a bounded stale window;
+a device cannot report an undetected outage immediately. Verify real account
+tokens, permissions, user channel settings, duplicates and FCM delivery with the
+app foreground, background and normally terminated. Cloud outages can delay
+execution evidence; never infer completion. Flash headroom remains limited.
+
+References checked: Firebase RTDB trigger region scoping and FCM priority:
+https://firebase.google.com/docs/functions/database-events
+https://firebase.google.com/docs/cloud-messaging/android-message-priority
+ESP timer callback scheduling and latency:
+https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/system/esp_timer.html
+
+Prior investigation record (historical results follow)
+---------------------------------------------------
 SmartPlantCare irrigation reliability changes
 
 Confirmed code-level causes

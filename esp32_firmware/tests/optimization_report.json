@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-06",
+  "baseline": {
+    "flash_bytes": 1287535,
+    "flash_partition_bytes": 1310720,
+    "static_ram_bytes": 72140,
+    "native_scenarios_passed": 33
+  },
+  "optimized": {
+    "flash_bytes": 1277487,
+    "flash_partition_bytes": 1310720,
+    "static_ram_bytes": 71916,
+    "native_scenarios_passed": 33
+  },
+  "reduction": {
+    "flash": {
+      "bytes": 10048,
+      "percent": 0.7804
+    },
+    "static_ram": {
+      "bytes": 224,
+      "percent": 0.3105
+    }
+  },
+  "production_files_modified": [
+    "EventNotificationManager.cpp",
+    "EventNotificationManager.h",
+    "FirebaseClientManager.cpp",
+    "IrrigationController.cpp",
+    "IrrigationController.h",
+    "JsonNumber.h",
+    "Models.h",
+    "RootCaBundle.h"
+  ],
+  "optimizations": [
+    "One inline constexpr CA bundle instead of two identical linked copies; all certificate bytes retained.",
+    "Removed write-only event device ID and two unread irrigation timestamps; identity API unchanged.",
+    "Grouped internal hourly accumulator fields by alignment; types, precision, initializers and reset/sample logic unchanged.",
+    "35 numeric JSON call sites use bounded stack-based dtostrf with original rounding/width/precision, avoiding numeric String temporaries.",
+    "Execution events skip their irrelevant coalescing scan; existing queue and notification behavior retained."
+  ],
+  "verification": {
+    "build": "PASS, baseline and optimized",
+    "existing_native_regressions": "33 PASS before and after; existing scenario assertions unmodified",
+    "gpio_and_diagnostic_trace_sha256_before_and_after": "e281f85a835c275046d5207bbc6333c6d87878733a7bc17d778b043cd39cf6fd",
+    "json_byte_equivalence_cases_passed": 20058,
+    "json_keys_expressions_conditions_precision_preserved": true,
+    "ca_bundle_sha256": "5e852ad5c5f1820a1b59496c73b2c38a171ffc14bddc6ded58a210099fce1604",
+    "identical_ca_bundle_copies_in_elf": {
+      "before": 2,
+      "after": 1
+    },
+    "compiler_linker_review": "Retained existing -Os, function/data sections, --gc-sections, -fno-rtti, core -fno-lto, exceptions and hardware flags; no aggressive flag changes.",
+    "partitions_libraries_polling_diagnostics_protocols": "Unchanged; LCD fallback remains supported.",
+    "hardware_tests_run": false,
+    "firmware_flashed": false,
+    "runtime_cpu_heap_fragmentation_stack_network_measurements": "Not performed; no runtime speed, heap fragmentation, stack high-water or traffic reduction claimed."
+  },
+  "artifacts": "tests/optimization_artifacts/optimized.bin, optimized.elf, optimized.map; baseline source/ELF/map retained locally in the same ignored artifact directory. Tracked .pio/build outputs restored after verification to avoid generated diff noise; rebuild normally to refresh them.",
+  "remaining_physical_verification": [
+    "Measure actual 4/8/12s pump operation, valve pre-open/relief and safety cutoffs under sensor, serial and network load.",
+    "Exercise sensors/calibration, reservoir/rain protection, Auto/Manual, buzzer and LCD.",
+    "Verify real TLS, Wi-Fi/pairing/ownership/sharing, RTDB/SSE/FCM, disconnect/reconnect and reboot behavior.",
+    "Measure heap fragmentation, free heap and task-stack high-water marks during a long soak; numeric formatting uses a bounded 316-byte stack buffer."
+  ],
+  "references": [
+    "https://arduinojson.org/news/2024/01/03/arduinojson-7/",
+    "https://docs.platformio.org/en/stable/projectconf/sections/env/options/build/build_flags.html"
+  ]
+}

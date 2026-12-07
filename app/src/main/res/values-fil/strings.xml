@@ -3,6 +3,8 @@
     <!-- App -->
     <string name="app_name">SmartPlantCare</string>
     <string name="unstable_connection">Hindi stable ang koneksyon</string>
+    <string name="device_network_unstable">Hindi stable ang koneksyon. Maaaring maantala ang mga update ng device.</string>
+    <string name="device_updates_delayed">Naantala ang mga update ng device. Suriin ang koneksyon ng ESP32.</string>
 
     <!-- Settings Screen -->
     <string name="settings_title">Mga Setting</string>

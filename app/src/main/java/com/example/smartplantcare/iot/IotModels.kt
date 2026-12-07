@@ -562,6 +562,7 @@ object IotDomainLogic {
     fun notificationCooldownMsForEventType(eventType: String): Long {
         val norm = eventType.trim().uppercase()
         return when {
+            norm == "IRRIGATION_STARTED" || norm == "IRRIGATION_COMPLETED" -> 0L
             norm == "RAIN_SENSOR_WET" -> RAIN_WET_EVENT_COOLDOWN_MS
             norm in SENSOR_FAULT_EVENT_TYPES -> SENSOR_FAULT_COOLDOWN_MS
             norm in CRITICAL_SAFETY_EVENT_TYPES -> CRITICAL_EVENT_COOLDOWN_MS
@@ -697,9 +698,12 @@ object IotDomainLogic {
 
     fun isHardwareWateringZone(snapshot: LiveDeviceSnapshot, cropSlug: String): Boolean {
         val status = snapshot.status
+        if (snapshot.isFromLocalCache || !isDeviceOnlineFresh(snapshot)) return false
         if (status.pumpState != "ON" || status.activeValve != cropSlug) return false
         val result = snapshot.commandResults[status.activeCommandId] ?: return true
-        return commandStateRank(result.state) < 3 || result.updatedAt < status.lastSeenAt
+        // Upload timestamps describe network delivery, not hardware execution order.
+        // A terminal result for this immutable ID always wins over its pump snapshot.
+        return commandStateRank(result.state) < 3
     }
 
     fun canReleaseUnconfirmedCommand(snapshot: LiveDeviceSnapshot, commandId: String, createdAtMs: Long): Boolean {

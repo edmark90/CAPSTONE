@@ -216,7 +216,7 @@ object ReservoirReminderCoordinator {
 
     /**
      * Shared cross-path (FCM + ViewModel live listener) deduplication check for IoT event IDs.
-     * Returns true ONLY the first time [eventId] is observed for [deviceId].
+     * Returns true ONLY the first time delivery is claimed for [eventId] on [deviceId].
      */
     fun tryMarkIotEventDispatched(context: Context, deviceId: String, eventId: String): Boolean {
         if (deviceId.isBlank() || eventId.isBlank()) return true

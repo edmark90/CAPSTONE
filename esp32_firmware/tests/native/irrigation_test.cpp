@@ -11,23 +11,9 @@ bool rainSuspended = false;
 SoilZoneStatus testSoil[3];
 std::vector<uint32_t> pumpDurations;
 
-void RelayController::begin(bool activeLow, bool loads) { activeLow_ = activeLow; physicalLoadsEnabled_ = loads; emergencyAllOff(); }
-void RelayController::emergencyAllOff(const char*) { setPump(false); closeAllValves(); }
-void RelayController::closeAllValves(const char*) { for (auto& valve : valveOn_) valve = false; activeValve_ = CropZoneId::NONE; }
-bool RelayController::openSingleValve(CropZoneId zone, const char*) {
-  closeAllValves(); activeValve_ = zone; valveOn_[static_cast<int>(zone)] = true; lastValveOnAtMs_ = millis(); return true;
-}
-bool RelayController::setPump(bool on, const char*) {
-  if (on && (activeValve_ == CropZoneId::NONE || !physicalLoadsEnabled_)) return false;
-  if (on && !pumpCommandedOn_) lastPumpOnAtMs_ = millis();
-  if (!on && pumpCommandedOn_) pumpDurations.push_back(uint32_t(millis() - lastPumpOnAtMs_));
-  pumpCommandedOn_ = on; return true;
-}
-bool RelayController::verifyHardwareConsistency() { return !pumpCommandedOn_ || activeValve_ != CropZoneId::NONE; }
 void BuzzerManager::triggerEventTransition(BuzzerEventId) {}
 void BuzzerManager::clearEventLatch(BuzzerEventId) {}
 void BuzzerManager::setMuted(bool muted) { muted_ = muted; }
-bool EventNotificationManager::enqueueEvent(const char*, EventSeverity, const char*, const char*, const char*, float, const char*) { return true; }
 void ReservoirManager::begin() { reading_.valid = true; reading_.waterLevelPct = 80; }
 bool ReservoirManager::isPumpAllowed(uint32_t) const { return reservoirAllowed; }
 const char* ReservoirManager::blockReason(uint32_t) const { return "Reservoir empty"; }
@@ -50,14 +36,17 @@ struct Rig {
     testNvsWritable = true; reservoirAllowed = true; rainSuspended = false; pumpDurations.clear();
     for (auto& zone : testSoil) { zone = SoilZoneStatus{}; zone.valid = true; zone.moisturePct = 20; }
     cfg.autoIrrigationEnabled = false;
+    for (auto& pin : testGpio) pin = HIGH;
+    events.begin("test", "boot-a", 1);
     relays.begin(); reservoir.begin();
     irrigation.begin(&relays, &soil, &reservoir, &rain, &buzzer, &events);
     irrigation.setBootId("boot-a"); irrigation.setNetworkOnline(true);
     advance(3600);
   }
+  ~Rig() { relays.emergencyAllOff(); }
   void advance(uint32_t duration) {
     for (uint32_t elapsed = 0; elapsed < duration; elapsed += 25) {
-      testMillis += 25;
+      advanceTestClock(25);
       irrigation.updateWallClockEpochMs(1800000000000ULL + millis());
       irrigation.serviceSafetyInterlocks(millis(), cfg, OwnershipState::OWNED);
       irrigation.advanceStateMachine(millis(), cfg, OwnershipState::OWNED);
@@ -111,6 +100,15 @@ int main() {
   }
   { Rig rig; rig.send(rig.command()); rig.advance(500); rig.irrigation.setNetworkOnline(false);
     rig.advance(18000); assert(pumpDurations.empty()); ++passed; }
+  { Rig rig; auto old = rig.command("before-reconnect");
+    rig.irrigation.setNetworkOnline(false); rig.advance(1000); rig.irrigation.setNetworkOnline(true);
+    rig.send(old); rig.advance(500);
+    assert(pumpDurations.empty() && std::string(rig.reports().back().state) == "EXPIRED");
+    rig.send(rig.command("after-reconnect")); rig.advance(6000);
+    assert(pumpDurations.size() == 1 && pumpDurations[0] == 4000); ++passed; }
+  { Rig rig; rig.send(rig.command("brief-disconnect")); rig.advance(500);
+    rig.irrigation.setNetworkOnline(false); rig.irrigation.setNetworkOnline(true); rig.advance(6000);
+    assert(pumpDurations.empty() && std::string(rig.reports().back().state) == "FAILED"); ++passed; }
   { Rig rig; rig.send(rig.command()); rig.advance(2000); assert(rig.relays.isPumpOn());
     rig.irrigation.setNetworkOnline(false); rig.advance(6000);
     assert(pumpDurations.size() == 1 && pumpDurations[0] == 4000); ++passed; }
@@ -142,13 +140,13 @@ int main() {
     bool failed = false; for (const auto& record : rig.reports()) failed |= std::string(record.state) == "FAILED";
     assert(failed); ++passed; }
   { Rig rig; rig.send(rig.command("deadline")); rig.advance(1600); assert(rig.relays.isPumpOn());
-    // Stop advancing the normal state machine; the separate safety loop must still stop the pump.
+    // Stop advancing the normal state machine; the relay deadline still stops the pump.
     for (int i = 0; i < 200; ++i) {
-      testMillis += 25;
+      advanceTestClock(25);
       rig.irrigation.serviceSafetyInterlocks(millis(), rig.cfg, OwnershipState::OWNED);
     }
-    assert(!rig.relays.isPumpOn() && rig.irrigation.isFaultLocked());
-    assert(pumpDurations.size() == 1 && pumpDurations[0] <= 4300); ++passed; }
+    assert(!rig.relays.isPumpOn() && !rig.irrigation.isFaultLocked());
+    assert(pumpDurations.size() == 1 && pumpDurations[0] == 4000); ++passed; }
   { Rig rig; rig.send(rig.command("flood")); rig.advance(1600);
     for (int i = 0; i < 50; ++i) {
       char id[32]; snprintf(id, sizeof(id), "busy-%d", i); rig.send(rig.command(id));
@@ -162,6 +160,44 @@ int main() {
     rig.send(cmd); assert(rig.irrigation.isEmergencyStopped()); ++passed; }
   { Rig rig; rainSuspended = true; rig.send(rig.command()); rig.advance(6000);
     assert(pumpDurations.empty()); ++passed; }
+  for (auto duration : {4000U, 8000U, 12000U}) {
+    Rig rig; rig.send(rig.command("loop-stall", duration)); rig.advance(1600);
+    assert(rig.relays.isPumpOn());
+    advanceTestClock(duration - 575); // pump began 1025ms after submission
+    assert(!rig.relays.isPumpOn() && testGpio[Pins::RELAY_PUMP_IN4] == HIGH);
+    assert(testGpio[Pins::RELAY_TOMATO_IN1] == LOW);
+    advanceTestClock(249); assert(testGpio[Pins::RELAY_TOMATO_IN1] == LOW);
+    advanceTestClock(1); assert(testGpio[Pins::RELAY_TOMATO_IN1] == HIGH);
+    advanceTestClock(5000); rig.advance(700);
+    assert(pumpDurations.size() == 1 && pumpDurations[0] == duration);
+    assert(std::string(rig.reports().back().state) == "COMPLETED"); ++passed;
+  }
+  { Rig rig; testTimerStartOk = false; rig.send(rig.command("timer-failure")); rig.advance(2000);
+    assert(!rig.relays.isPumpOn() && testGpio[Pins::RELAY_PUMP_IN4] == HIGH);
+    assert(std::string(rig.reports().back().state) == "FAILED"); testTimerStartOk = true; ++passed; }
+  { Rig rig; rig.send(rig.command("relief-timer-failure")); rig.advance(1600); testTimerStartOk = false;
+    advanceTestClock(6000);
+    assert(!rig.relays.isPumpOn() && rig.relays.activeValveZone() == CropZoneId::NONE);
+    assert(pumpDurations.size() == 1 && pumpDurations[0] == 4000); testTimerStartOk = true; ++passed; }
+  { Rig rig; rig.events.clearAllForReset();
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      assert(rig.events.enqueueEvent("IRRIGATION_STARTED", EventSeverity::INFO, "Start", "Pump on", "tomato"));
+      assert(rig.events.enqueueEvent("IRRIGATION_COMPLETED", EventSeverity::INFO, "Done", "Outputs off", "tomato"));
+    }
+    DeviceEventRecord event; std::vector<std::string> ids;
+    while (rig.events.peekNextPending(event)) { ids.emplace_back(event.eventId); rig.events.popOldestPending(); }
+    assert(ids.size() == 4 && ids[0] != ids[2] && ids[1] != ids[3]); ++passed;
+  }
+  { Rig rig; rig.events.begin("device-name-with-27-letters!", "boot-name-with-27-letters!!!", 1);
+    std::vector<std::string> ids; DeviceEventRecord event;
+    for (int i = 0; i < 20; ++i) {
+      rig.events.enqueueEvent("IRRIGATION_STARTED", EventSeverity::INFO, "Start", "Pump on", "tomato");
+      assert(rig.events.peekNextPending(event));
+      for (const auto& id : ids) assert(id != event.eventId);
+      ids.emplace_back(event.eventId); rig.events.popOldestPending();
+    }
+    ++passed;
+  }
   // Exercise real SSE dechunking across every possible two-chunk boundary, including mid-JSON.
   const std::string frame = "event: put\ndata: {\"path\":\"/cmd\",\"data\":{\"state\":\"PENDING\"}}\n\n";
   for (size_t split = 1; split < frame.size(); ++split) {

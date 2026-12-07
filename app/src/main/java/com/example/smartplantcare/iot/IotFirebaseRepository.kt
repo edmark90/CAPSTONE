@@ -2,6 +2,7 @@ package com.example.smartplantcare.iot
 
 import android.os.SystemClock
 import android.util.Log
+import com.example.smartplantcare.util.NetworkMonitor
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -14,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -31,6 +33,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.Inet4Address
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -43,6 +46,7 @@ class IotFirebaseRepository {
 
     companion object {
         private const val TAG = "SpcSyncPerf"
+        private val DEVICE_SYNC_PATH = Regex("^/devices/([^/]+)(?:/status)?\\.json(?:\\?.*)?$")
         private const val RTDB_URL =
             "https://smartplantcare-7c3e5-default-rtdb.asia-southeast1.firebasedatabase.app"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -167,6 +171,10 @@ class IotFirebaseRepository {
         requireAuth: Boolean = false
     ): RestHttpResponse = withContext(Dispatchers.IO) {
         val startedElapsed = SystemClock.elapsedRealtime()
+        val syncDeviceId = if (method == "GET") DEVICE_SYNC_PATH.matchEntire(pathWithJsonAndOptionalQuery)
+            ?.groupValues?.get(1) else null
+        val syncSession = syncDeviceId?.let { NetworkMonitor.deviceSyncSession(it) }
+        var networkDurationMs = 0L
         var token = getAuthenticatedIdToken(forceRefresh = false)
         if (requireAuth && token.isNullOrBlank()) {
             token = getAuthenticatedIdToken(forceRefresh = true)
@@ -198,17 +206,27 @@ class IotFirebaseRepository {
                 "DELETE" -> if (reqBody != null) reqBuilder.delete(reqBody) else reqBuilder.delete()
                 else -> reqBuilder.get()
             }
-            restClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!hasAuthoritativeRtdbOffset) {
-                    val serverDate = resp.headers.getDate("Date")
-                    if (serverDate != null) {
-                        val deltaMs = serverDate.time - System.currentTimeMillis()
-                        if (kotlin.math.abs(deltaMs) >= 5_000L) {
-                            IotDomainLogic.updateServerClockOffset(deltaMs)
+            val requestStarted = SystemClock.elapsedRealtime()
+            try {
+                restClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!hasAuthoritativeRtdbOffset) {
+                        val serverDate = resp.headers.getDate("Date")
+                        if (serverDate != null) {
+                            val deltaMs = serverDate.time - System.currentTimeMillis()
+                            if (kotlin.math.abs(deltaMs) >= 5_000L) {
+                                IotDomainLogic.updateServerClockOffset(deltaMs)
+                            }
                         }
                     }
+                    return resp.code to resp.body?.string().orEmpty()
                 }
-                return resp.code to resp.body?.string().orEmpty()
+            } catch (error: IOException) {
+                coroutineContext.ensureActive()
+                if (syncDeviceId != null) NetworkMonitor.recordDeviceRequest(syncDeviceId, syncSession,
+                    SystemClock.elapsedRealtime() - requestStarted, code = null, networkFailure = true)
+                throw error
+            } finally {
+                networkDurationMs = SystemClock.elapsedRealtime() - requestStarted
             }
         }
 
@@ -225,6 +243,9 @@ class IotFirebaseRepository {
                 body = retry.second
             }
         }
+        coroutineContext.ensureActive()
+        if (syncDeviceId != null) NetworkMonitor.recordDeviceRequest(syncDeviceId, syncSession,
+            networkDurationMs, code = code, networkFailure = false)
         val elapsedMs = (SystemClock.elapsedRealtime() - startedElapsed).coerceAtLeast(1L)
         RestHttpResponse(code = code, body = body, durationMs = elapsedMs)
     }

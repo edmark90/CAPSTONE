@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">SmartPlantCare</string>
     <string name="unstable_connection">Unstable connection</string>
+    <string name="device_network_unstable">Network unstable. Device updates may be delayed.</string>
+    <string name="device_updates_delayed">Device updates delayed. Check the ESP32 connection.</string>
 
     <!-- Settings Screen -->
     <string name="settings_title">Settings</string>

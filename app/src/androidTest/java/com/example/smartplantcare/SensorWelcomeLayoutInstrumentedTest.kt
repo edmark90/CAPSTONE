@@ -29,6 +29,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.smartplantcare.iot.*
 import com.example.smartplantcare.ui.theme.screens.homescreen.ReservoirWeatherCards
+import com.example.smartplantcare.ui.theme.screens.homescreen.BotanicalClimateMetrics
 import com.example.smartplantcare.ui.theme.screens.homescreen.SharedBoxWelcomeDialog
 import java.io.File
 import org.junit.Assert.*
@@ -40,6 +41,13 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SensorWelcomeLayoutInstrumentedTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    // A text paragraph retains its maximum constraint even when the Text node
+    // shrinks to intrinsic width. Inspect painted lines, not paragraph width.
+    private fun TextLayoutResult.isClipped(): Boolean = didOverflowHeight ||
+        (0 until lineCount).any {
+            isLineEllipsized(it) || getLineRight(it) > size.width + 1f || getLineLeft(it) < -1f
+        }
 
     @Test
     fun liveMissingAndWetReadingsFitCompactAndLargeTextLayouts() {
@@ -73,7 +81,7 @@ class SensorWelcomeLayoutInstrumentedTest {
                         repeat(nodes.fetchSemanticsNodes().size) { n ->
                             val results = mutableListOf<TextLayoutResult>()
                             nodes[n].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-                            assertTrue("$text is clipped at ${width}dp / scale $scale", results.none { it.hasVisualOverflow })
+                            assertTrue("$text is clipped at ${width}dp / scale $scale: ${results.map { "size=${it.size}, width=${it.didOverflowWidth}, height=${it.didOverflowHeight}, lines=${it.lineCount}, paragraph=${it.multiParagraph.width} x ${it.multiParagraph.height}, right=${it.getLineRight(0)}" }}", results.none { it.isClipped() })
                         }
                     }
                     if (index == 0 && scale == 1f || index == 2 && scale > 1f) {
@@ -81,6 +89,47 @@ class SensorWelcomeLayoutInstrumentedTest {
                         val bitmap = instrumentation.uiAutomation.takeScreenshot()!!
                         val output = File(instrumentation.targetContext.getExternalFilesDir(null), "sensors-${width}-${scale}.png")
                         output.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                        bitmap.recycle()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun climateLabelsAndValuesReflowWithoutClipping() {
+        val readings = DeviceTelemetry(dhtValid = true, temperatureC = -9.5f, humidityPct = 100f,
+            lightValid = true, lightBrightnessPct = 100f, reservoirValid = true, reservoirPct = 100f)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            for ((width, scale) in listOf(280 to 1f, 320 to 1.6f, 320 to 2f, 600 to 1f)) {
+                for (online in listOf(true, false)) {
+                    scenario.onActivity { activity -> activity.setContent {
+                        val density = LocalDensity.current.density
+                        CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                            MaterialTheme {
+                                Box(Modifier.width(width.dp).verticalScroll(rememberScrollState())) {
+                                    BotanicalClimateMetrics(readings, online)
+                                }
+                            }
+                        }
+                    } }
+                    compose.waitForIdle()
+                    for (text in listOf("Temperature", "Humidity", "Light", "Water",
+                        if (online) "-9.5 °C" else "-- °C", if (online) "100%" else "--")) {
+                        val nodes = compose.onAllNodesWithText(text, useUnmergedTree = true)
+                        assertTrue("Missing $text", nodes.fetchSemanticsNodes().isNotEmpty())
+                        repeat(nodes.fetchSemanticsNodes().size) { n ->
+                            val layouts = mutableListOf<TextLayoutResult>()
+                            nodes[n].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                            assertTrue("Clipped $text at $width / $scale: ${layouts.map { "size=${it.size}, width=${it.didOverflowWidth}, height=${it.didOverflowHeight}, lines=${it.lineCount}, paragraph=${it.multiParagraph.width} x ${it.multiParagraph.height}, right=${it.getLineRight(0)}" }}", layouts.none { it.isClipped() })
+                        }
+                    }
+                    if (online && (width == 280 || width == 320 && scale == 2f)) {
+                        val instrumentation = InstrumentationRegistry.getInstrumentation()
+                        val bitmap = instrumentation.uiAutomation.takeScreenshot()!!
+                        File(instrumentation.targetContext.getExternalFilesDir(null), "climate-$width-$scale.png").outputStream().use {
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                        }
                         bitmap.recycle()
                     }
                 }

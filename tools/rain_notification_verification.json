@@ -1,0 +1,41 @@
+{
+  "date": "2026-12-06",
+  "root_causes": [
+    "Foreground observation and cross-path dispatch used the same seen_ordered preference key. The ViewModel marked events seen before tryMarkIotEventDispatched, so notifications and their history were skipped.",
+    "Backend applied a 15-minute advisory cooldown and normal FCM priority to info splash alerts and warning-level offline rain suspension."
+  ],
+  "fixes": [
+    "ViewModel now persists observed_ordered keys separately; the existing shared seen_ordered ledger continues to prevent FCM/foreground duplicate delivery.",
+    "Backend splash cooldown now matches the existing 60-second Android policy; rain suspension uses the critical cooldown, including warning-level offline fallback.",
+    "Splash and rain-suspension pushes use high priority; account/ownership checks, payloads, permissions, preferences and duplicate suppression remain."
+  ],
+  "tests": {
+    "android_notification_manager_regression_before": "FAIL: expected two fresh synthetic rain alerts, observed zero",
+    "android_notification_manager_regression_after": "PASS: both alerts posted, snapshot repeat did not repost, FCM duplicate claim rejected, both history rows saved",
+    "android_build": "PASS",
+    "android_unit_tests": {
+      "tests": 80,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android_lint": {
+      "result": "PASS",
+      "issues": {
+        "Warning": 166,
+        "Hint": 4
+      }
+    },
+    "backend_build_and_mocked_dispatch": "PASS: splash/confirmed/offline priority, repeat cooldown, duplicates and ownership checks",
+    "production_rain_generator_native_scenarios": 4,
+    "existing_irrigation_native_scenarios": 33
+  },
+  "production_firmware_changed_for_this_fix": false,
+  "rain_thresholds_debounce_recovery_and_irrigation_behavior_changed": false,
+  "deployment_performed": false,
+  "live_fcm_delivery_tested": false,
+  "physical_rain_sensor_tested": false,
+  "remaining": "Install the updated APK and deploy the updated onDeviceEventCreated function; verify a new dry-to-wet splash and confirmed suspension on real hardware with permissions and Irrigation/Rain alerts enabled, in foreground and background.",
+  "logs": "tools/rain_notification_*.log",
+  "reference": "https://firebase.google.com/docs/cloud-messaging/android-message-priority"
+}

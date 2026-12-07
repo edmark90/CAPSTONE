@@ -897,7 +897,7 @@ export const refreshWeatherScheduled = onSchedule("every 15 minutes", async () =
 // 6. DEDUPLICATED FCM PUSH DISPATCHER (PHASE 11)
 // ============================================================================
 export const onDeviceEventCreated = onValueCreated(
-  "/devices/{deviceId}/events/{eventId}",
+  { ref: "/devices/{deviceId}/events/{eventId}", region: "asia-southeast1" },
   async (event) => {
     const { deviceId, eventId } = event.params;
     const evData = event.data.val();
@@ -916,15 +916,19 @@ export const onDeviceEventCreated = onValueCreated(
     }
 
     const dedupeKey = String(evData.dedupeKey || `${evData.type}:global`).replace(/[.#$/[\]]/g, "_");
-    const isCritical = evData.severity === "critical";
-    const cooldownMs = isCritical
+    const isRainWet = evData.type === "RAIN_SENSOR_WET";
+    const isCritical = evData.severity === "critical" || evData.type === "RAIN_SUSPENSION_STARTED";
+    const isIrrigationLifecycle = evData.type === "IRRIGATION_STARTED" || evData.type === "IRRIGATION_COMPLETED";
+    const cooldownMs = isIrrigationLifecycle ? 0 : isRainWet ? 60000 : isCritical
       ? Number(process.env.CRITICAL_NOTIFICATION_DEDUPE_COOLDOWN_MS || 60000)
       : Number(process.env.NOTIFICATION_DEDUPE_COOLDOWN_MS || 900000);
-    const outboxRef = db.ref(`/notificationOutbox/${deviceId}/${dedupeKey}`);
+    // Separate confirmed cycles; retrying one event must never dispatch it twice.
+    const outboxRef = db.ref(`/notificationOutbox/${deviceId}/${isIrrigationLifecycle ? eventId : dedupeKey}`);
     const now = Date.now();
 
     const dedupeTx = await outboxRef.transaction((current) => {
       if (current && typeof current === "object") {
+        if (current.lastEventId === eventId) return undefined;
         const lastSentAt = Number(current.lastSentAt || 0);
         if (now - lastSentAt < cooldownMs) {
           return undefined;
@@ -945,12 +949,11 @@ export const onDeviceEventCreated = onValueCreated(
       db.ref(`/devices/${deviceId}/acl/members`).get(),
       db.ref(`/devices/${deviceId}/status/emptyEpisodeId`).get(),
     ]);
-    if (!membersSnap.exists()) {
-      return;
-    }
-
     const emptyEpisodeId = String(emptyEpisodeSnap.val() || "");
-    const memberUids = Object.keys(membersSnap.val() || {});
+    const memberUids = [...new Set([
+      ...Object.keys(membersSnap.val() || {}),
+      String(metaSnap.child("ownerUid").val() || ""),
+    ].filter(Boolean))];
     const pruneUpdates: Record<string, null> = {};
 
     // Dispatch per-recipient chunked multicast so every push includes verified targetUid
@@ -973,6 +976,7 @@ export const onDeviceEventCreated = onValueCreated(
           eventId: String(eventId),
           deviceId: String(deviceId),
           targetUid: uid,
+          deviceName: String(metaSnap.child("displayName").val() || "SmartPlantCare Box"),
           ownershipEpoch: String(currentEpoch),
           emptyEpisodeId,
           type: String(evData.type || "INFO"),
@@ -983,7 +987,7 @@ export const onDeviceEventCreated = onValueCreated(
           createdAt: String(evData.createdAt || now),
           dedupeKey: String(evData.dedupeKey || ""),
         },
-        isCritical ? "high" : "normal"
+        isCritical || isIrrigationLifecycle || isRainWet ? "high" : "normal"
       );
       Object.assign(pruneUpdates, userPrunes);
     }

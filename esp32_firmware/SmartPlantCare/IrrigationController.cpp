@@ -84,6 +84,16 @@ void IrrigationController::updateRtcActiveBreadcrumb(bool active,
   gRtcIrrBreadcrumb.zoneIdx   = static_cast<uint8_t>(zone);
 }
 
+void IrrigationController::setNetworkOnline(bool online) {
+  if (!online && networkOnline_ && activeRunIsManual_ && !pumpRanThisCycle_ && isIrrigationCycleActive()) {
+    beginSafeAbortStopSequence(millis(), "IRRIGATION_ABORTED", "Connection lost before pump start; send a fresh request");
+  }
+  if (online && (!networkOnline_ || networkReadySinceEpochMs_ == 0)) {
+    networkReadySinceEpochMs_ = currentWallClockEpochMs(millis(), latestKnownEpochMs_);
+  }
+  networkOnline_ = online;
+}
+
 void IrrigationController::checkRtcInterruptedBreadcrumb() {
   const esp_reset_reason_t rst = esp_reset_reason();
   if (rst == ESP_RST_POWERON || gRtcIrrBreadcrumb.magic != IRR_RTC_MAGIC) {
@@ -248,6 +258,10 @@ void IrrigationController::serviceSafetyInterlocks(uint32_t nowMs,
 
   // 7. Hard maximum pump runtime guard (25ms check)
   if (state_ == IrrigationState::PUMP_WATERING) {
+    if (relays_->timedPumpStopped()) {
+      beginNormalStopSequence(relays_->timedPumpStoppedAtMs(), "Watering duration completed");
+      return;
+    }
     const uint32_t curMs = millis();
     const uint32_t pumpElapsed = uint32_t(curMs - pumpStartedAtMs_);
     if (pumpElapsed > Config::GLOBAL_HARD_MAX_PUMP_ON_MS ||
@@ -449,13 +463,13 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
       }
 
       // STEP 3: Activate shared water pump (solenoid valve has been open for >=1,000 ms)
-      if (!relays_->setPump(true, "advanceStateMachine:OPENING_SELECTED_VALVE")) {
+      if (!relays_->startTimedPump(currentTargetDurationMs_, "advanceStateMachine:OPENING_SELECTED_VALVE")) {
         faultLockoutLatched_ = true;
         abortActiveCycleHard(curMs, "POWER_OR_RELAY_FAULT", "Pump refused to start safely");
         break;
       }
 
-      const uint32_t pumpOnMs = millis();
+      const uint32_t pumpOnMs = relays_->lastPumpOnAtMs();
       pumpStartedAtMs_     = pumpOnMs;
       pumpStoppedAtMs_     = 0;
       pumpStopRecorded_    = false;
@@ -504,6 +518,10 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
     }
 
     case IrrigationState::PUMP_WATERING: {
+      if (relays_->timedPumpStopped()) {
+        beginNormalStopSequence(relays_->timedPumpStoppedAtMs(), "Watering duration completed");
+        break;
+      }
       const uint32_t curMs     = millis();
       const uint32_t elapsedMs = uint32_t(curMs - pumpStartedAtMs_);
       const uint8_t  zIdx      = static_cast<uint8_t>(activeZone_);
@@ -796,6 +814,11 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
     return;
   }
 
+  if (cmd.type == CommandType::WATER_CROP && cmd.createdAtMs < networkReadySinceEpochMs_) {
+    queueCommandReport(cmd.commandId, "EXPIRED", "Connection session changed; send a fresh watering request");
+    return;
+  }
+
   if (cmd.type != CommandType::WATER_CROP ||
       (cmd.crop != CropZoneId::TOMATO &&
        cmd.crop != CropZoneId::CHILI &&
@@ -869,8 +892,6 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
   stoppingDueToAbort_          = false;
   snprintf(activeCommandId_, sizeof(activeCommandId_), "%s", cmd.commandId);
   currentTargetDurationMs_     = cmd.durationMs;
-  activeCycleCmdReceivedAtMs_  = nowMs;
-  activeCycleAckQueuedAtMs_    = acceptMs;
   state_                       = IrrigationState::QUEUED;
   stateEnteredAtMs_            = acceptMs;
 

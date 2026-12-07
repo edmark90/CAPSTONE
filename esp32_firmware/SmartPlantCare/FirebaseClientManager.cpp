@@ -7,6 +7,7 @@
 
 #include "FirebaseClientManager.h"
 #include "RootCaBundle.h"
+#include "JsonNumber.h"
 #include <esp_wifi.h>
 #include <math.h>
 #include <string.h>
@@ -1030,8 +1031,8 @@ bool FirebaseClientManager::publishStatusAndTelemetryCore0(
   tel["updatedAt"][".sv"] = "timestamp";
   tel["dhtValid"]         = snap.env.dhtValid;
   if (snap.env.dhtValid) {
-    tel["temperatureC"] = serialized(String(snap.env.temperatureC, 1));
-    tel["humidityPct"]  = serialized(String(snap.env.humidityRh, 1));
+    setJsonDecimal(tel["temperatureC"].to<JsonVariant>(), snap.env.temperatureC, 1);
+    setJsonDecimal(tel["humidityPct"].to<JsonVariant>(), snap.env.humidityRh, 1);
   } else {
     tel["temperatureC"] = nullptr;
     tel["humidityPct"]  = nullptr;
@@ -1042,7 +1043,7 @@ bool FirebaseClientManager::publishStatusAndTelemetryCore0(
   tel["lightRaw"]   = snap.env.ldrRaw;
   tel["lightValid"] = snap.env.lightValid;
   if (snap.env.lightValid) {
-    tel["lightBrightnessPct"] = serialized(String(snap.env.brightnessPct, 1));
+    setJsonDecimal(tel["lightBrightnessPct"].to<JsonVariant>(), snap.env.brightnessPct, 1);
   } else {
     tel["lightBrightnessPct"] = nullptr;
   }
@@ -1057,8 +1058,8 @@ bool FirebaseClientManager::publishStatusAndTelemetryCore0(
   tel["reservoirState"]    = reservoirStateString(snap.reservoir.state);
   tel["reservoirSysState"] = reservoirSysStateString(snap.reservoir.sysState);
   if (snap.reservoir.valid) {
-    tel["reservoirAirGapInches"] = serialized(String(snap.reservoir.airGapInches, 2));
-    tel["reservoirPct"]          = serialized(String(snap.reservoir.waterLevelPct, 1));
+    setJsonDecimal(tel["reservoirAirGapInches"].to<JsonVariant>(), snap.reservoir.airGapInches, 2);
+    setJsonDecimal(tel["reservoirPct"].to<JsonVariant>(), snap.reservoir.waterLevelPct, 1);
   } else {
     tel["reservoirAirGapInches"] = nullptr;
     tel["reservoirPct"]          = nullptr;
@@ -1072,7 +1073,7 @@ bool FirebaseClientManager::publishStatusAndTelemetryCore0(
     z["valid"]      = snap.soil[i].valid;
     z["needsWater"] = snap.soil[i].needsWater;
     if (snap.soil[i].valid) {
-      z["pct"] = serialized(String(snap.soil[i].moisturePct, 1));
+      setJsonDecimal(z["pct"].to<JsonVariant>(), snap.soil[i].moisturePct, 1);
     } else {
       z["pct"] = nullptr;
     }
@@ -1223,7 +1224,7 @@ void FirebaseClientManager::flushStagedEventCore0(
     evDoc["createdAt"][".sv"] = "timestamp";
     evDoc["ownershipEpoch"]   = snap.ownershipEpoch;
     if (!isnan(ev.primaryValue)) {
-      evDoc["value"] = serialized(String(ev.primaryValue, 1));
+      setJsonDecimal(evDoc["value"].to<JsonVariant>(), ev.primaryValue, 1);
     }
 
     String evBody, evResp;
@@ -1512,8 +1513,8 @@ bool FirebaseClientManager::fetchOpenMeteoDirectAndCache(uint32_t nowMs,
   cacheDoc["windowHours"]        = 3;
   cacheDoc["windowLabel"]        = "NEXT 3 H";
   cacheDoc["locationName"]       = locStr;
-  cacheDoc["lat"]                = serialized(String(deviceLat_, 4));
-  cacheDoc["lon"]                = serialized(String(deviceLon_, 4));
+  setJsonDecimal(cacheDoc["lat"].to<JsonVariant>(), deviceLat_, 4);
+  setJsonDecimal(cacheDoc["lon"].to<JsonVariant>(), deviceLon_, 4);
   cacheDoc["fetchedAt"]          = nowEpoch;
   cacheDoc["validUntil"]         = validUntil;
 
@@ -2160,22 +2161,22 @@ void FirebaseClientManager::populateMinuteJson(JsonObject minObj,
   minObj["rainWetSamples"] = acc.rainWetSamples;
   minObj["reservoirState"] = reservoirStateString(acc.reservoirState);
 
-  if (acc.tomatoCnt > 0) minObj["tomatoPct"] = serialized(String(acc.tomatoSum / acc.tomatoCnt, 1));
+  if (acc.tomatoCnt > 0) setJsonDecimal(minObj["tomatoPct"].to<JsonVariant>(), acc.tomatoSum / acc.tomatoCnt, 1);
   else minObj["tomatoPct"] = nullptr;
-  if (acc.chiliCnt > 0) minObj["chiliPct"] = serialized(String(acc.chiliSum / acc.chiliCnt, 1));
+  if (acc.chiliCnt > 0) setJsonDecimal(minObj["chiliPct"].to<JsonVariant>(), acc.chiliSum / acc.chiliCnt, 1);
   else minObj["chiliPct"] = nullptr;
-  if (acc.eggplantCnt > 0) minObj["eggplantPct"] = serialized(String(acc.eggplantSum / acc.eggplantCnt, 1));
+  if (acc.eggplantCnt > 0) setJsonDecimal(minObj["eggplantPct"].to<JsonVariant>(), acc.eggplantSum / acc.eggplantCnt, 1);
   else minObj["eggplantPct"] = nullptr;
-  if (acc.tempCnt > 0) minObj["temperatureC"] = serialized(String(acc.tempSum / acc.tempCnt, 1));
+  if (acc.tempCnt > 0) setJsonDecimal(minObj["temperatureC"].to<JsonVariant>(), acc.tempSum / acc.tempCnt, 1);
   else minObj["temperatureC"] = nullptr;
-  if (acc.humCnt > 0) minObj["humidityPct"] = serialized(String(acc.humSum / acc.humCnt, 1));
+  if (acc.humCnt > 0) setJsonDecimal(minObj["humidityPct"].to<JsonVariant>(), acc.humSum / acc.humCnt, 1);
   else minObj["humidityPct"] = nullptr;
-  if (acc.lightCnt > 0) minObj["lightPct"] = serialized(String(acc.lightSum / acc.lightCnt, 1));
+  if (acc.lightCnt > 0) setJsonDecimal(minObj["lightPct"].to<JsonVariant>(), acc.lightSum / acc.lightCnt, 1);
   else minObj["lightPct"] = nullptr;
 
   if (acc.reservoirCnt > 0) {
-    minObj["reservoirPct"]   = serialized(String(acc.reservoirPctSum / acc.reservoirCnt, 1));
-    minObj["reservoirGapIn"] = serialized(String(acc.reservoirGapSum / acc.reservoirCnt, 2));
+    setJsonDecimal(minObj["reservoirPct"].to<JsonVariant>(), acc.reservoirPctSum / acc.reservoirCnt, 1);
+    setJsonDecimal(minObj["reservoirGapIn"].to<JsonVariant>(), acc.reservoirGapSum / acc.reservoirCnt, 2);
   } else {
     minObj["reservoirPct"]   = nullptr;
     minObj["reservoirGapIn"] = nullptr;
@@ -2395,21 +2396,21 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
   segObj["endAt"]   = segAcc.lastSeenAtEpochMs;
   segObj["samples"] = segAcc.sampleCount;
 
-  if (segAcc.tomatoCnt > 0) segObj["tomatoPct"] = serialized(String(segAcc.tomatoSum / segAcc.tomatoCnt, 1));
+  if (segAcc.tomatoCnt > 0) setJsonDecimal(segObj["tomatoPct"].to<JsonVariant>(), segAcc.tomatoSum / segAcc.tomatoCnt, 1);
   else segObj["tomatoPct"] = nullptr;
-  if (segAcc.chiliCnt > 0) segObj["chiliPct"] = serialized(String(segAcc.chiliSum / segAcc.chiliCnt, 1));
+  if (segAcc.chiliCnt > 0) setJsonDecimal(segObj["chiliPct"].to<JsonVariant>(), segAcc.chiliSum / segAcc.chiliCnt, 1);
   else segObj["chiliPct"] = nullptr;
-  if (segAcc.eggplantCnt > 0) segObj["eggplantPct"] = serialized(String(segAcc.eggplantSum / segAcc.eggplantCnt, 1));
+  if (segAcc.eggplantCnt > 0) setJsonDecimal(segObj["eggplantPct"].to<JsonVariant>(), segAcc.eggplantSum / segAcc.eggplantCnt, 1);
   else segObj["eggplantPct"] = nullptr;
-  if (segAcc.tempCnt > 0) segObj["temperatureC"] = serialized(String(segAcc.tempSum / segAcc.tempCnt, 1));
+  if (segAcc.tempCnt > 0) setJsonDecimal(segObj["temperatureC"].to<JsonVariant>(), segAcc.tempSum / segAcc.tempCnt, 1);
   else segObj["temperatureC"] = nullptr;
-  if (segAcc.humCnt > 0) segObj["humidityPct"] = serialized(String(segAcc.humSum / segAcc.humCnt, 1));
+  if (segAcc.humCnt > 0) setJsonDecimal(segObj["humidityPct"].to<JsonVariant>(), segAcc.humSum / segAcc.humCnt, 1);
   else segObj["humidityPct"] = nullptr;
-  if (segAcc.lightCnt > 0) segObj["lightPct"] = serialized(String(segAcc.lightSum / segAcc.lightCnt, 1));
+  if (segAcc.lightCnt > 0) setJsonDecimal(segObj["lightPct"].to<JsonVariant>(), segAcc.lightSum / segAcc.lightCnt, 1);
   else segObj["lightPct"] = nullptr;
   if (segAcc.reservoirCnt > 0) {
-    segObj["reservoirPct"]   = serialized(String(segAcc.reservoirPctSum / segAcc.reservoirCnt, 1));
-    segObj["reservoirGapIn"] = serialized(String(segAcc.reservoirGapSum / segAcc.reservoirCnt, 2));
+    setJsonDecimal(segObj["reservoirPct"].to<JsonVariant>(), segAcc.reservoirPctSum / segAcc.reservoirCnt, 1);
+    setJsonDecimal(segObj["reservoirGapIn"].to<JsonVariant>(), segAcc.reservoirGapSum / segAcc.reservoirCnt, 2);
   } else {
     segObj["reservoirPct"]   = nullptr;
     segObj["reservoirGapIn"] = nullptr;
@@ -2428,21 +2429,21 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
   patchDoc[hourPrefix + "/rainWetSamples"]       = hourAcc.rainWetSamples;
   patchDoc[hourPrefix + "/rainSuspendedSamples"] = hourAcc.rainSuspendedSamples;
 
-  if (hourAcc.tomatoCnt > 0) patchDoc[hourPrefix + "/tomatoPct"] = serialized(String(hourAcc.tomatoSum / hourAcc.tomatoCnt, 1));
+  if (hourAcc.tomatoCnt > 0) setJsonDecimal(patchDoc[hourPrefix + "/tomatoPct"].to<JsonVariant>(), hourAcc.tomatoSum / hourAcc.tomatoCnt, 1);
   else patchDoc[hourPrefix + "/tomatoPct"] = nullptr;
-  if (hourAcc.chiliCnt > 0) patchDoc[hourPrefix + "/chiliPct"] = serialized(String(hourAcc.chiliSum / hourAcc.chiliCnt, 1));
+  if (hourAcc.chiliCnt > 0) setJsonDecimal(patchDoc[hourPrefix + "/chiliPct"].to<JsonVariant>(), hourAcc.chiliSum / hourAcc.chiliCnt, 1);
   else patchDoc[hourPrefix + "/chiliPct"] = nullptr;
-  if (hourAcc.eggplantCnt > 0) patchDoc[hourPrefix + "/eggplantPct"] = serialized(String(hourAcc.eggplantSum / hourAcc.eggplantCnt, 1));
+  if (hourAcc.eggplantCnt > 0) setJsonDecimal(patchDoc[hourPrefix + "/eggplantPct"].to<JsonVariant>(), hourAcc.eggplantSum / hourAcc.eggplantCnt, 1);
   else patchDoc[hourPrefix + "/eggplantPct"] = nullptr;
-  if (hourAcc.tempCnt > 0) patchDoc[hourPrefix + "/temperatureC"] = serialized(String(hourAcc.tempSum / hourAcc.tempCnt, 1));
+  if (hourAcc.tempCnt > 0) setJsonDecimal(patchDoc[hourPrefix + "/temperatureC"].to<JsonVariant>(), hourAcc.tempSum / hourAcc.tempCnt, 1);
   else patchDoc[hourPrefix + "/temperatureC"] = nullptr;
-  if (hourAcc.humCnt > 0) patchDoc[hourPrefix + "/humidityPct"] = serialized(String(hourAcc.humSum / hourAcc.humCnt, 1));
+  if (hourAcc.humCnt > 0) setJsonDecimal(patchDoc[hourPrefix + "/humidityPct"].to<JsonVariant>(), hourAcc.humSum / hourAcc.humCnt, 1);
   else patchDoc[hourPrefix + "/humidityPct"] = nullptr;
-  if (hourAcc.lightCnt > 0) patchDoc[hourPrefix + "/lightPct"] = serialized(String(hourAcc.lightSum / hourAcc.lightCnt, 1));
+  if (hourAcc.lightCnt > 0) setJsonDecimal(patchDoc[hourPrefix + "/lightPct"].to<JsonVariant>(), hourAcc.lightSum / hourAcc.lightCnt, 1);
   else patchDoc[hourPrefix + "/lightPct"] = nullptr;
   if (hourAcc.reservoirCnt > 0) {
-    patchDoc[hourPrefix + "/reservoirPct"]   = serialized(String(hourAcc.reservoirPctSum / hourAcc.reservoirCnt, 1));
-    patchDoc[hourPrefix + "/reservoirGapIn"] = serialized(String(hourAcc.reservoirGapSum / hourAcc.reservoirCnt, 2));
+    setJsonDecimal(patchDoc[hourPrefix + "/reservoirPct"].to<JsonVariant>(), hourAcc.reservoirPctSum / hourAcc.reservoirCnt, 1);
+    setJsonDecimal(patchDoc[hourPrefix + "/reservoirGapIn"].to<JsonVariant>(), hourAcc.reservoirGapSum / hourAcc.reservoirCnt, 2);
   } else {
     patchDoc[hourPrefix + "/reservoirPct"]   = nullptr;
     patchDoc[hourPrefix + "/reservoirGapIn"] = nullptr;
@@ -2532,9 +2533,9 @@ void FirebaseClientManager::flushStagedIrrigationHistoryCore0(
   doc["durationMs"]      = rec.durationMs;
   doc["recordedOffline"] = rec.recordedOffline;
   doc["ownershipEpoch"]  = snap.ownershipEpoch;
-  if (isfinite(rec.startMoisturePct)) doc["startMoisturePct"] = serialized(String(rec.startMoisturePct, 1));
+  if (isfinite(rec.startMoisturePct)) setJsonDecimal(doc["startMoisturePct"].to<JsonVariant>(), rec.startMoisturePct, 1);
   else doc["startMoisturePct"] = nullptr;
-  if (isfinite(rec.endMoisturePct)) doc["endMoisturePct"] = serialized(String(rec.endMoisturePct, 1));
+  if (isfinite(rec.endMoisturePct)) setJsonDecimal(doc["endMoisturePct"].to<JsonVariant>(), rec.endMoisturePct, 1);
   else doc["endMoisturePct"] = nullptr;
 
   String body, resp;

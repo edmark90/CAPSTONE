@@ -447,29 +447,28 @@ struct MinuteSensorAccumulator {
 struct HourlySensorAccumulator {
   uint64_t firstSeenAtEpochMs    = 0;
   uint64_t lastSeenAtEpochMs     = 0;
+  // Group equally aligned fields to avoid padding between sums and counters.
+  // This is an internal accumulator, never persisted or sent as a binary struct.
+  double   tomatoSum             = 0.0;
+  double   chiliSum              = 0.0;
+  double   eggplantSum           = 0.0;
+  double   tempSum               = 0.0;
+  double   humSum                = 0.0;
+  double   lightSum              = 0.0;
+  double   reservoirPctSum       = 0.0;
+  double   reservoirGapSum       = 0.0;
+  double   rainProbSum           = 0.0;
+
   uint16_t sampleCount           = 0;
   uint16_t rainWetSamples        = 0;
   uint16_t rainSuspendedSamples  = 0;
-
-  double   tomatoSum             = 0.0;
   uint16_t tomatoCnt             = 0;
-  double   chiliSum              = 0.0;
   uint16_t chiliCnt              = 0;
-  double   eggplantSum           = 0.0;
   uint16_t eggplantCnt           = 0;
-
-  double   tempSum               = 0.0;
   uint16_t tempCnt               = 0;
-  double   humSum                = 0.0;
   uint16_t humCnt                = 0;
-  double   lightSum              = 0.0;
   uint16_t lightCnt              = 0;
-
-  double   reservoirPctSum       = 0.0;
-  double   reservoirGapSum       = 0.0;
   uint16_t reservoirCnt          = 0;
-
-  double   rainProbSum           = 0.0;
   uint16_t rainProbCnt           = 0;
 
   void reset() {

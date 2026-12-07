@@ -64,6 +64,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        NetworkMonitor.setAppForeground(true)
+    }
+
+    override fun onStop() {
+        NetworkMonitor.setAppForeground(false)
+        super.onStop()
+    }
+
     companion object {
         @Volatile
         private var coilInitialized = false

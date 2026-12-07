@@ -5,7 +5,7 @@
  *
  * Ensures that:
  * - Push/event records are created ONLY on verified state transitions, NEVER on routine samples.
- * - Each event carries a deterministic eventId (<deviceId>_<bootId>_<seq>) and dedupeKey.
+ * - Each event carries a deterministic eventId (<bootId>_<seq> within its device) and dedupeKey.
  * - Outdated unsent events (e.g., offline empty-tank reminders once refilled) can be purged cleanly
  *   so reconnection delivers ONLY notifications relevant to the current verified device state.
  */
@@ -44,6 +44,5 @@ class EventNotificationManager {
   uint32_t          sequence_       = 0;
   uint32_t          droppedCount_   = 0;
   uint32_t          ownershipEpoch_ = 0;
-  char              deviceId_[28]   = "spc-unit-0001";
   char              bootId_[28]     = "boot-0";
 };

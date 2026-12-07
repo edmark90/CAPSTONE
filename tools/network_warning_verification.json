@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-06",
+  "implementation": {
+    "slow_network_message": "Network unstable. Device updates may be delayed.",
+    "delayed_device_message": "Device updates delayed. Check the ESP32 connection.",
+    "slow_threshold_ms": 3000,
+    "consecutive_slow_requests_or_transport_failures": 2,
+    "fast_recovery_threshold_ms": 1500,
+    "consecutive_fast_syncs_for_recovery": 2,
+    "distinct_fresh_realtime_heartbeats_also_allow_recovery": true,
+    "startup_grace_ms": 10000,
+    "device_heartbeat_delay_threshold_ms": 12000,
+    "recent_fast_cloud_evidence_window_ms": 20000,
+    "warning_cooldown_ms": 60000,
+    "foreground_only": true,
+    "suppressed_during_important_feedback_sync_or_pairing": true,
+    "invalidates_old_samples_on_network_device_or_foreground_change": true,
+    "ignores_http_auth_permission_and_application_rejections": true,
+    "excludes_token_refresh_time_from_network_samples": true,
+    "excludes_telemetry_parallel_reads_from_duplicate_status_samples": true,
+    "added_periodic_tasks_services_probes_or_dependencies": false,
+    "existing_requests_and_polling_cadence_preserved": true,
+    "strings": [
+      "English",
+      "Filipino"
+    ]
+  },
+  "tests": {
+    "build": "PASS",
+    "unit_tests": {
+      "tests": 90,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "new_policy_unit_tests": 10,
+    "lint": {
+      "result": "PASS",
+      "issues": {
+        "Warning": 166,
+        "Hint": 4
+      }
+    },
+    "emulator_integration": "PASS; actual Toast observed through accessibility, important feedback suppression, cooldown, 403 exclusion, transport timeouts, two-fast-request recovery, device-delay classification, full and heartbeat-only reads, offline/reconnect, background and device-session isolation",
+    "intercepted_request_count": 14,
+    "warning_added_request_count": 0,
+    "real_firebase_data_access_in_test": false,
+    "physical_phone_modified_or_used": false
+  },
+  "production_files_modified": [
+    "app/src/main/java/com/example/smartplantcare/util/DeviceSyncHealth.kt",
+    "app/src/main/java/com/example/smartplantcare/util/NetworkMonitor.kt",
+    "app/src/main/java/com/example/smartplantcare/iot/IotFirebaseRepository.kt",
+    "app/src/main/java/com/example/smartplantcare/iot/MyPlantsViewModel.kt",
+    "app/src/main/java/com/example/smartplantcare/MainActivity.kt",
+    "app/src/main/res/values/strings.xml",
+    "app/src/main/res/values-fil/strings.xml"
+  ],
+  "regression_tests": [
+    "app/src/test/java/com/example/smartplantcare/DeviceSyncHealthTest.kt",
+    "app/src/androidTest/java/com/example/smartplantcare/DeviceSyncWarningInstrumentedTest.kt"
+  ],
+  "firmware_backend_rules_and_irrigation_protocol_changed_for_this_task": false,
+  "apk": "app/build/outputs/apk/debug/app-debug.apk",
+  "remaining": "Install the APK and verify warning timing on the target phone under real weak Wi-Fi/mobile data and an ESP32 connectivity outage. Emulator request latency/timeouts were simulated locally; actual ESP32 hardware and real slow-WAN behavior were not exercised.",
+  "logs": "tools/network_warning_*.log"
+}

@@ -16,9 +16,7 @@ void EventNotificationManager::begin(const char* deviceId,
 void EventNotificationManager::setIdentity(const char* deviceId,
                                            const char* bootId,
                                            uint32_t ownershipEpoch) {
-  if (deviceId && deviceId[0] != '\0') {
-    snprintf(deviceId_, sizeof(deviceId_), "%s", deviceId);
-  }
+  (void)deviceId;  // Retain the existing identity API; IDs are scoped by the RTDB device path.
   if (bootId && bootId[0] != '\0') {
     snprintf(bootId_, sizeof(bootId_), "%s", bootId);
   }
@@ -38,10 +36,12 @@ bool EventNotificationManager::enqueueEvent(const char* type,
                                             float primaryValue,
                                             const char* customDedupeKey) {
   if (!type || type[0] == '\0') return false;
+  const bool isExecutionEvent = strcmp(type, "IRRIGATION_STARTED") == 0 ||
+                                strcmp(type, "IRRIGATION_COMPLETED") == 0;
 
   // Coalesce if an identical unsent event type + crop is already sitting in the queue
   // (prevents any offline reminder backlog while offline!)
-  for (size_t i = 0; i < count_; ++i) {
+  for (size_t i = 0; !isExecutionEvent && i < count_; ++i) {
     const size_t idx = (head_ + i) % Config::EVENT_QUEUE_CAPACITY;
     if (queue_[idx].occupied &&
         strcmp(queue_[idx].type, type) == 0 &&
@@ -77,8 +77,10 @@ bool EventNotificationManager::enqueueEvent(const char* type,
   rec.createdAtMs    = millis();
   rec.ownershipEpoch = ownershipEpoch_;
 
-  snprintf(rec.eventId, sizeof(rec.eventId), "%s_%s_%lu",
-           deviceId_, bootId_, static_cast<unsigned long>(sequence_));
+  // The RTDB device path already scopes this ID. Keeping only boot + sequence
+  // prevents long device names from truncating the unique suffix in the 48-byte field.
+  snprintf(rec.eventId, sizeof(rec.eventId), "%s_%lu",
+           bootId_, static_cast<unsigned long>(sequence_));
   snprintf(rec.type, sizeof(rec.type), "%s", type);
   snprintf(rec.title, sizeof(rec.title), "%s", title ? title : type);
   snprintf(rec.message, sizeof(rec.message), "%s", message ? message : "");

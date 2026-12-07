@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.smartplantcare.R
 import com.example.smartplantcare.iot.LiveDeviceSnapshot
+import com.example.smartplantcare.iot.DeviceTelemetry
 import java.util.Locale
 
 /** Screen-local reference styling: does not change the shared navigation theme. */
@@ -127,18 +129,34 @@ internal fun BotanicalSummaryCard(
                     }
                 }
                 Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BotanicalMetric(Icons.Outlined.Thermostat, "Temp", if (isOnline && t?.dhtValid == true && t.temperatureC != null)
-                        String.format(Locale.US, "%.1f °C", t.temperatureC) else "-- °C", Modifier.weight(1f))
-                    BotanicalMetric(Icons.Outlined.WaterDrop, "Humidity", if (isOnline && t?.dhtValid == true && t.humidityPct != null)
-                        String.format(Locale.US, "%.0f %%", t.humidityPct) else "-- %", Modifier.weight(1f))
-                    BotanicalMetric(Icons.Outlined.WbSunny, "Light", if (isOnline && t?.lightValid == true && t.lightBrightnessPct != null)
-                        String.format(Locale.US, "%.0f %%", t.lightBrightnessPct) else "-- lux", Modifier.weight(1f))
-                    BotanicalMetric(Icons.Outlined.WaterDrop, "Water", if (isOnline && t?.reservoirValid == true && t.reservoirPct != null)
-                        String.format(Locale.US, "%.0f %%", t.reservoirPct) else "-- %", Modifier.weight(1f))
-                }
+                BotanicalClimateMetrics(t, isOnline)
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BotanicalClimateMetrics(t: DeviceTelemetry?, isOnline: Boolean) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = when {
+            maxWidth >= 440.dp * fontScale -> 4
+            maxWidth >= 220.dp * fontScale -> 2
+            else -> 1
+        }
+        val cell = Modifier.width((maxWidth - 8.dp * (columns - 1)) / columns)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = columns) {
+            BotanicalMetric(Icons.Outlined.Thermostat, "Temperature",
+                if (isOnline && t?.dhtValid == true && t.temperatureC?.isFinite() == true)
+                    String.format(Locale.US, "%.1f °C", t.temperatureC) else "-- °C", cell)
+            BotanicalMetric(Icons.Outlined.WaterDrop, "Humidity",
+                sensorPercentageText(t?.humidityPct, isOnline && t?.dhtValid == true), cell)
+            BotanicalMetric(Icons.Outlined.WbSunny, "Light",
+                sensorPercentageText(t?.lightBrightnessPct, isOnline && t?.lightValid == true), cell)
+            BotanicalMetric(Icons.Outlined.WaterDrop, "Water",
+                sensorPercentageText(t?.reservoirPct, isOnline && t?.reservoirValid == true), cell)
         }
     }
 }
@@ -153,8 +171,7 @@ private fun BotanicalMetric(icon: ImageVector, label: String, value: String, mod
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(icon, null, Modifier.size(18.dp), tint = BotanicalStyle.Green)
             Text(value, fontFamily = HomeInterFont, fontSize = 14.sp, lineHeight = 18.sp,
-                fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
+                fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, modifier = Modifier.weight(1f))
         }
         Text(label, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
     }

@@ -2,22 +2,31 @@
   "date": "2026-12-06",
   "android": {
     "build": "assembleDebug PASS",
-    "unit_tests": 77,
+    "unit_tests": 80,
     "failures": 0,
-    "lint": "PASS; 0 errors, 165 warnings, 4 hints"
+    "lint": "PASS; 0 errors, 166 warnings, 4 hints",
+    "ui_tests": "3 emulator tests PASS; climate covers 280/320/600dp and 1.0/1.6/2.0 font scales, online and missing data"
   },
   "firmware": {
     "platformio_build": "PASS",
-    "static_ram_bytes": 72060,
-    "flash_bytes": 1285955,
+    "static_ram_bytes": 72140,
+    "flash_bytes": 1287535,
     "flash_partition_bytes": 1310720,
-    "native_controller_stream_scenarios": 24
+    "native_controller_stream_scenarios": 33,
+    "native_production_sources": [
+      "IrrigationController.cpp",
+      "RelayController.cpp",
+      "EventNotificationManager.cpp",
+      "CommandStream.cpp"
+    ]
   },
   "firebase": {
     "rules_emulator_scenarios": 20,
     "functions_typescript_build": "PASS",
-    "production_deployment": false
+    "production_deployment": false,
+    "notification_dispatch_test": "PASS with mocked RTDB/FCM; no live FCM sends"
   },
   "physical_hardware_tests_run": false,
-  "hardware_flashed": false
+  "hardware_flashed": false,
+  "follow_up_logs": "tools/irrigation_followup_*.log"
 }

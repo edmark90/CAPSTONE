@@ -7,7 +7,8 @@
 // - GTS Root R1 & GTS Root R4 (Google Trust Services: Firebase RTDB, Identity Toolkit, Cloud Functions)
 // - ISRG Root X1 (Let's Encrypt: Open-Meteo weather API)
 // Keeps TLS verification enabled while staying well within ESP32 1.31 MB app flash budget.
-static const char kSmartPlantCareRootCaPem[] PROGMEM = R"PEM(
+// One shared read-only bundle across HTTPS and SSE translation units.
+inline constexpr char kSmartPlantCareRootCaPem[] PROGMEM = R"PEM(
 -----BEGIN CERTIFICATE-----
 MIIB3DCCAYOgAwIBAgINAgPlfvU/k/2lCSGypjAKBggqhkjOPQQDAjBQMSQwIgYD
 VQQLExtHbG9iYWxTaWduIEVDQyBSb290IENBIC0gUjQxEzARBgNVBAoTCkdsb2Jh

@@ -28,9 +28,17 @@ void RelayController::begin(bool activeLow, bool loadsEnabled) {
   valveOn_[1]      = false;
   valveOn_[2]      = false;
   activeValve_     = CropZoneId::NONE;
+  if (!deadlineTimer_) {
+    esp_timer_create_args_t args = {};
+    args.callback = &RelayController::deadlineCallback;
+    args.arg = this;
+    args.name = "pump-off";
+    esp_timer_create(&args, &deadlineTimer_);
+  }
 }
 
 void RelayController::emergencyAllOff(const char* callerTag) {
+  cancelDeadline();
   const bool anyWasOn = pumpCommandedOn_ || valveOn_[0] || valveOn_[1] || valveOn_[2];
   const uint32_t nowMs = millis();
   const uint32_t pumpRanMs = pumpCommandedOn_ ? uint32_t(nowMs - lastPumpOnAtMs_) : 0UL;
@@ -92,6 +100,9 @@ bool RelayController::openSingleValve(CropZoneId zone, const char* callerTag) {
 
   const int valvePin = valvePinForZone(zone);
   const uint32_t nowMs = millis();
+  // A new cycle is admitted only after the previous one has closed all outputs.
+  pumpCutoff_ = false;
+  valvesCutoff_ = false;
   writeRelayPin(valvePin, physicalLoadsEnabled_);
   valveOn_[idx]    = true;
   activeValve_     = zone;
@@ -107,6 +118,7 @@ bool RelayController::openSingleValve(CropZoneId zone, const char* callerTag) {
 }
 
 void RelayController::closeAllValves(const char* callerTag) {
+  cancelDeadline();
   const bool anyWasOpen = (valveOn_[0] || valveOn_[1] || valveOn_[2] || pumpCommandedOn_);
   const uint32_t nowMs = millis();
   const uint32_t valveOpenMs = (activeValve_ != CropZoneId::NONE) ? uint32_t(nowMs - lastValveOnAtMs_) : 0UL;
@@ -133,11 +145,12 @@ void RelayController::closeAllValves(const char* callerTag) {
   }
 }
 
-bool RelayController::setPump(bool on, const char* callerTag) {
+bool RelayController::setPump(bool on, const char* callerTag, uint32_t durationMs) {
   const uint32_t nowMs = millis();
   if (!on) {
     const bool wasOn = pumpCommandedOn_;
-    const uint32_t ranMs = wasOn ? uint32_t(nowMs - lastPumpOnAtMs_) : 0UL;
+    const uint32_t stoppedAt = pumpCutoff_.load() ? timedPumpStoppedAtMs_.load() : nowMs;
+    const uint32_t ranMs = wasOn ? uint32_t(stoppedAt - lastPumpOnAtMs_) : 0UL;
     writeRelayPin(Pins::RELAY_PUMP_IN4, false);
     pumpCommandedOn_ = false;
     if (wasOn) {
@@ -164,8 +177,21 @@ bool RelayController::setPump(bool on, const char* callerTag) {
   const int activeValvePin = valvePinForZone(activeValve_);
   writeRelayPin(activeValvePin, physicalLoadsEnabled_);
   writeRelayPin(Pins::RELAY_PUMP_IN4, physicalLoadsEnabled_);
+  const int64_t pumpOnUs = esp_timer_get_time();
   pumpCommandedOn_ = true;
-  lastPumpOnAtMs_  = nowMs;
+  lastPumpOnAtMs_  = millis();
+  if (durationMs > 0) {
+    portENTER_CRITICAL(&deadlineMux_);
+    pumpDeadlineUs_ = pumpOnUs + uint64_t(durationMs) * 1000ULL;
+    valveDeadlineUs_ = 0;
+    portEXIT_CRITICAL(&deadlineMux_);
+    const int64_t remainingUs = pumpOnUs + uint64_t(durationMs) * 1000ULL - esp_timer_get_time();
+    // Arm before any serial logging; failure leaves every output OFF.
+    if (remainingUs <= 0 || esp_timer_start_once(deadlineTimer_, remainingUs) != ESP_OK) {
+      emergencyAllOff("timerStartFailed");
+      return false;
+    }
+  }
   Serial.printf("[RELAY-DIAG] PUMP_ON t=%lu ms zone=%s valveGpio=%d pumpGpio=%d level=%s loads=%s caller=%s\n",
                 static_cast<unsigned long>(nowMs),
                 cropZoneDisplayName(activeValve_),
@@ -285,14 +311,78 @@ bool RelayController::verifyHardwareConsistency() {
 
 bool RelayController::isValveOn(CropZoneId zone) const {
   const uint8_t idx = static_cast<uint8_t>(zone);
-  return (idx < 3) ? valveOn_[idx] : false;
+  return (idx < 3) ? valveOn_[idx] && !valvesCutoff_.load() : false;
 }
 
 void RelayController::writeRelayPin(int pin, bool energize) {
   if (pin < 0) return;
+  // Serialize deadline GPIO writes with the safety loop's periodic reassertion.
+  // Once cut off, no stale desired state can energize a relay again.
+  portENTER_CRITICAL(&deadlineMux_);
+  if (pumpCutoff_.load() && pin == Pins::RELAY_PUMP_IN4) energize = false;
+  if (valvesCutoff_.load()) energize = false;
   const int activeLevel   = activeLow_ ? LOW : HIGH;
   const int inactiveLevel = activeLow_ ? HIGH : LOW;
   digitalWrite(pin, energize ? activeLevel : inactiveLevel);
+  portEXIT_CRITICAL(&deadlineMux_);
+}
+
+void RelayController::cancelDeadline() {
+  portENTER_CRITICAL(&deadlineMux_);
+  pumpDeadlineUs_ = 0;
+  valveDeadlineUs_ = 0;
+  portEXIT_CRITICAL(&deadlineMux_);
+  if (deadlineTimer_) esp_timer_stop(deadlineTimer_);
+}
+
+bool RelayController::startTimedPump(uint32_t durationMs, const char* callerTag) {
+  if (!deadlineTimer_ || durationMs == 0) return false;
+  cancelDeadline();
+  return physicalLoadsEnabled_ && setPump(true, callerTag, durationMs);
+}
+
+void RelayController::deadlineCallback(void* context) {
+  auto* self = static_cast<RelayController*>(context);
+  uint64_t nextDelayUs = 0;
+  portENTER_CRITICAL(&self->deadlineMux_);
+  const int64_t now = esp_timer_get_time();
+  const int off = self->activeLow_ ? HIGH : LOW;
+  if (self->pumpDeadlineUs_ > 0) {
+    if (now >= self->pumpDeadlineUs_) {
+      gpio_set_level(static_cast<gpio_num_t>(Pins::RELAY_PUMP_IN4), off);
+      self->pumpCutoff_ = true;
+      self->timedPumpStoppedAtMs_ = millis();
+      self->pumpDeadlineUs_ = 0;
+      self->valveDeadlineUs_ = now + uint64_t(Config::PUMP_STOP_SETTLE_MS) * 1000ULL;
+      nextDelayUs = uint64_t(Config::PUMP_STOP_SETTLE_MS) * 1000ULL;
+    } else {
+      nextDelayUs = self->pumpDeadlineUs_ - now;
+    }
+  } else if (self->valveDeadlineUs_ > 0) {
+    if (now >= self->valveDeadlineUs_) {
+      gpio_set_level(static_cast<gpio_num_t>(Pins::RELAY_TOMATO_IN1), off);
+      gpio_set_level(static_cast<gpio_num_t>(Pins::RELAY_CHILI_IN2), off);
+      gpio_set_level(static_cast<gpio_num_t>(Pins::RELAY_EGGPLANT_IN3), off);
+      self->valvesCutoff_ = true;
+      self->valveDeadlineUs_ = 0;
+    } else {
+      nextDelayUs = self->valveDeadlineUs_ - now;
+    }
+  }
+  portEXIT_CRITICAL(&self->deadlineMux_);
+  // The ESP timer task performs only bounded GPIO work: no I/O, allocation, or controller mutation.
+  if (nextDelayUs && esp_timer_start_once(self->deadlineTimer_, nextDelayUs) != ESP_OK) {
+    portENTER_CRITICAL(&self->deadlineMux_);
+    if (self->pumpDeadlineUs_ == 0 && self->valveDeadlineUs_ > 0) {
+      // If pressure-relief scheduling fails, leave no valve energized indefinitely.
+      gpio_set_level(static_cast<gpio_num_t>(Pins::RELAY_TOMATO_IN1), off);
+      gpio_set_level(static_cast<gpio_num_t>(Pins::RELAY_CHILI_IN2), off);
+      gpio_set_level(static_cast<gpio_num_t>(Pins::RELAY_EGGPLANT_IN3), off);
+      self->valvesCutoff_ = true;
+      self->valveDeadlineUs_ = 0;
+    }
+    portEXIT_CRITICAL(&self->deadlineMux_);
+  }
 }
 
 int RelayController::valvePinForZone(CropZoneId zone) const {

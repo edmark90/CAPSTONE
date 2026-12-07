@@ -22,10 +22,9 @@ import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Detects whether the device has internet and whether that connection is
- * "unstable" (present but slow). Shows a "Unstable connection" toast ONLY
- * when the device is online but the connection is slow — never when there
- * is no internet at all (each screen handles the no-internet case itself).
+ * Tracks validated phone connectivity. IoT warnings use existing request/heartbeat
+ * measurements; legacy action-triggered probes remain available for other screens.
+ * Toasts are foreground-only, while each screen keeps its existing offline feedback.
  */
 object NetworkMonitor {
 
@@ -47,6 +46,14 @@ object NetworkMonitor {
     @Volatile private var lastToastAt = 0L
     private val probeInFlight = AtomicBoolean(false)
     private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val syncLock = Any()
+    private val deviceHealth = DeviceSyncHealth()
+    private var syncGeneration = 0L
+    private var warningDeviceId: String? = null
+    private var foreground = false
+    private var currentNetwork: Network? = null
+    private var connectionToast: Toast? = null // Main-thread access only; application context.
 
     private val _isOnlineFlow = MutableStateFlow(true)
     val isOnlineFlow: StateFlow<Boolean> = _isOnlineFlow.asStateFlow()
@@ -71,6 +78,7 @@ object NetworkMonitor {
 
     private fun setOnlineState(online: Boolean) {
         val wasOnline = _isOnlineFlow.value
+        if (wasOnline != online) resetConnectionSamples()
         if (online) {
             _disconnectedAtMsFlow.value = null
         } else if (wasOnline || _disconnectedAtMsFlow.value == null) {
@@ -93,6 +101,10 @@ object NetworkMonitor {
         try {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    if (currentNetwork != network) {
+                        currentNetwork = network
+                        resetConnectionSamples()
+                    }
                     setOnlineState(isOnline())
                 }
 
@@ -126,6 +138,84 @@ object NetworkMonitor {
         }
     }
 
+    fun setAppForeground(active: Boolean) {
+        synchronized(syncLock) {
+            if (foreground == active) return
+            foreground = active
+            deviceHealth.reset(SystemClock.elapsedRealtime())
+            syncGeneration++
+        }
+        if (!active) mainHandler.post { connectionToast?.cancel() }
+    }
+
+    fun setActiveDevice(deviceId: String?) {
+        synchronized(syncLock) {
+            if (warningDeviceId == deviceId) return
+            warningDeviceId = deviceId
+            deviceHealth.reset(SystemClock.elapsedRealtime())
+            syncGeneration++
+        }
+        mainHandler.post { connectionToast?.cancel() }
+    }
+
+    private fun resetConnectionSamples() {
+        synchronized(syncLock) {
+            deviceHealth.reset(SystemClock.elapsedRealtime())
+            syncGeneration++
+            lastProbeAt = 0L
+            lastSlow = false
+        }
+        mainHandler.post { connectionToast?.cancel() }
+    }
+
+    /** Capture before a request; a result from a previous device/network/foreground session is ignored. */
+    fun deviceSyncSession(deviceId: String): Long? = synchronized(syncLock) {
+        syncGeneration.takeIf { foreground && warningDeviceId == deviceId && _isOnlineFlow.value }
+    }
+
+    fun recordDeviceRequest(deviceId: String, session: Long?, durationMs: Long, code: Int?, networkFailure: Boolean) {
+        synchronized(syncLock) {
+            if (session == null || session != syncGeneration || !foreground ||
+                warningDeviceId != deviceId || !_isOnlineFlow.value) return
+            deviceHealth.recordRequest(SystemClock.elapsedRealtime(), durationMs,
+                successful = code != null && code in 200..299, networkFailure = networkFailure)
+        }
+    }
+
+    fun recordDeviceHeartbeat(deviceId: String, stamp: Long, ageMs: Long, fromRealtime: Boolean) {
+        synchronized(syncLock) {
+            if (!foreground || warningDeviceId != deviceId || !_isOnlineFlow.value) return
+            deviceHealth.recordHeartbeat(SystemClock.elapsedRealtime(), stamp, ageMs, fromRealtime)
+        }
+    }
+
+    fun notifyIfDeviceSyncUnstable(deviceId: String, importantFeedbackActive: Boolean) {
+        val ctx = appContext ?: return
+        val session: Long
+        val warning: DeviceSyncWarning
+        synchronized(syncLock) {
+            session = syncGeneration
+            warning = deviceHealth.takeWarning(SystemClock.elapsedRealtime(), allowed = foreground &&
+                warningDeviceId == deviceId && _isOnlineFlow.value && !importantFeedbackActive) ?: return
+        }
+        mainHandler.post {
+            val stillCurrent = synchronized(syncLock) {
+                session == syncGeneration && foreground && warningDeviceId == deviceId &&
+                    deviceHealth.currentWarning(SystemClock.elapsedRealtime()) == warning &&
+                    (lastToastAt == 0L || SystemClock.elapsedRealtime() - lastToastAt >= 60_000L)
+            }
+            if (stillCurrent && isOnline()) {
+                val message = when (warning) {
+                    DeviceSyncWarning.NETWORK_UNSTABLE -> R.string.device_network_unstable
+                    DeviceSyncWarning.DEVICE_UPDATES_DELAYED -> R.string.device_updates_delayed
+                }
+                connectionToast?.cancel()
+                lastToastAt = SystemClock.elapsedRealtime()
+                connectionToast = Toast.makeText(ctx, message, Toast.LENGTH_SHORT).also { it.show() }
+            }
+        }
+    }
+
     /** True only when the device has a validated internet connection. */
     fun isOnline(): Boolean {
         return try {
@@ -147,11 +237,12 @@ object NetworkMonitor {
     fun notifyIfUnstable() {
         val ctx = appContext ?: return
         if (!isOnline()) return
+        val generation = synchronized(syncLock) { syncGeneration }
 
         val now = SystemClock.elapsedRealtime()
         val useCache = lastProbeAt != 0L && (now - lastProbeAt) < CACHE_TTL_MS
         if (useCache) {
-            if (lastSlow) showUnstableToast(ctx)
+            if (lastSlow) showUnstableToast(ctx, generation)
             return
         }
         if (!probeInFlight.compareAndSet(false, true)) return
@@ -159,10 +250,13 @@ object NetworkMonitor {
         monitorScope.launch {
             try {
                 val slow = probeLatency()
-                lastSlow = slow
-                lastProbeAt = SystemClock.elapsedRealtime()
+                synchronized(syncLock) {
+                    if (generation != syncGeneration) return@launch
+                    lastSlow = slow
+                    lastProbeAt = SystemClock.elapsedRealtime()
+                }
                 if (slow && isOnline()) {
-                    showUnstableToast(ctx)
+                    showUnstableToast(ctx, generation)
                 }
             } finally {
                 probeInFlight.set(false)
@@ -195,19 +289,18 @@ object NetworkMonitor {
         }
     }
 
-    private fun showUnstableToast(context: Context) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastToastAt < TOAST_COOLDOWN_MS) return
-        lastToastAt = now
-
-        val message = try {
-            context.getString(R.string.unstable_connection)
-        } catch (e: Exception) {
-            "Unstable connection"
-        }
-
-        Handler(Looper.getMainLooper()).post {
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    private fun showUnstableToast(context: Context, generation: Long) {
+        mainHandler.post {
+            val allowed = synchronized(syncLock) {
+                val cooldown = if (warningDeviceId != null) 60_000L else TOAST_COOLDOWN_MS
+                foreground && generation == syncGeneration &&
+                    (lastToastAt == 0L || SystemClock.elapsedRealtime() - lastToastAt >= cooldown)
+            }
+            if (allowed && isOnline()) {
+                lastToastAt = SystemClock.elapsedRealtime()
+                connectionToast?.cancel()
+                connectionToast = Toast.makeText(context, R.string.unstable_connection, Toast.LENGTH_SHORT).also { it.show() }
+            }
         }
     }
 }

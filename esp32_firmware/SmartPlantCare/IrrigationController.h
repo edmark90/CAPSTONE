@@ -98,7 +98,7 @@ class IrrigationController {
                                    const RuntimeConfig& cfg,
                                    OwnershipState ownershipState) const;
 
-  void setNetworkOnline(bool online) { networkOnline_ = online; }
+  void setNetworkOnline(bool online);
   void setOwnershipEpoch(uint32_t epoch) { ownershipEpoch_ = epoch; }
   void updateWallClockEpochMs(uint64_t epochMs) { latestKnownEpochMs_ = epochMs; }
 
@@ -166,8 +166,6 @@ class IrrigationController {
   uint32_t                  stateEnteredAtMs_         = 0;
   uint32_t                  pumpStartedAtMs_          = 0;
   uint32_t                  pumpStoppedAtMs_          = 0;
-  uint32_t                  activeCycleCmdReceivedAtMs_ = 0;
-  uint32_t                  activeCycleAckQueuedAtMs_ = 0;
   uint32_t                  lastProgressLogAtMs_      = 0;
   uint64_t                  pumpStartedEpochMs_       = 0;
   uint64_t                  latestKnownEpochMs_       = 0;
@@ -185,6 +183,7 @@ class IrrigationController {
   CropZoneId                bootInterruptedZone_      = CropZoneId::NONE;
   char                      lastAbortReason_[80]      = "NONE";
   bool                      networkOnline_            = false;
+  uint64_t                  networkReadySinceEpochMs_ = 0;
   char                      bootId_[28]               = {0};
   uint64_t                  activeCommandExpiresAtMs_ = 0;
   uint32_t                  lastActuatorOffAtMs_      = 0;

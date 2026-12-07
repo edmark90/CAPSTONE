@@ -11,6 +11,9 @@
  */
 
 #include <Arduino.h>
+#include <atomic>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
 #include "Config.h"
 #include "Models.h"
 #include "Pins.h"
@@ -40,20 +43,33 @@ class RelayController {
   void closeAllValves(const char* callerTag = nullptr);
 
   // Energize or de-energize the shared pump (refuses to turn ON if no valve is open)
-  bool setPump(bool on, const char* callerTag = nullptr);
+  bool setPump(bool on, const char* callerTag = nullptr, uint32_t durationMs = 0);
+  bool startTimedPump(uint32_t durationMs, const char* callerTag = nullptr);
+  bool timedPumpStopped() const { return pumpCutoff_.load(); }
+  uint32_t timedPumpStoppedAtMs() const { return timedPumpStoppedAtMs_.load(); }
 
   // Periodic hardware consistency verification (called every 25ms from safety loop)
   bool verifyHardwareConsistency();
 
-  bool isPumpOn() const { return pumpCommandedOn_; }
+  bool isPumpOn() const { return pumpCommandedOn_ && !pumpCutoff_.load(); }
   bool isValveOn(CropZoneId zone) const;
-  CropZoneId activeValveZone() const { return activeValve_; }
+  CropZoneId activeValveZone() const { return valvesCutoff_.load() ? CropZoneId::NONE : activeValve_; }
   uint32_t lastValveOnAtMs() const { return lastValveOnAtMs_; }
   uint32_t lastPumpOnAtMs() const { return lastPumpOnAtMs_; }
 
  private:
   void writeRelayPin(int pin, bool energize);
   int  valvePinForZone(CropZoneId zone) const;
+  static void deadlineCallback(void* context);
+  void cancelDeadline();
+
+  esp_timer_handle_t deadlineTimer_ = nullptr;
+  portMUX_TYPE deadlineMux_ = portMUX_INITIALIZER_UNLOCKED;
+  int64_t pumpDeadlineUs_ = 0;  // guarded by deadlineMux_
+  int64_t valveDeadlineUs_ = 0;
+  std::atomic<bool> pumpCutoff_{false};
+  std::atomic<bool> valvesCutoff_{false};
+  std::atomic<uint32_t> timedPumpStoppedAtMs_{0};
 
   bool       activeLow_            = Config::RELAY_ACTIVE_LOW;
   bool       physicalLoadsEnabled_ = Config::ENABLE_PHYSICAL_LOAD_OUTPUTS;

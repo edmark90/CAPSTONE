@@ -74,8 +74,22 @@ class IrrigationCommandProtocolTest {
         val completed = pumping.copy(commandResults = mapOf("current" to
             CommandResult("current", "COMPLETED", "Pump and valve off", now + 1000)))
         assertFalse(IotDomainLogic.isHardwareWateringZone(completed, "tomato"))
+        // A snapshot captured before shutdown may finish uploading after its terminal report.
+        val latePumpUpload = completed.copy(status = completed.status.copy(lastSeenAt = now + 2000))
+        assertFalse(IotDomainLogic.isHardwareWateringZone(latePumpUpload, "tomato"))
+        assertFalse(IotDomainLogic.isHardwareWateringZone(pumping.copy(isFromLocalCache = true), "tomato"))
+        assertFalse(IotDomainLogic.isHardwareWateringZone(pumping.copy(status = pumping.status.copy(online = false)), "tomato"))
         val unrelated = pumping.copy(commandResults = mapOf("previous" to
             CommandResult("previous", "COMPLETED", "Previous cycle", now + 1000)))
         assertTrue(IotDomainLogic.isHardwareWateringZone(unrelated, "tomato"))
+    }
+
+    @Test fun distinctConfirmedCyclesNotifyWithoutAdvisoryCooldown() {
+        for (type in listOf("IRRIGATION_STARTED", "IRRIGATION_COMPLETED")) {
+            val event = DeviceEvent(eventId = "cycle-2-$type", type = type, severity = "info",
+                title = "Irrigation", message = "Hardware confirmed", createdAt = now)
+            assertTrue(IotDomainLogic.shouldDispatchDeviceEventNotification(event, now, false, now - 1000))
+            assertFalse(IotDomainLogic.shouldDispatchDeviceEventNotification(event, now, true, now - 1000))
+        }
     }
 }

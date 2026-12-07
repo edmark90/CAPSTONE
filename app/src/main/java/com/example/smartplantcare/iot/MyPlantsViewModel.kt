@@ -432,6 +432,7 @@ class MyPlantsViewModel(
     }
 
     private fun disconnectActiveDeviceListeners() {
+        NetworkMonitor.setActiveDevice(null)
         liveDeviceJob?.cancel()
         liveWatchdogJob?.cancel()
         watchdogDeviceId = null
@@ -646,6 +647,10 @@ class MyPlantsViewModel(
             lastRealtimeDeliveryAtMs = nowMs
         }
         if (snapshot != null && !snapshot.isFromLocalCache) {
+            if (snapshot.status.lastSeenAt >= 1_700_000_000_000L) {
+                NetworkMonitor.recordDeviceHeartbeat(deviceId, snapshot.status.lastSeenAt,
+                    IotDomainLogic.estimatedServerNowMs() - snapshot.status.lastSeenAt, fromRealtime)
+            }
             boundUid?.let { uid -> saveSnapshotCache(uid, snapshot) }
             recordVerifiedLiveMinuteFallback(snapshot)
         }
@@ -711,6 +716,7 @@ class MyPlantsViewModel(
                                 nextPendingCreatedAt = 0L
                                 nextPendingCrop = null
                                 nextPhase = PendingCommandPhase.IDLE
+                                nextUnknownWatering = false
                             }
                             "REJECTED", "ABORTED", "FAILED", "CANCELLED", "EXPIRED" -> {
                                 if (lastReportedCmdId != reportToken) {
@@ -727,6 +733,7 @@ class MyPlantsViewModel(
                                 nextPendingCreatedAt = 0L
                                 nextPendingCrop = null
                                 nextPhase = PendingCommandPhase.IDLE
+                                nextUnknownWatering = false
                             }
                         }
                     }
@@ -868,9 +875,11 @@ class MyPlantsViewModel(
         val newAlertsToPost = mutableListOf<DeviceEvent>()
 
         synchronized(notifLock) {
-            val seenKey = "seen_ordered_${snapshot.deviceId}"
+            // Observation is separate from the shared FCM/foreground delivery ledger.
+            // Marking an event delivered here would suppress its notification below.
+            val observedKey = "observed_ordered_${snapshot.deviceId}"
             val seenIds = seenEventIdsByDevice.getOrPut(snapshot.deviceId) {
-                val raw = seenEventsPrefs.getString(seenKey, "").orEmpty()
+                val raw = seenEventsPrefs.getString(observedKey, "").orEmpty()
                 val restored = LinkedHashSet<String>()
                 if (raw.isNotBlank()) {
                     raw.split('\n').forEach { id -> if (id.isNotBlank()) restored.add(id) }
@@ -948,7 +957,7 @@ class MyPlantsViewModel(
                 }
                 val editor = seenEventsPrefs.edit()
                 if (prefsDirty) {
-                    editor.putString(seenKey, seenIds.joinToString("\n"))
+                    editor.putString(observedKey, seenIds.joinToString("\n"))
                 }
                 cooldownUpdates.forEach { (k, ts) -> editor.putLong(k, ts) }
                 editor.apply()
@@ -1101,6 +1110,11 @@ class MyPlantsViewModel(
                     }
                 }
 
+                val feedback = _uiState.value
+                NetworkMonitor.notifyIfDeviceSyncUnstable(deviceId, importantFeedbackActive = !eligibleScreen ||
+                    feedback.snackbarMessage != null || feedback.isSubmittingAction ||
+                    feedback.isSyncingDevice || feedback.isProvisioning)
+
                 val nextDelayMs = when {
                     !phoneOnlineNow -> 2_500L
                     currentStale || isCachedOrEmpty -> 3_200L
@@ -1116,6 +1130,7 @@ class MyPlantsViewModel(
         if (!forceRestart && liveDeviceJob?.isActive == true && _uiState.value.liveSnapshot?.deviceId == deviceId) {
             return
         }
+        NetworkMonitor.setActiveDevice(deviceId)
         liveDeviceJob?.cancel()
         liveObserverStartedAtMs = System.currentTimeMillis()
         restorePendingWater(deviceId)
