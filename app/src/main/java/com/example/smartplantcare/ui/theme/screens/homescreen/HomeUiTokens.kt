@@ -1,5 +1,6 @@
 package com.example.smartplantcare.ui.theme.screens.homescreen
 
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -89,6 +90,74 @@ object HomeColors {
     val RadarRingOuter = Color(0xFFE3F2E9)
     val RadarRingMid = Color(0xFFCDE7D7)
     val RadarRingInner = Color(0xFFB5DBC5)
+
+    // ─── Extended brand accents ───────────────────────────────────────────────
+    // Adds a second and third hue to the palette so sensor, AI and care surfaces
+    // can be differentiated without leaving the botanical identity.
+    val Iris = Color(0xFF6D5AE6)
+    val IrisBg = Color(0xFFF2EFFF)
+    val IrisSoft = Color(0xFFE3DCFF)
+
+    val Sunlight = Color(0xFFF0A81C)
+    val SunlightBg = Color(0xFFFFF7E4)
+
+    val Terracotta = Color(0xFFB96A3D)
+    val TerracottaBg = Color(0xFFFCF2EA)
+
+    val SkyGlow = Color(0xFF38BDF8)
+
+    // ─── Premium hero build-up (deep botanical gradient + glass layers) ───────
+    val HeroDeep = Color(0xFF08231A)
+    val HeroRidge = Color(0xFF123B2B)
+    val HeroCrest = Color(0xFF1D5540)
+    val HeroGlass = Color(0x16FFFFFF)
+    val HeroGlassStrong = Color(0x22FFFFFF)
+    val HeroGlassBorder = Color(0x2EFFFFFF)
+    val HeroIvory = Color(0xFFF4FBF6)
+    val HeroMintText = Color(0xFFA7F3D0)
+
+    // Tonal card fills used to keep screens colourful but calm
+    val TintCardMint = Color(0xFFF0F8F3)
+    val TintCardIris = Color(0xFFF6F3FF)
+    val TintCardAmber = Color(0xFFFEF9EE)
+}
+
+/** Reusable brand gradients so hero, header and CTA surfaces stay identical. */
+object HomeGradients {
+    val Hero = Brush.linearGradient(
+        colors = listOf(
+            HomeColors.HeroDeep,
+            HomeColors.HeroRidge,
+            HomeColors.HeroCrest
+        )
+    )
+
+    val HeroSoft = Brush.linearGradient(
+        colors = listOf(HomeColors.ForestPrimary, HomeColors.ForestMedium)
+    )
+
+    val MintWash = Brush.verticalGradient(
+        colors = listOf(HomeColors.SoftMint, HomeColors.SurfaceWhite)
+    )
+
+    val MintCard = Brush.linearGradient(
+        colors = listOf(HomeColors.TintCardMint, HomeColors.SoftMint)
+    )
+
+    val IrisCard = Brush.linearGradient(
+        colors = listOf(HomeColors.TintCardIris, HomeColors.IrisBg)
+    )
+
+    val AmberCard = Brush.linearGradient(
+        colors = listOf(HomeColors.TintCardAmber, HomeColors.SunlightBg)
+    )
+}
+
+/** Elevation ramp for cards, heroes and floating chrome. */
+object HomeElevation {
+    val Card = 1.dp
+    val CardRaised = 4.dp
+    val Hero = 8.dp
 }
 
 object HomeDimens {

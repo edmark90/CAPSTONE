@@ -403,8 +403,8 @@ private fun HomeTopHeader(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(HomeColors.SurfaceWhite)
-                    .border(1.dp, HomeColors.CardBorder, CircleShape)
+                    .background(Brush.linearGradient(listOf(HomeColors.SurfaceWhite, HomeColors.SoftMint)))
+                    .border(1.dp, HomeColors.SoftMintStrong, CircleShape)
                     .clickable(onClick = onNotificationClick),
                 contentAlignment = Alignment.Center
             ) {
@@ -443,9 +443,10 @@ private fun HomeTopHeader(
 
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(42.dp)
                 .clip(CircleShape)
-                .background(HomeColors.ForestDark),
+                .background(Brush.linearGradient(listOf(HomeColors.HeroCrest, HomeColors.HeroDeep)))
+                .border(2.dp, HomeColors.SoftMintStrong, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -465,18 +466,12 @@ private fun HomeSectionHeader(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(title, fontFamily = HomeInterFont, fontSize = 18.sp, lineHeight = 24.sp,
-            fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, color = BotanicalStyle.Ink)
-        if (actionLabel != null && onAction != null) {
-            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(actionLabel, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp, color = BotanicalStyle.Green)
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(16.dp), tint = BotanicalStyle.Green)
-            }
-        }
-    }
+    BotanicalSectionHeader(
+        title = title,
+        actionLabel = actionLabel,
+        onAction = onAction,
+        accent = BotanicalStyle.Green
+    )
 }
 
 @Composable
@@ -634,34 +629,85 @@ private fun CropZoneHorizontalCard(
     }
 
 
-    Surface(color = Color.White, shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.7.dp, BotanicalStyle.Border), shadowElevation = 1.dp,
-        modifier = modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
-        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.fillMaxWidth()) {
-                val compact = LocalConfiguration.current.screenWidthDp < 390 || LocalDensity.current.fontScale > 1.2f
-                if (compact) {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        BotanicalCropPhoto(zone.slug, photoUrl, Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)))
-                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
-                            fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
-                        Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
-                    }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BotanicalCropPhoto(zone.slug, photoUrl, Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)))
-                        Column {
-                            Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
-                                fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
-                            Text("● $statusLabel", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
+    Surface(color = Color.White, shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, if (isConnected && isOnline) barColor.copy(alpha = 0.26f) else BotanicalStyle.Border),
+        shadowElevation = 1.dp,
+        modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)) {
+        Box(Modifier.background(Brush.verticalGradient(listOf(barColor.copy(alpha = 0.08f), Color.Transparent)))) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Box(Modifier.fillMaxWidth()) {
+                    val compact = LocalConfiguration.current.screenWidthDp < 390 || LocalDensity.current.fontScale > 1.2f
+                    if (compact) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CropZonePhoto(slug = zone.slug, photoUrl = photoUrl, size = 38.dp, accent = barColor)
+                            CropZoneLabels(
+                                name = zone.displayName,
+                                statusLabel = statusLabel,
+                                statusColor = barColor,
+                                compact = true,
+                                modifier = Modifier
+                            )
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CropZonePhoto(slug = zone.slug, photoUrl = photoUrl, size = 32.dp, accent = barColor)
+                            CropZoneLabels(
+                                name = zone.displayName,
+                                statusLabel = statusLabel,
+                                statusColor = barColor,
+                                compact = false,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}%",
+                        fontFamily = HomeInterFont, fontSize = 11.5.sp, lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium, color = BotanicalStyle.Muted, maxLines = 1)
+                    Text(if (displayPctInt != null) "$displayPctInt%" else "--",
+                        fontFamily = HomeInterFont, fontSize = 12.5.sp, lineHeight = 16.sp,
+                        fontWeight = FontWeight.Bold, color = if (canShowPct) barColor else BotanicalStyle.Muted, maxLines = 1)
+                }
+                LinearProgressIndicator(progress = { progressFraction }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                    color = barColor, trackColor = HomeColors.SoftMint, drawStopIndicator = {})
             }
-            Text("${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}% target",
-                fontFamily = HomeInterFont, fontSize = 12.5.sp, lineHeight = 17.sp, color = BotanicalStyle.Muted, maxLines = 1)
-            LinearProgressIndicator(progress = { progressFraction }, Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                color = barColor, trackColor = BotanicalStyle.Track, drawStopIndicator = {})
+        }
+    }
+}
+
+@Composable
+private fun CropZonePhoto(slug: String, photoUrl: String?, size: androidx.compose.ui.unit.Dp, accent: Color) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(11.dp))
+            .background(HomeColors.SoftMint)
+            .border(1.5.dp, Color.White, RoundedCornerShape(11.dp))
+    ) {
+        BotanicalCropPhoto(slug, photoUrl, Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun CropZoneLabels(
+    name: String,
+    statusLabel: String,
+    statusColor: Color,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = modifier) {
+        Text(name, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
+            fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.size(5.dp).clip(CircleShape).background(statusColor))
+            Text(statusLabel, fontFamily = HomeInterFont, fontSize = 11.5.sp, lineHeight = 15.sp,
+                fontWeight = FontWeight.SemiBold, color = statusColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1038,19 +1084,29 @@ private fun LiveSensorTrendsCard(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 items(HomeTrendTab.entries, key = { it.name }) { tab ->
                     val selected = tab == activeTab
-                    Surface(color = if (selected) BotanicalStyle.Green else Color.Transparent, shape = CircleShape,
-                        modifier = Modifier.clip(CircleShape).clickable { activeTab = tab }) {
-                        Row(Modifier.padding(horizontal = 6.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        color = if (selected) tab.pillColor else HomeColors.SubtleSurface,
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) tab.pillColor else HomeColors.CardBorder
+                        ),
+                        modifier = Modifier.clip(CircleShape).clickable { activeTab = tab }
+                    ) {
+                        Row(Modifier.padding(horizontal = 9.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Icon(when (tab) {
                                 HomeTrendTab.TEMPERATURE -> Icons.Filled.Thermostat
                                 HomeTrendTab.HUMIDITY -> Icons.Filled.Opacity
                                 HomeTrendTab.MOISTURE -> Icons.Outlined.Spa
                                 HomeTrendTab.LIGHT -> Icons.Filled.WbSunny
                                 HomeTrendTab.RESERVOIR -> Icons.Filled.WaterDrop
-                            }, null, Modifier.size(16.dp), tint = if (selected) Color.White else BotanicalStyle.Muted)
-                            Text(tab.label, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
-                                color = if (selected) Color.White else BotanicalStyle.Muted)
+                            }, null, Modifier.size(15.dp), tint = if (selected) Color.White else tab.lineColor)
+                            Text(
+                                tab.label, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) Color.White else HomeColors.TextSecondary
+                            )
                         }
                     }
                 }
@@ -1193,34 +1249,104 @@ private fun HomeCareGuidesSection(
         val key = resolveDiseaseRepositoryKey(topPlan.className, topPlan.diseaseName, topPlan.isHealthy)
         com.example.smartplantcare.ML.DiseaseRepository.getDiseaseInfo(key).careTips
     } else "Scan a leaf to save its diagnosis and tailored care steps."
+    val needsCare = topPlan != null && !topPlan.isHealthy
+    val cardTint = if (needsCare) HomeColors.AlertBg else BotanicalStyle.Mint
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HomeSectionHeader("Care Guides", "View all", onDoctorClick)
-        Surface(color = Color.White, shape = RoundedCornerShape(14.dp), shadowElevation = 1.dp,
-            border = BorderStroke(0.7.dp, BotanicalStyle.Border),
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+        Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 2.dp,
+            border = BorderStroke(
+                1.dp,
+                if (needsCare) HomeColors.AlertRed.copy(alpha = 0.22f) else HomeColors.CardBorder
+            ),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable {
                 if (topPlan != null) onPlanClick(topPlan.id) else onScanClick()
-            }) {
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)).background(BotanicalStyle.Mint), contentAlignment = Alignment.Center) {
-                    if (topPlan != null && topPlan.imageUrl.isNotBlank()) {
-                        AsyncImage(model = if (topPlan.imageUrl.startsWith("/")) File(topPlan.imageUrl) else topPlan.imageUrl,
-                            contentDescription = topPlan.plantName, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    } else Icon(Icons.Outlined.Spa, null, Modifier.size(28.dp), tint = BotanicalStyle.Green)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(topPlan?.plantName?.ifBlank { "Saved plant" } ?: "No care guides yet", fontFamily = HomeInterFont,
-                        fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
-                    if (topPlan != null) Surface(color = if (topPlan.isHealthy) HomeColors.SuccessBg else Color(0xFFFFE1DE), shape = CircleShape) {
-                        Text(if (topPlan.isHealthy) "Healthy" else "Needs care", fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
-                            color = if (topPlan.isHealthy) BotanicalStyle.Green else HomeColors.AlertRed,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+            }
+        ) {
+            Box(Modifier.background(Brush.verticalGradient(listOf(cardTint, Color.White)))) {
+                Row(
+                    Modifier.padding(13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(HomeColors.PlaceholderBg)
+                            .border(1.5.dp, Color.White, RoundedCornerShape(15.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (topPlan != null && topPlan.imageUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = if (topPlan.imageUrl.startsWith("/")) File(topPlan.imageUrl) else topPlan.imageUrl,
+                                contentDescription = topPlan.plantName,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Icon(Icons.Outlined.Spa, null, Modifier.size(28.dp), tint = BotanicalStyle.Green)
+                        }
                     }
-                    Text(careSummary, fontFamily = HomeInterFont, fontSize = 12.5.sp, lineHeight = 17.sp,
-                        color = BotanicalStyle.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                Box(Modifier.size(28.dp).clip(CircleShape).background(BotanicalStyle.Mint), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.ChevronRight, null, Modifier.size(20.dp), tint = BotanicalStyle.Green)
+
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = topPlan?.plantName?.ifBlank { "Saved plant" } ?: "No care guides yet",
+                            fontFamily = HomeInterFont,
+                            fontSize = 15.5.sp, lineHeight = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                            color = BotanicalStyle.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (topPlan != null) {
+                            BotanicalPill(
+                                text = if (topPlan.isHealthy) "Healthy" else "Needs care",
+                                foreground = if (topPlan.isHealthy) HomeColors.SuccessGreen else HomeColors.AlertRed,
+                                background = if (topPlan.isHealthy) HomeColors.SuccessBg else HomeColors.AlertBg
+                            )
+                        }
+                        Text(
+                            text = careSummary,
+                            fontFamily = HomeInterFont,
+                            fontSize = 12.5.sp, lineHeight = 17.sp,
+                            color = BotanicalStyle.Muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (topPlan != null) "Open care guide" else "Scan a leaf to start",
+                                fontFamily = HomeInterFont,
+                                fontSize = 11.5.sp, lineHeight = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (needsCare) HomeColors.AlertRed else BotanicalStyle.Green
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward, null,
+                                Modifier.size(12.dp),
+                                tint = if (needsCare) HomeColors.AlertRed else BotanicalStyle.Green
+                            )
+                        }
+                    }
+
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(1.dp, HomeColors.CardBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.ChevronRight, null, Modifier.size(18.dp), tint = BotanicalStyle.Green)
+                    }
                 }
             }
         }
@@ -1237,8 +1363,24 @@ private fun HomePlantAiToolsSection(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HomeSectionHeader("Plant Tools")
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            HomeToolRow(Icons.Filled.CenterFocusWeak, "Scan leaf health", "Diagnose symptoms and get care steps", onScanClick, Modifier.weight(1f).fillMaxHeight())
-            HomeToolRow(Icons.Outlined.Eco, "Identify species", "Match a photo against the plant library", onIdentifyClick, Modifier.weight(1f).fillMaxHeight())
+            HomeToolRow(
+                icon = Icons.Filled.CenterFocusWeak,
+                title = "Scan leaf health",
+                subtitle = "Diagnose symptoms",
+                accent = HomeColors.ForestPrimary,
+                accentSurface = HomeColors.SoftMint,
+                onClick = onScanClick,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            HomeToolRow(
+                icon = Icons.Outlined.Eco,
+                title = "Identify species",
+                subtitle = "Match the library",
+                accent = HomeColors.Iris,
+                accentSurface = HomeColors.IrisBg,
+                onClick = onIdentifyClick,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
         }
     }
 }
@@ -1248,20 +1390,52 @@ private fun HomeToolRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    accent: Color,
+    accentSurface: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(color = Color.White, shape = RoundedCornerShape(14.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
-        modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
-        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BotanicalIconTile(icon, Modifier.size(38.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
-                    fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
-                Text(subtitle, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.16f)),
+        shadowElevation = 1.dp,
+        modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+    ) {
+        Box(Modifier.background(Brush.verticalGradient(listOf(accentSurface, Color.White)))) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color.White)
+                            .border(1.dp, accent.copy(alpha = 0.18f), RoundedCornerShape(11.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(icon, null, Modifier.size(18.dp), tint = accent)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(14.dp), tint = accent.copy(alpha = 0.65f))
+                }
+                Text(
+                    title,
+                    fontFamily = HomeInterFont,
+                    fontSize = 13.sp, lineHeight = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BotanicalStyle.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    subtitle,
+                    fontFamily = HomeInterFont,
+                    fontSize = 11.5.sp, lineHeight = 15.sp,
+                    color = BotanicalStyle.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Icon(Icons.Filled.ChevronRight, null, Modifier.size(12.dp), tint = BotanicalStyle.Muted)
         }
     }
 }

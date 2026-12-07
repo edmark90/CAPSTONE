@@ -272,8 +272,9 @@ internal fun MyPlantsDashboardScreen(
                                 shape = RoundedCornerShape(50),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (selected) HomeColors.ForestPrimary else HomeColors.CardBorder
+                                    if (selected) HomeColors.ForestMedium else HomeColors.CardBorder
                                 ),
+                                shadowElevation = if (selected) 2.dp else 0.dp,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .clickable { onSelectDevice(link.deviceId) }
@@ -711,14 +712,27 @@ private fun DashboardTopBar(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "Smart IoT Garden",
-                fontFamily = HomeInterFont,
-                fontSize = 13.5.sp, lineHeight = 18.sp,
-                color = HomeColors.TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isDeviceOnline) HomeColors.EmeraldAccent else HomeColors.TextMuted)
+                )
+                Text(
+                    text = "SMART IOT GARDEN",
+                    fontFamily = HomeInterFont,
+                    fontSize = 10.5.sp, lineHeight = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp,
+                    color = HomeColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -771,7 +785,8 @@ private fun TopBarActionButton(
     Surface(
         color = HomeColors.SurfaceWhite,
         shape = RoundedCornerShape(13.dp),
-        border = BorderStroke(1.dp, HomeColors.CardBorder),
+        border = BorderStroke(1.dp, HomeColors.SoftMintStrong),
+        shadowElevation = 1.dp,
         modifier = Modifier
             .size(38.dp)
             .clip(RoundedCornerShape(13.dp))
@@ -2047,11 +2062,19 @@ private fun SectionTitleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        Box(
+            modifier = Modifier
+                .size(width = 4.dp, height = 22.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Brush.verticalGradient(listOf(BotanicalStyle.Green, HomeColors.EmeraldAccent)))
+        )
+        Spacer(Modifier.width(9.dp))
         Text(
             text = title,
             fontFamily = HomeInterFont,
             fontSize = 18.sp, lineHeight = 24.sp,
             fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
             color = HomeColors.TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -2059,24 +2082,38 @@ private fun SectionTitleRow(
                 .weight(1f)
                 .padding(end = 8.dp)
         )
+        val isOffline = trailingLabel.equals("Offline", ignoreCase = true)
+        val isNoInternet = trailingLabel.equals("No Internet", ignoreCase = true)
+        val statusTint = when {
+            isOffline -> HomeColors.AlertRed
+            isNoInternet -> HomeColors.WarningAmber
+            else -> trailingIconTint
+        }
         Surface(
-            color = HomeColors.SurfaceWhite,
+            color = if (isOffline || isNoInternet) statusTint.copy(alpha = 0.08f) else HomeColors.SurfaceWhite,
             shape = RoundedCornerShape(50),
-            border = BorderStroke(1.dp, HomeColors.CardBorder)
+            border = BorderStroke(
+                1.dp,
+                if (isOffline || isNoInternet) statusTint.copy(alpha = 0.24f) else HomeColors.CardBorder
+            )
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-
-                Box(Modifier.size(7.dp).clip(CircleShape).background(BotanicalStyle.Green))
+                Icon(
+                    imageVector = if (isOffline || isNoInternet) Icons.Filled.CloudOff else trailingIcon,
+                    contentDescription = null,
+                    tint = statusTint,
+                    modifier = Modifier.size(13.dp)
+                )
                 Text(
                     text = trailingLabel,
                     fontFamily = HomeInterFont,
                     fontSize = 12.5.sp, lineHeight = 17.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = trailingFg,
+                    color = if (isOffline || isNoInternet) statusTint else trailingFg,
                     maxLines = 1
                 )
                 Icon(Icons.Filled.ChevronRight, null, Modifier.size(14.dp), tint = BotanicalStyle.Muted)

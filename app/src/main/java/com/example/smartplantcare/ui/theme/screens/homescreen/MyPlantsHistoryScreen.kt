@@ -553,7 +553,8 @@ private fun HistoryTopHeader(
         Surface(
             color = HomeColors.SurfaceWhite,
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, HomeColors.CardBorder),
+            border = BorderStroke(1.dp, HomeColors.SoftMintStrong),
+            shadowElevation = 1.dp,
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(14.dp))
@@ -569,23 +570,37 @@ private fun HistoryTopHeader(
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "7-Day History & Records",
                 fontFamily = HomeInterFont,
-                fontSize = 18.5.sp,
-                lineHeight = 22.sp,
+                fontSize = 19.sp,
+                lineHeight = 23.sp,
+                letterSpacing = (-0.4).sp,
                 fontWeight = FontWeight.Bold,
                 color = HomeColors.TextPrimary,
                 maxLines = 2
             )
+            if (boxName.isNotBlank()) {
+                Text(
+                    text = boxName,
+                    fontFamily = HomeInterFont,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = HomeColors.ForestMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             
         }
         Spacer(modifier = Modifier.width(8.dp))
         Surface(
-            color = HomeColors.SurfaceWhite,
+            color = HomeColors.ForestPrimary,
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, HomeColors.CardBorder),
+            border = BorderStroke(1.dp, HomeColors.ForestMedium),
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(14.dp))
@@ -596,13 +611,13 @@ private fun HistoryTopHeader(
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = HomeColors.ForestPrimary
+                        color = Color.White
                     )
                 } else {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
                         contentDescription = "Sync 7-Day History",
-                        tint = HomeColors.ForestPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                 }

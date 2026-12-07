@@ -10,14 +10,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Eco
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Thermostat
-import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material.icons.filled.Thermostat
-import androidx.compose.material.icons.filled.WbSunny
-import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -35,8 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.smartplantcare.R
-import com.example.smartplantcare.iot.LiveDeviceSnapshot
 import com.example.smartplantcare.iot.DeviceTelemetry
+import com.example.smartplantcare.iot.LiveDeviceSnapshot
 import java.util.Locale
 
 /** Screen-local reference styling: does not change the shared navigation theme. */
@@ -85,9 +82,19 @@ internal fun BotanicalSummaryCard(
 ) {
     val t = snapshot?.telemetry
     val lastSeen = snapshot?.let { maxOf(it.status.lastSeenAt, it.telemetry.updatedAt) } ?: 0L
-    val ageMinutes = ((nowMs - lastSeen) / 60_000L).coerceAtLeast(1)
-    val age = if (ageMinutes < 60) "${ageMinutes}m ago" else "${ageMinutes / 60}h ago"
+    val ageSeconds = ((nowMs - lastSeen) / 1000L).coerceAtLeast(0L)
+    val age = when {
+        ageSeconds < 60L -> "${ageSeconds}s ago"
+        ageSeconds < 3_600L -> "${ageSeconds / 60L}m ago"
+        else -> "${ageSeconds / 3_600L}h ago"
+    }
     val status = when { !isConnected -> "Not connected"; isOnline -> "Online"; else -> "Offline" }
+    // Freshness of the ESP32 data on the device itself, so "is it really syncing?" is visible.
+    val freshness = when {
+        lastSeen <= 0L -> null
+        isOnline -> if (ageSeconds < 5L) "Synced just now" else "Synced $age"
+        else -> "Last seen $age"
+    }
     Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFFF2F8F4),
         border = BorderStroke(0.7.dp, BotanicalStyle.Border), shadowElevation = 2.dp,
         modifier = Modifier.fillMaxWidth().then(if (isHome) Modifier.clickable(onClick = onAction) else Modifier)) {
@@ -109,8 +116,20 @@ internal fun BotanicalSummaryCard(
                             Spacer(Modifier.width(5.dp))
                             Text(status, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
                                 fontWeight = FontWeight.SemiBold, color = BotanicalStyle.Green)
-                            if (lastSeen > 0 && !isOnline) Text(" · Last seen $age", fontFamily = HomeInterFont,
-                                fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // Home keeps its original compact header; My Plants always shows the
+                            // live sync age so stale ESP32 data is immediately obvious.
+                            if (freshness != null && (!isHome || !isOnline)) {
+                                Text(
+                                    text = " · $freshness",
+                                    fontFamily = HomeInterFont,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = if (isOnline) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isOnline && !isHome) BotanicalStyle.Green else BotanicalStyle.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.width(5.dp))

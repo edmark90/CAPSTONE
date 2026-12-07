@@ -7,6 +7,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Stop
@@ -64,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -303,9 +306,10 @@ fun ImageHeaderSection(imageUrl: String, confidence: Float) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(HomeColors.PlaceholderBg),
+            .height(234.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(HomeColors.PlaceholderBg)
+            .border(1.dp, HomeColors.CardBorder, RoundedCornerShape(24.dp)),
         contentAlignment = Alignment.Center
     ) {
         if (imageRequest != null) {
@@ -315,6 +319,38 @@ fun ImageHeaderSection(imageUrl: String, confidence: Float) {
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
+                        )
+                    )
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PhotoCamera,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Diagnosis photo",
+                    fontFamily = HomeInterFont,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
         } else {
             Icon(
                 imageVector = Icons.Default.Image,
@@ -330,9 +366,10 @@ fun ImageHeaderSection(imageUrl: String, confidence: Float) {
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp),
-                color = HomeColors.SurfaceWhite.copy(alpha = 0.95f),
+                color = HomeColors.SurfaceWhite,
                 shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, HomeColors.CardBorder)
+                border = BorderStroke(1.dp, HomeColors.SoftMintStrong),
+                shadowElevation = 2.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),

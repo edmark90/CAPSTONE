@@ -266,9 +266,12 @@ fun MyPlantsScreen(
             (uiState.isLoadingInitialDevices ||
                 (uiState.step == MyPlantsStep.LIVE_DASHBOARD && uiState.liveSnapshot == null)) &&
                 isAuthenticated && !isGuest -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = HomeColors.ForestPrimary)
-                }
+                BotanicalLoadingState(
+                    message = "Syncing with your smart garden...",
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp)
+                )
             }
 
             uiState.step == MyPlantsStep.WIFI_AND_CLAIM -> {
