@@ -543,8 +543,8 @@ fun NotificationItem(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
             containerColor = when {
-                isOverdue -> Color(0xFFFFFAFA)
-                !notification.isRead -> Color(0xFFF3FAF6)
+                isOverdue -> HomeColors.OverdueTint
+                !notification.isRead -> HomeColors.UnreadTint
                 else -> HomeColors.SurfaceWhite
             }
         ),
@@ -571,7 +571,7 @@ fun NotificationItem(
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             when {
-                                isOverdue -> Brush.linearGradient(listOf(HomeColors.AlertBg, Color.White))
+                                isOverdue -> Brush.linearGradient(listOf(HomeColors.AlertBg, HomeColors.SurfaceWhite))
                                 !notification.isRead -> Brush.linearGradient(listOf(HomeColors.SoftMint, HomeColors.SurfaceWhite))
                                 else -> Brush.linearGradient(listOf(HomeColors.PlaceholderBg, HomeColors.SurfaceWhite))
                             }
@@ -621,7 +621,7 @@ fun NotificationItem(
                             .offset(x = 3.dp, y = (-3).dp)
                             .align(Alignment.TopEnd)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(HomeColors.SurfaceWhite)
                             .padding(2.dp)
                             .clip(CircleShape)
                             .background(if (isOverdue) HomeColors.AlertRed else HomeColors.ForestPrimary)

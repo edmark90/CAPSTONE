@@ -104,9 +104,9 @@ import com.example.smartplantcare.iot.MyPlantsUiState
 import com.example.smartplantcare.iot.NearbyEspDevice
 import com.example.smartplantcare.iot.ScannedWifiNetwork
 
-private val RingOuter = Color(0xFFEAF3EE)
-private val RingMid = Color(0xFFD5E9DE)
-private val RingInner = Color(0xFFBBDCCB)
+private val RingOuter: Color @Composable get() = HomeColors.SoftMint
+private val RingMid: Color @Composable get() = HomeColors.SoftMintStrong
+private val RingInner: Color @Composable get() = HomeColors.MintGlow.copy(alpha = 0.45f)
 
 // ─── PAGE 1: Nearby ESP32 Scanner & Connect Page ─────────────────────────────
 
@@ -1590,14 +1590,20 @@ internal fun RadarScanArea(
         0f
     }
 
+    val accentColor = HomeColors.EmeraldAccent
+    val primaryColor = HomeColors.ForestPrimary
+    val ringOuter = RingOuter
+    val ringMid = RingMid
+    val ringInner = RingInner
+
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val maxRadius = min(size.width, size.height) / 2f
             val center = Offset(size.width / 2f, size.height / 2f)
 
-            drawCircle(color = RingOuter, radius = maxRadius, center = center)
-            drawCircle(color = RingMid, radius = maxRadius * 0.72f, center = center)
-            drawCircle(color = RingInner, radius = maxRadius * 0.48f, center = center)
+            drawCircle(color = ringOuter, radius = maxRadius, center = center)
+            drawCircle(color = ringMid, radius = maxRadius * 0.72f, center = center)
+            drawCircle(color = ringInner, radius = maxRadius * 0.48f, center = center)
 
             val lineColor = Color.White.copy(alpha = 0.65f)
             drawLine(lineColor, Offset(center.x - maxRadius, center.y), Offset(center.x + maxRadius, center.y), 1.dp.toPx())
@@ -1608,7 +1614,7 @@ internal fun RadarScanArea(
                 val arcTopLeft = Offset(center.x - maxRadius, center.y - maxRadius)
                 val arcSize = Size(maxRadius * 2f, maxRadius * 2f)
                 drawArc(
-                    color = HomeColors.EmeraldAccent.copy(alpha = 0.16f),
+                    color = accentColor.copy(alpha = 0.16f),
                     startAngle = sweepAngle - 58f,
                     sweepAngle = 58f,
                     useCenter = true,
@@ -1616,7 +1622,7 @@ internal fun RadarScanArea(
                     size = arcSize
                 )
                 drawArc(
-                    color = HomeColors.ForestPrimary.copy(alpha = 0.22f),
+                    color = primaryColor.copy(alpha = 0.22f),
                     startAngle = sweepAngle - 22f,
                     sweepAngle = 22f,
                     useCenter = true,
@@ -1627,7 +1633,7 @@ internal fun RadarScanArea(
                 val endX = center.x + (maxRadius * cos(rad)).toFloat()
                 val endY = center.y + (maxRadius * sin(rad)).toFloat()
                 drawLine(
-                    color = HomeColors.ForestPrimary.copy(alpha = 0.75f),
+                    color = primaryColor.copy(alpha = 0.75f),
                     start = center,
                     end = Offset(endX, endY),
                     strokeWidth = 2.5.dp.toPx(),
@@ -1640,7 +1646,7 @@ internal fun RadarScanArea(
                     val radius = maxRadius * 0.26f + phase * maxRadius * 0.74f
                     val alpha = (1f - phase).coerceIn(0f, 1f) * 0.55f
                     drawCircle(
-                        color = HomeColors.ForestPrimary.copy(alpha = alpha),
+                        color = primaryColor.copy(alpha = alpha),
                         radius = radius,
                         center = center,
                         style = Stroke(width = 2.dp.toPx())
@@ -1648,7 +1654,7 @@ internal fun RadarScanArea(
                 }
             }
 
-            val dotColor = HomeColors.ForestPrimary.copy(alpha = if (isScanning) 0.9f else 0.4f)
+            val dotColor = primaryColor.copy(alpha = if (isScanning) 0.9f else 0.4f)
             val dotRadius = 4.dp.toPx()
             drawCircle(dotColor, radius = dotRadius, center = Offset(center.x - maxRadius * 0.62f, center.y - maxRadius * 0.42f))
             drawCircle(dotColor, radius = dotRadius, center = Offset(center.x + maxRadius * 0.72f, center.y - maxRadius * 0.05f))
@@ -1670,6 +1676,7 @@ internal fun RadarScanArea(
 
 @Composable
 private fun LeafIcon(modifier: Modifier = Modifier) {
+    val leafVeinColor = HomeColors.ForestMedium
     Box(
         modifier = modifier.drawWithCache {
             val w = size.width
@@ -1677,7 +1684,7 @@ private fun LeafIcon(modifier: Modifier = Modifier) {
             val center = Offset(w * 0.5f, h * 0.48f)
             val u = (min(w, h) * 0.5f) / 230f
             val leafColor = Color.White.copy(alpha = 0.95f)
-            val veinColor = HomeColors.ForestMedium
+            val veinColor = leafVeinColor
 
             val leaf = Path().apply {
                 moveTo(0f, -230f * u)

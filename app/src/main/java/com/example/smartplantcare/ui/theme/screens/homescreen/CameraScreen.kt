@@ -715,10 +715,10 @@ private fun ViewfinderCutoutOverlay(boxSize: Dp) {
 
 @Composable
 private fun StaticScanFrame(modifier: Modifier) {
+    val cornerColor = HomeColors.MintGlow
     Canvas(modifier = modifier) {
         val cornerLength = 34.dp.toPx()
         val strokeWidth = 4.dp.toPx()
-        val cornerColor = HomeColors.MintGlow
         val w = size.width
         val h = size.height
 

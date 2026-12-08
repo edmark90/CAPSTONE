@@ -342,6 +342,8 @@ internal fun ModernTrendLineChart(
                     return padTopPx + plotH - (norm * plotH)
                 }
 
+                val gridLineColor = HomeColors.PillTrackBg
+                val mutedTextColor = HomeColors.TextMuted
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val baselineY = padTopPx + plotH
 
@@ -349,7 +351,7 @@ internal fun ModernTrendLineChart(
                     yTicks.forEach { tick ->
                         val y = yForValue(tick)
                         drawLine(
-                            color = Color(0xFFEDF3EF),
+                            color = gridLineColor,
                             start = Offset(padLeftPx, y),
                             end = Offset(padLeftPx + plotW, y),
                             strokeWidth = 1.dp.toPx()
@@ -458,7 +460,7 @@ internal fun ModernTrendLineChart(
                             PointInspectionStatus.SENSOR_FAULT,
                             PointInspectionStatus.PHONE_OFFLINE -> HomeColors.WarningAmber
                             PointInspectionStatus.FUTURE_TIME,
-                            PointInspectionStatus.LEGACY_HOURLY_ONLY -> HomeColors.TextMuted
+                            PointInspectionStatus.LEGACY_HOURLY_ONLY -> mutedTextColor
                             else -> pillBgColor
                         }
                         drawLine(

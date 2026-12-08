@@ -108,11 +108,11 @@ private object HistoryChartColors {
 
     val OfflineBandBg = Color(0xFFDC2626).copy(alpha = 0.065f)
     val OfflineBandBorder = Color(0xFFDC2626).copy(alpha = 0.28f)
-    val GridLine = Color(0xFFE5ECE8)
+    val GridLine: Color @Composable get() = HomeColors.DividerLine
 }
 
-private enum class SoilFilterTab(val slug: String, val label: String, val dotColor: Color) {
-    ALL("all", "All Crops", HomeColors.ForestPrimary),
+private enum class SoilFilterTab(val slug: String, val label: String, val chartColor: Color?) {
+    ALL("all", "All Crops", null),
     TOMATO("tomato", "Tomato", HistoryChartColors.TomatoLine),
     CHILI("chili", "Chili", HistoryChartColors.ChiliLine),
     EGGPLANT("eggplant", "Eggplant", HistoryChartColors.EggplantLine)
@@ -1223,7 +1223,7 @@ private fun SoilMoistureHistoryCard(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (chosen) Color.White else tab.dotColor)
+                                    .background(if (chosen) HomeColors.SurfaceWhite else (tab.chartColor ?: HomeColors.ForestPrimary))
                             )
                             Text(
                                 text = tab.label,
@@ -1983,7 +1983,7 @@ private fun DiscontinuousTimelineChart(
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFFFAFDFB))
+                    .background(HomeColors.SurfaceWhite)
                     .pointerInput(granularity, selectedMinuteHour) {
                         detectTapGestures { offset ->
                             val usableW = (size.width - 16.dp.toPx()).coerceAtLeast(1f)
@@ -2019,6 +2019,8 @@ private fun DiscontinuousTimelineChart(
                     return padTop + plotH - (norm * plotH)
                 }
 
+                val gridLineColor = HistoryChartColors.GridLine
+                val inspectedLineColor = HomeColors.ForestPrimary
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val baselineY = padTop + plotH
                     if (plotW <= 1f || plotH <= 1f) return@Canvas
@@ -2027,7 +2029,7 @@ private fun DiscontinuousTimelineChart(
                     yTickValues.forEach { tick ->
                         val y = yForValuePx(tick)
                         drawLine(
-                            color = HistoryChartColors.GridLine,
+                            color = gridLineColor,
                             start = Offset(padH, y),
                             end = Offset(padH + plotW, y),
                             strokeWidth = 1.dp.toPx()
@@ -2038,7 +2040,7 @@ private fun DiscontinuousTimelineChart(
                     verticalGuideCoords.forEach { xVal ->
                         val x = xForCoordPx(xVal)
                         drawLine(
-                            color = HistoryChartColors.GridLine.copy(alpha = 0.45f),
+                            color = gridLineColor.copy(alpha = 0.45f),
                             start = Offset(x, padTop),
                             end = Offset(x, baselineY),
                             strokeWidth = 0.7.dp.toPx()
@@ -2172,7 +2174,7 @@ private fun DiscontinuousTimelineChart(
                     if (inspectedSlot != null) {
                         val x = xForCoordPx(slotToXCoord(inspectedSlot))
                         drawLine(
-                            color = HomeColors.ForestPrimary.copy(alpha = 0.55f),
+                            color = inspectedLineColor.copy(alpha = 0.55f),
                             start = Offset(x, padTop),
                             end = Offset(x, baselineY),
                             strokeWidth = 1.3.dp.toPx(),

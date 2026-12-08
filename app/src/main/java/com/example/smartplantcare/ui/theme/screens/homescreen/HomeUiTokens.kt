@@ -1,5 +1,6 @@
 package com.example.smartplantcare.ui.theme.screens.homescreen
 
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.Font
@@ -7,38 +8,40 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.smartplantcare.R
+import com.example.smartplantcare.ui.theme.LocalHomePalette
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
  * Shared design tokens and cached helpers for all screens inside the homescreen package.
- * Keeps colors, typography, spacing, and formatting consistent without allocating per-frame objects.
+ * Brand and neutral tokens are resolved from the active [com.example.smartplantcare.ui.theme.HomePalette]
+ * so the selected appearance applies consistently. Semantic status colours stay fixed.
  */
 object HomeColors {
-    val PageBg = Color(0xFFF6F9F7)
-    val SurfaceWhite = Color(0xFFFFFFFF)
-    val SoftMint = Color(0xFFEAF4EE)
-    val SoftMintStrong = Color(0xFFD7EBE0)
-    val CardBorder = Color(0xFFE3ECE6)
-    val DividerLine = Color(0xFFE8EFEA)
+    val PageBg: Color @Composable get() = LocalHomePalette.current.pageBg
+    val SurfaceWhite: Color @Composable get() = LocalHomePalette.current.surfaceWhite
+    val SoftMint: Color @Composable get() = LocalHomePalette.current.softMint
+    val SoftMintStrong: Color @Composable get() = LocalHomePalette.current.softMintStrong
+    val CardBorder: Color @Composable get() = LocalHomePalette.current.cardBorder
+    val DividerLine: Color @Composable get() = LocalHomePalette.current.dividerLine
 
-    val ForestPrimary = Color(0xFF1B4332)
-    val ForestDark = Color(0xFF0F291E)
-    val ForestMedium = Color(0xFF2D6A4F)
-    val HeroGradientStart = Color(0xFF0F3524)
-    val HeroGradientMid = Color(0xFF1B4332)
-    val HeroGradientEnd = Color(0xFF133A29)
-    val EmeraldAccent = Color(0xFF10B981)
-    val MintGlow = Color(0xFF34D399)
+    val ForestPrimary: Color @Composable get() = LocalHomePalette.current.forestPrimary
+    val ForestDark: Color @Composable get() = LocalHomePalette.current.forestDark
+    val ForestMedium: Color @Composable get() = LocalHomePalette.current.forestMedium
+    val HeroGradientStart: Color @Composable get() = LocalHomePalette.current.heroGradientStart
+    val HeroGradientMid: Color @Composable get() = LocalHomePalette.current.heroGradientMid
+    val HeroGradientEnd: Color @Composable get() = LocalHomePalette.current.heroGradientEnd
+    val EmeraldAccent: Color @Composable get() = LocalHomePalette.current.emeraldAccent
+    val MintGlow: Color @Composable get() = LocalHomePalette.current.mintGlow
 
-    val PillTrackBg = Color(0xFFEDF3EF)
-    val SubtleSurface = Color(0xFFF8FBF9)
+    val PillTrackBg: Color @Composable get() = LocalHomePalette.current.pillTrackBg
+    val SubtleSurface: Color @Composable get() = LocalHomePalette.current.subtleSurface
 
-    val TextPrimary = Color(0xFF111827)
-    val TextSecondary = Color(0xFF4B5563)
-    // WCAG AA compliant (>= 4.5:1 on SurfaceWhite and PageBg)
-    val TextMuted = Color(0xFF6B7280)
+    val TextPrimary: Color @Composable get() = LocalHomePalette.current.textPrimary
+    val TextSecondary: Color @Composable get() = LocalHomePalette.current.textSecondary
+    // WCAG AA compliant (>= 4.5:1 on both surface and page background)
+    val TextMuted: Color @Composable get() = LocalHomePalette.current.textMuted
 
     val SuccessGreen = Color(0xFF059669)
     val SuccessBg = Color(0xFFECFDF5)
@@ -54,12 +57,12 @@ object HomeColors {
     val WaterBlue = Color(0xFF0284C7)
     val WaterBg = Color(0xFFF0F9FF)
 
-    val PlaceholderBg = Color(0xFFEFF3F0)
-    // WCAG AA compliant inactive navigation tint (>= 4.5:1 on SurfaceWhite)
-    val NavInactive = Color(0xFF64746E)
+    val PlaceholderBg: Color @Composable get() = LocalHomePalette.current.placeholderBg
+    // WCAG AA compliant inactive navigation tint (>= 4.5:1 on surface)
+    val NavInactive: Color @Composable get() = LocalHomePalette.current.navInactive
 
     // Semantic surface tints & interactive controls
-    val SwitchTrackUnchecked = Color(0xFFCDD4CD)
+    val SwitchTrackUnchecked: Color @Composable get() = LocalHomePalette.current.switchTrackUnchecked
     val CameraFlashActive = Color(0xFFF59E0B)
     val SubtleRedTint = Color(0xFFFFF5F5)
     val SubtleMintTint = Color(0xFFF1F9F4)
@@ -92,8 +95,6 @@ object HomeColors {
     val RadarRingInner = Color(0xFFB5DBC5)
 
     // ─── Extended brand accents ───────────────────────────────────────────────
-    // Adds a second and third hue to the palette so sensor, AI and care surfaces
-    // can be differentiated without leaving the botanical identity.
     val Iris = Color(0xFF6D5AE6)
     val IrisBg = Color(0xFFF2EFFF)
     val IrisSoft = Color(0xFFE3DCFF)
@@ -107,24 +108,28 @@ object HomeColors {
     val SkyGlow = Color(0xFF38BDF8)
 
     // ─── Premium hero build-up (deep botanical gradient + glass layers) ───────
-    val HeroDeep = Color(0xFF08231A)
-    val HeroRidge = Color(0xFF123B2B)
-    val HeroCrest = Color(0xFF1D5540)
+    val HeroDeep: Color @Composable get() = LocalHomePalette.current.heroDeep
+    val HeroRidge: Color @Composable get() = LocalHomePalette.current.heroRidge
+    val HeroCrest: Color @Composable get() = LocalHomePalette.current.heroCrest
     val HeroGlass = Color(0x16FFFFFF)
     val HeroGlassStrong = Color(0x22FFFFFF)
     val HeroGlassBorder = Color(0x2EFFFFFF)
-    val HeroIvory = Color(0xFFF4FBF6)
-    val HeroMintText = Color(0xFFA7F3D0)
+    val HeroIvory: Color @Composable get() = LocalHomePalette.current.heroIvory
+    val HeroMintText: Color @Composable get() = LocalHomePalette.current.heroMintText
 
     // Tonal card fills used to keep screens colourful but calm
-    val TintCardMint = Color(0xFFF0F8F3)
-    val TintCardIris = Color(0xFFF6F3FF)
-    val TintCardAmber = Color(0xFFFEF9EE)
+    val TintCardMint: Color @Composable get() = LocalHomePalette.current.tintCardMint
+    val TintCardIris: Color @Composable get() = LocalHomePalette.current.tintCardIris
+    val TintCardAmber: Color @Composable get() = LocalHomePalette.current.tintCardAmber
+    val TintedCardBg: Color @Composable get() = LocalHomePalette.current.tintedCardBg
+    val TintedCardBorder: Color @Composable get() = LocalHomePalette.current.tintedCardBorder
+    val UnreadTint: Color @Composable get() = LocalHomePalette.current.unreadTint
+    val OverdueTint: Color @Composable get() = LocalHomePalette.current.overdueTint
 }
 
 /** Reusable brand gradients so hero, header and CTA surfaces stay identical. */
 object HomeGradients {
-    val Hero = Brush.linearGradient(
+    val Hero: Brush @Composable get() = Brush.linearGradient(
         colors = listOf(
             HomeColors.HeroDeep,
             HomeColors.HeroRidge,
@@ -132,23 +137,23 @@ object HomeGradients {
         )
     )
 
-    val HeroSoft = Brush.linearGradient(
+    val HeroSoft: Brush @Composable get() = Brush.linearGradient(
         colors = listOf(HomeColors.ForestPrimary, HomeColors.ForestMedium)
     )
 
-    val MintWash = Brush.verticalGradient(
+    val MintWash: Brush @Composable get() = Brush.verticalGradient(
         colors = listOf(HomeColors.SoftMint, HomeColors.SurfaceWhite)
     )
 
-    val MintCard = Brush.linearGradient(
+    val MintCard: Brush @Composable get() = Brush.linearGradient(
         colors = listOf(HomeColors.TintCardMint, HomeColors.SoftMint)
     )
 
-    val IrisCard = Brush.linearGradient(
+    val IrisCard: Brush @Composable get() = Brush.linearGradient(
         colors = listOf(HomeColors.TintCardIris, HomeColors.IrisBg)
     )
 
-    val AmberCard = Brush.linearGradient(
+    val AmberCard: Brush @Composable get() = Brush.linearGradient(
         colors = listOf(HomeColors.TintCardAmber, HomeColors.SunlightBg)
     )
 }

@@ -629,7 +629,7 @@ private fun CropZoneHorizontalCard(
     }
 
 
-    Surface(color = Color.White, shape = RoundedCornerShape(16.dp),
+    Surface(color = HomeColors.SurfaceWhite, shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, if (isConnected && isOnline) barColor.copy(alpha = 0.26f) else BotanicalStyle.Border),
         shadowElevation = 1.dp,
         modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)) {
@@ -687,7 +687,7 @@ private fun CropZonePhoto(slug: String, photoUrl: String?, size: androidx.compos
             .size(size)
             .clip(RoundedCornerShape(11.dp))
             .background(HomeColors.SoftMint)
-            .border(1.5.dp, Color.White, RoundedCornerShape(11.dp))
+            .border(1.5.dp, HomeColors.SurfaceWhite, RoundedCornerShape(11.dp))
     ) {
         BotanicalCropPhoto(slug, photoUrl, Modifier.fillMaxSize())
     }
@@ -1001,7 +1001,7 @@ private fun LiveSensorTrendsCard(
             Spacer(modifier = Modifier.height(12.dp))
 
 
-        Surface(color = Color.White, shape = RoundedCornerShape(16.dp),
+        Surface(color = HomeColors.SurfaceWhite, shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.7.dp, BotanicalStyle.Border), shadowElevation = 1.dp) {
           Column(Modifier.padding(10.dp)) {
             // Hour zoom strip when By Minutes is active (All Day + 12 AM..11 PM)
@@ -1255,7 +1255,7 @@ private fun HomeCareGuidesSection(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HomeSectionHeader("Care Guides", "View all", onDoctorClick)
         Surface(
-            color = Color.White,
+            color = HomeColors.SurfaceWhite,
             shape = RoundedCornerShape(18.dp),
             shadowElevation = 2.dp,
             border = BorderStroke(
@@ -1266,7 +1266,7 @@ private fun HomeCareGuidesSection(
                 if (topPlan != null) onPlanClick(topPlan.id) else onScanClick()
             }
         ) {
-            Box(Modifier.background(Brush.verticalGradient(listOf(cardTint, Color.White)))) {
+            Box(Modifier.background(Brush.verticalGradient(listOf(cardTint, HomeColors.SurfaceWhite)))) {
                 Row(
                     Modifier.padding(13.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1277,7 +1277,7 @@ private fun HomeCareGuidesSection(
                             .size(64.dp)
                             .clip(RoundedCornerShape(15.dp))
                             .background(HomeColors.PlaceholderBg)
-                            .border(1.5.dp, Color.White, RoundedCornerShape(15.dp)),
+                            .border(1.5.dp, HomeColors.SurfaceWhite, RoundedCornerShape(15.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (topPlan != null && topPlan.imageUrl.isNotBlank()) {
@@ -1341,7 +1341,7 @@ private fun HomeCareGuidesSection(
                         Modifier
                             .size(30.dp)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(HomeColors.SurfaceWhite)
                             .border(1.dp, HomeColors.CardBorder, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1396,20 +1396,20 @@ private fun HomeToolRow(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = Color.White,
+        color = HomeColors.SurfaceWhite,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.16f)),
         shadowElevation = 1.dp,
         modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
     ) {
-        Box(Modifier.background(Brush.verticalGradient(listOf(accentSurface, Color.White)))) {
+        Box(Modifier.background(Brush.verticalGradient(listOf(accentSurface, HomeColors.SurfaceWhite)))) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(11.dp))
-                            .background(Color.White)
+                            .background(HomeColors.SurfaceWhite)
                             .border(1.dp, accent.copy(alpha = 0.18f), RoundedCornerShape(11.dp)),
                         contentAlignment = Alignment.Center
                     ) {

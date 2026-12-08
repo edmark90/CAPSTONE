@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.example.smartplantcare.ui.theme.AccentGreen
+import com.example.smartplantcare.ui.theme.AppTheme
+import com.example.smartplantcare.ui.theme.AppThemePreference
+import com.example.smartplantcare.ui.theme.DefaultHomePalette
+import com.example.smartplantcare.ui.theme.WarmHomePalette
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -56,19 +61,19 @@ import com.example.smartplantcare.R
 import com.example.smartplantcare.util.NetworkMonitor
 
 // ─── Unified Design Tokens (from HomeUiTokens) ───────────────────────────────
-private val PageBg        = HomeColors.PageBg
-private val SurfaceWhite  = HomeColors.SurfaceWhite
-private val CardBorder    = HomeColors.CardBorder
-private val MutedIconBg   = HomeColors.PlaceholderBg
-private val DividerLine   = HomeColors.DividerLine
-private val InterFont     = HomeInterFont
+private val PageBg: Color        @Composable get() = HomeColors.PageBg
+private val SurfaceWhite: Color  @Composable get() = HomeColors.SurfaceWhite
+private val CardBorder: Color    @Composable get() = HomeColors.CardBorder
+private val MutedIconBg: Color   @Composable get() = HomeColors.PlaceholderBg
+private val DividerLine: Color   @Composable get() = HomeColors.DividerLine
+private val InterFont            = HomeInterFont
 
-private val PrimaryGreen  = HomeColors.ForestPrimary
-private val SoftGreen     = HomeColors.SoftMint
-private val TextDark      = HomeColors.TextPrimary
-private val TextMedium    = HomeColors.TextSecondary
-private val TextLight     = HomeColors.TextMuted
-private val ErrorRed      = HomeColors.AlertRed
+private val PrimaryGreen: Color  @Composable get() = HomeColors.ForestPrimary
+private val SoftGreen: Color     @Composable get() = HomeColors.SoftMint
+private val TextDark: Color      @Composable get() = HomeColors.TextPrimary
+private val TextMedium: Color    @Composable get() = HomeColors.TextSecondary
+private val TextLight: Color     @Composable get() = HomeColors.TextMuted
+private val ErrorRed            = HomeColors.AlertRed
 
 // ─── SettingsScreen ──────────────────────────────────────────────────────────
 @Composable
@@ -519,6 +524,8 @@ fun SettingsScreen(
                     onMoistureUnitChange = vm::setMeasurementUnit,
                     onOpenGuide = { vm.setShowHardwareGuideDialog(true) }
                 )
+
+                AppearanceSection()
 
                 val ensureNotifPermission: (Boolean) -> Unit = { enabled ->
                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1945,7 +1952,7 @@ fun SettingsSwitchItem(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = PrimaryGreen,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFFCDD4CD)
+                uncheckedTrackColor = HomeColors.SwitchTrackUnchecked
             )
         )
     }
@@ -2299,6 +2306,143 @@ private fun UnitsAndPreferencesSection(
                 showArrow = true,
                 onClick = onOpenGuide
             )
+        }
+    }
+}
+
+// ─── Appearance Section ──────────────────────────────────────────────────────
+@Composable
+private fun AppearanceSection() {
+    val context = LocalContext.current
+    val selectedTheme by AppThemePreference.theme.collectAsState()
+
+    Column {
+        SectionTitle("Appearance")
+        Spacer(modifier = Modifier.height(8.dp))
+        SettingsCard {
+            AppTheme.entries.forEachIndexed { index, theme ->
+                ThemeOptionRow(
+                    theme = theme,
+                    selected = selectedTheme == theme,
+                    onClick = { AppThemePreference.setTheme(context, theme) }
+                )
+                if (index != AppTheme.entries.lastIndex) {
+                    HorizontalDivider(
+                        color = DividerLine,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(start = 84.dp, end = 16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeOptionRow(
+    theme: AppTheme,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val previewPalette = if (theme == AppTheme.WARM) WarmHomePalette else DefaultHomePalette
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 54.dp, height = 44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(previewPalette.pageBg)
+                .border(1.dp, HomeColors.CardBorder, RoundedCornerShape(10.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(previewPalette.forestPrimary)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(previewPalette.softMint)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(previewPalette.surfaceWhite)
+                            .border(1.dp, previewPalette.cardBorder, RoundedCornerShape(3.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(previewPalette.emeraldAccent.copy(alpha = 0.55f))
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(14.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = theme.label,
+                fontFamily = InterFont,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextDark
+            )
+            Text(
+                text = theme.description,
+                fontFamily = InterFont,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = TextMedium,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (selected) PrimaryGreen else Color.Transparent)
+                .border(
+                    width = if (selected) 0.dp else 1.5.dp,
+                    color = if (selected) PrimaryGreen else CardBorder,
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
     }
 }

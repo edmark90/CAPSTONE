@@ -13,6 +13,7 @@ import coil.ImageLoader
 import com.example.smartplantcare.navigation.AppNavigation
 import com.example.smartplantcare.notification.LegacyTreatmentCleanup
 import com.example.smartplantcare.notification.NotificationHelper
+import com.example.smartplantcare.ui.theme.AppThemePreference
 import com.example.smartplantcare.ui.theme.SmartPlantCareTheme
 import com.example.smartplantcare.ui.theme.screens.homescreen.SettingsViewModel
 import com.example.smartplantcare.util.NetworkMonitor
@@ -37,6 +38,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         handleNotificationIntent(intent)
+
+        // Restore the persisted appearance before the first frame to avoid flicker
+        AppThemePreference.init(applicationContext)
 
         // Apply saved language preference before UI is created
         SettingsViewModel.setAppLanguage(applicationContext)

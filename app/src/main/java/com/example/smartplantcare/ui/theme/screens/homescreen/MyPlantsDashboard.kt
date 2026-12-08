@@ -924,8 +924,8 @@ private fun SmartModeHorizontalTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(color = if (isTintedCard) Color(0xFFF2F9F4) else Color.White,
-        shape = RoundedCornerShape(16.dp), border = BorderStroke(0.7.dp, if (isTintedCard) Color(0xFFCAE6D3) else BotanicalStyle.Border),
+    Surface(color = if (isTintedCard) HomeColors.TintedCardBg else HomeColors.SurfaceWhite,
+        shape = RoundedCornerShape(16.dp), border = BorderStroke(0.7.dp, if (isTintedCard) HomeColors.TintedCardBorder else BotanicalStyle.Border),
         modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, onClick = onClick)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -1144,7 +1144,7 @@ private fun ProCropZoneCard(
     }
 
     val cardBg by animateColorAsState(
-        targetValue = if (isWateringThisZone) Color(0xFFF6FBFF) else HomeColors.SurfaceWhite,
+        targetValue = if (isWateringThisZone) HomeColors.WaterBg else HomeColors.SurfaceWhite,
         animationSpec = tween(300),
         label = "crop_bg_${zone.slug}"
     )
@@ -1709,6 +1709,7 @@ private fun CircularMoistureRing(
         modifier = Modifier.size(ringSize),
         contentAlignment = Alignment.Center
     ) {
+        val ringTrackColor = HomeColors.PlaceholderBg
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (isPulsingWater) {
                 drawCircle(
@@ -1723,7 +1724,7 @@ private fun CircularMoistureRing(
             val arcSize = androidx.compose.ui.geometry.Size(arcDim, arcDim)
 
             drawArc(
-                color = HomeColors.PlaceholderBg,
+                color = ringTrackColor,
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,

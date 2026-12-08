@@ -93,6 +93,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartplantcare.plantnetnetwork.PlantIdentificationUsage
 import com.example.smartplantcare.plantnetnetwork.PlantIdentificationUsageRepository.Companion.DAILY_LIMIT
+import com.example.smartplantcare.ui.theme.DefaultAppearanceScope
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeColors
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeInterFont
 import kotlinx.coroutines.Dispatchers
@@ -115,11 +116,13 @@ fun PlantIdentifyScreen(
     var showAuthDialog by remember(isGuest) { mutableStateOf(isGuest) }
 
     if (showAuthDialog) {
-        PlantIdentificationAuthDialog(
-            onSignIn = onNavigateToLogin,
-            onCreateAccount = onNavigateToSignUp,
-            onDismiss = onBack
-        )
+        DefaultAppearanceScope {
+            PlantIdentificationAuthDialog(
+                onSignIn = onNavigateToLogin,
+                onCreateAccount = onNavigateToSignUp,
+                onDismiss = onBack
+            )
+        }
         return
     }
 
@@ -142,18 +145,22 @@ fun PlantIdentifyScreen(
 
     when (uiState) {
         is IdentifyUiState.Idle -> {
-            CameraScreen(
-                onImageReady = { file ->
-                    lastCapturedFile = file
-                    viewModel.identifyPlant(file)
-                },
-                onBack = onBack,
-                usage = usage,
-                dailyLimit = DAILY_LIMIT
-            )
+            DefaultAppearanceScope {
+                CameraScreen(
+                    onImageReady = { file ->
+                        lastCapturedFile = file
+                        viewModel.identifyPlant(file)
+                    },
+                    onBack = onBack,
+                    usage = usage,
+                    dailyLimit = DAILY_LIMIT
+                )
+            }
         }
         is IdentifyUiState.Scanning -> {
-            ScanningAnimationScreen(imageFile = lastCapturedFile)
+            DefaultAppearanceScope {
+                ScanningAnimationScreen(imageFile = lastCapturedFile)
+            }
         }
         is IdentifyUiState.Result -> {
             PlantResultScreen(
@@ -665,10 +672,10 @@ private fun ScanViewfinderOverlay(
     overlaySize: Dp,
     modifier: Modifier = Modifier
 ) {
+    val color = HomeColors.MintGlow
     Canvas(modifier = modifier.size(overlaySize)) {
         val cornerLength = 34.dp.toPx()
         val strokeWidth = 4.dp.toPx()
-        val color = HomeColors.MintGlow
         val w = size.width
         val h = size.height
 

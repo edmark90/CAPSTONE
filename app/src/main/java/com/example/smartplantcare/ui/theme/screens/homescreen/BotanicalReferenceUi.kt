@@ -34,17 +34,25 @@ import coil.compose.AsyncImage
 import com.example.smartplantcare.R
 import com.example.smartplantcare.iot.DeviceTelemetry
 import com.example.smartplantcare.iot.LiveDeviceSnapshot
+import com.example.smartplantcare.ui.theme.LocalHomePalette
 import java.util.Locale
 
-/** Screen-local reference styling: does not change the shared navigation theme. */
+/** Screen-local botanical styling, resolved from the active app palette. */
 internal object BotanicalStyle {
-    val Background = Color(0xFFFAFBFA)
-    val Ink = Color(0xFF080E0B)
-    val Green = Color(0xFF00552A)
-    val Muted = Color(0xFF515B6A)
-    val Border = Color(0xFFE6EAE8)
-    val Mint = Color(0xFFECF8F0)
-    val Track = Color(0xFFE3E5E8)
+    private val palette @Composable get() = LocalHomePalette.current.botanical
+    val Background: Color @Composable get() = palette.background
+    val Ink: Color @Composable get() = palette.ink
+    val Green: Color @Composable get() = palette.green
+    val Muted: Color @Composable get() = palette.muted
+    val Border: Color @Composable get() = palette.border
+    val Mint: Color @Composable get() = palette.mint
+    val Track: Color @Composable get() = palette.track
+    val CardSurface: Color @Composable get() = palette.cardSurface
+    val GradientStart: Color @Composable get() = palette.gradientStart
+    val GradientEnd: Color @Composable get() = palette.gradientEnd
+    val BadgeBackground: Color @Composable get() = palette.badgeBackground
+    val OfflineDot: Color @Composable get() = palette.offlineDot
+    val Surface: Color @Composable get() = LocalHomePalette.current.surfaceWhite
 }
 
 @Composable
@@ -95,10 +103,10 @@ internal fun BotanicalSummaryCard(
         isOnline -> if (ageSeconds < 5L) "Synced just now" else "Synced $age"
         else -> "Last seen $age"
     }
-    Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFFF2F8F4),
+    Surface(shape = RoundedCornerShape(18.dp), color = BotanicalStyle.CardSurface,
         border = BorderStroke(0.7.dp, BotanicalStyle.Border), shadowElevation = 2.dp,
         modifier = Modifier.fillMaxWidth().then(if (isHome) Modifier.clickable(onClick = onAction) else Modifier)) {
-        Box(Modifier.background(Brush.horizontalGradient(listOf(Color(0xFFF8FBF9), Color(0xFFEEF7F1))))) {
+        Box(Modifier.background(Brush.horizontalGradient(listOf(BotanicalStyle.GradientStart, BotanicalStyle.GradientEnd)))) {
             Image(painterResource(R.drawable.reference_hero_leaves), null,
                 Modifier.align(Alignment.BottomEnd).width(91.dp).height(72.dp), contentScale = ContentScale.FillBounds)
             Column(Modifier.padding(horizontal = 16.dp, vertical = 15.dp)) {
@@ -112,7 +120,7 @@ internal fun BotanicalSummaryCard(
                             fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (isOnline) BotanicalStyle.Green else Color(0xFF9097A1)))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (isOnline) BotanicalStyle.Green else BotanicalStyle.OfflineDot))
                             Spacer(Modifier.width(5.dp))
                             Text(status, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp,
                                 fontWeight = FontWeight.SemiBold, color = BotanicalStyle.Green)
@@ -133,7 +141,7 @@ internal fun BotanicalSummaryCard(
                         }
                     }
                     Spacer(Modifier.width(5.dp))
-                    Surface(color = Color(0xFFDDF2E3), shape = CircleShape,
+                    Surface(color = BotanicalStyle.BadgeBackground, shape = CircleShape,
                         modifier = Modifier.clip(CircleShape).clickable(enabled = !isSyncing, onClick = onAction)) {
                         Row(Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -183,8 +191,8 @@ internal fun BotanicalClimateMetrics(t: DeviceTelemetry?, isOnline: Boolean) {
 @Composable
 private fun BotanicalMetric(icon: ImageVector, label: String, value: String, modifier: Modifier) {
     Column(modifier.clip(RoundedCornerShape(12.dp))
-        .background(Color.White.copy(alpha = 0.55f))
-        .border(0.7.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+        .background(BotanicalStyle.Surface.copy(alpha = 0.55f))
+        .border(0.7.dp, BotanicalStyle.Surface.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
         .padding(horizontal = 6.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

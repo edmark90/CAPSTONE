@@ -25,7 +25,7 @@ import com.example.smartplantcare.ui.theme.ErrorRed
 import com.example.smartplantcare.ui.theme.PlantCareTypography
 
 
-private val LightColorScheme = lightColorScheme(
+internal val DefaultLightColorScheme = lightColorScheme(
     primary            = DarkGreen,
     onPrimary          = White,
     primaryContainer   = SoftGreen,
@@ -67,7 +67,7 @@ fun SmartPlantCareTheme(
     darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val colorScheme = if (darkTheme) DarkColorScheme else DefaultLightColorScheme
 
     val view = LocalView.current
     if (!view.isInEditMode) {

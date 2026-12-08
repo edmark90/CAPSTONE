@@ -86,6 +86,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.smartplantcare.ui.theme.DefaultAppearanceScope
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeColors
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeInterFont
 import kotlinx.coroutines.Dispatchers
@@ -117,16 +118,20 @@ fun DiseaseDetectionScreen(onBack: () -> Unit = {}) {
 
     when (uiState) {
         is DiseaseDetectionUiState.Idle -> {
-            DiseaseCameraScreen(
-                onImageReady = { file ->
-                    lastCapturedFile = file
-                    viewModel.detectDisease(file)
-                },
-                onBack = onBack
-            )
+            DefaultAppearanceScope {
+                DiseaseCameraScreen(
+                    onImageReady = { file ->
+                        lastCapturedFile = file
+                        viewModel.detectDisease(file)
+                    },
+                    onBack = onBack
+                )
+            }
         }
         is DiseaseDetectionUiState.Scanning -> {
-            ScanningAnimationScreen(imageFile = lastCapturedFile, isDiseaseDetection = true)
+            DefaultAppearanceScope {
+                ScanningAnimationScreen(imageFile = lastCapturedFile, isDiseaseDetection = true)
+            }
         }
         is DiseaseDetectionUiState.Result -> {
             DiseaseResultScreen(
@@ -502,10 +507,10 @@ private fun ScanViewfinderOverlay(
     overlaySize: Dp,
     modifier: Modifier = Modifier
 ) {
+    val color = HomeColors.MintGlow
     Canvas(modifier = modifier.size(overlaySize)) {
         val cornerLength = 34.dp.toPx()
         val strokeWidth = 4.dp.toPx()
-        val color = HomeColors.MintGlow
         val w = size.width
         val h = size.height
 

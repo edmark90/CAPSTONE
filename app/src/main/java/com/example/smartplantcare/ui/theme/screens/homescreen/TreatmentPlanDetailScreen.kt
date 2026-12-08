@@ -597,16 +597,18 @@ fun DiseaseInformationSection(
         }
     }
 
+    val ttsHighlightBg = HomeColors.ForestPrimary
+
     val annotatedDescription = remember(currentWordIndex, ttsSections.descSpans) {
-        buildHighlightedText(ttsSections.descSpans, currentWordIndex)
+        buildHighlightedText(ttsSections.descSpans, currentWordIndex, ttsHighlightBg)
     }
 
     val annotatedCauses = remember(currentWordIndex, ttsSections.causeSpans) {
-        buildHighlightedText(ttsSections.causeSpans, currentWordIndex)
+        buildHighlightedText(ttsSections.causeSpans, currentWordIndex, ttsHighlightBg)
     }
 
     val annotatedCareTips = remember(currentWordIndex, ttsSections.careTipsSpans) {
-        buildHighlightedText(ttsSections.careTipsSpans, currentWordIndex)
+        buildHighlightedText(ttsSections.careTipsSpans, currentWordIndex, ttsHighlightBg)
     }
 
     Card(
@@ -833,11 +835,11 @@ private fun CareGuideSectionPanel(
     }
 }
 
-private fun buildHighlightedText(spans: List<WordSpan>, currentWordIndex: Int) =
+private fun buildHighlightedText(spans: List<WordSpan>, currentWordIndex: Int, highlightBg: Color) =
     buildAnnotatedString {
         spans.forEachIndexed { i, span ->
             if (currentWordIndex == span.globalIndex) {
-                withStyle(SpanStyle(background = HomeColors.ForestPrimary, color = Color.White)) {
+                withStyle(SpanStyle(background = highlightBg, color = Color.White)) {
                     append(span.word)
                 }
             } else {

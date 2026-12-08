@@ -67,21 +67,24 @@ import com.example.smartplantcare.data.TreatmentPlan
 import com.example.smartplantcare.data.ImageUtils
 import com.example.smartplantcare.data.TreatmentPlanRepository
 import com.example.smartplantcare.ML.DiseaseRepository
+import com.example.smartplantcare.ui.theme.AppThemePreference
+import com.example.smartplantcare.ui.theme.DefaultAppearanceScope
+import com.example.smartplantcare.ui.theme.SmartPlantCareAppTheme
 import com.example.smartplantcare.ui.theme.screens.SystemUiController
 import com.example.smartplantcare.ui.theme.screens.resultscreen.ResultScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// ─── Color Palette ────────────────────────────────────────────────────────────
-private val ColorBg              = HomeColors.PageBg
-private val ColorSurface         = HomeColors.SurfaceWhite
-private val ColorPrimary         = HomeColors.ForestPrimary
-private val ColorPrimaryLight    = HomeColors.ForestMedium
-private val ColorPrimaryGlow     = HomeColors.MintGlow
-private val ColorPrimaryChip     = HomeColors.SoftMint
-private val ColorInactive        = HomeColors.NavInactive
-private val ColorNavBar          = HomeColors.SurfaceWhite
+// ─── Color Palette (resolved from the active app theme) ──────────────────────
+private val ColorBg: Color @Composable get() = HomeColors.PageBg
+private val ColorSurface: Color @Composable get() = HomeColors.SurfaceWhite
+private val ColorPrimary: Color @Composable get() = HomeColors.ForestPrimary
+private val ColorPrimaryLight: Color @Composable get() = HomeColors.ForestMedium
+private val ColorPrimaryGlow: Color @Composable get() = HomeColors.MintGlow
+private val ColorPrimaryChip: Color @Composable get() = HomeColors.SoftMint
+private val ColorInactive: Color @Composable get() = HomeColors.NavInactive
+private val ColorNavBar: Color @Composable get() = HomeColors.SurfaceWhite
 
 // ─── Tab Routes ───────────────────────────────────────────────────────────────
 sealed class BottomTab(
@@ -282,6 +285,9 @@ fun MainScreen(
         }
     }
 
+    val appTheme by AppThemePreference.theme.collectAsState()
+
+    SmartPlantCareAppTheme(appTheme) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -369,6 +375,7 @@ fun MainScreen(
                 }
                 composable(BottomTab.Camera.route) {
                     key(refreshKey) {
+                        DefaultAppearanceScope {
                         CameraScreen(
                             onBackClick = { goToTab(tabNavController, BottomTab.Home.route) },
                             onAnalyzePhoto = { bitmap, rotationDegrees, prediction, disease, classification ->
@@ -384,6 +391,7 @@ fun MainScreen(
                                 true
                             }
                         )
+                        }
                     }
                 }
                 composable(BottomTab.AIDoctor.route) {
@@ -617,6 +625,7 @@ fun MainScreen(
                 containerColor = HomeColors.SurfaceWhite
             )
         }
+    }
     }
 }
 
