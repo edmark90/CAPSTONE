@@ -96,6 +96,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
+import com.example.smartplantcare.ML.DiseaseRepository
+import com.example.smartplantcare.ML.ImageProcessor
+import com.example.smartplantcare.data.TreatmentPlanRepository
 
 private val SemiTransparentBlack = Color.Black.copy(alpha = 0.48f)
 
@@ -137,7 +140,20 @@ fun DiseaseDetectionScreen(onBack: () -> Unit = {}) {
             DiseaseResultScreen(
                 detectionResult = uiState.detectionResult,
                 onCaptureAnother = { viewModel.resetToIdle() },
-                onBack = onBack
+                onBack = onBack,
+                onSaveResult = {
+                    val prediction = checkNotNull(uiState.detectionResult.extractDiseasePrediction())
+                    withContext(Dispatchers.IO) {
+                        val bitmap = lastCapturedFile?.let { file ->
+                            ImageProcessor.loadBitmapFromFile(file) ?: error("Could not read the scan photo")
+                        }
+                        try {
+                            TreatmentPlanRepository(context).saveScanResult(
+                                prediction, DiseaseRepository.getDiseaseInfo(prediction.className), bitmap
+                            )
+                        } finally { bitmap?.recycle() }
+                    }
+                }
             )
         }
         is DiseaseDetectionUiState.Error -> {

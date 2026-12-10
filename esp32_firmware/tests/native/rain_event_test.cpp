@@ -1,4 +1,5 @@
 #include "RainWeatherManager.h"
+#include "WeatherFreshness.h"
 #include <cassert>
 #include <iostream>
 #include <vector>
@@ -41,6 +42,25 @@ struct RainRig {
 };
 
 int main() {
+  const uint64_t fetched = 1800000000000ULL;
+  const uint32_t ttl = Config::DEFAULT_WEATHER_MAX_AGE_MS;
+  assert(weatherTimestampsFresh(fetched, fetched + ttl, fetched + 1000, ttl));
+  assert(!weatherTimestampsFresh(fetched, fetched + ttl, fetched + ttl, ttl));
+  assert(!weatherTimestampsFresh(fetched, fetched + ttl, fetched - 1, ttl));
+  assert(!weatherTimestampsFresh(fetched, fetched + ttl + 1, fetched, ttl));
+  assert(!weatherTimestampsFresh(fetched, fetched + ttl, 0, ttl));
+  assert(!weatherTimestampsFresh(fetched, 0, fetched, ttl));
+  // Closed/offline phone: expired high forecast cannot hold a dry device suspended.
+  { RainRig rig; rig.forecast(true, 80);
+    rig.advance(true, 30200);
+    assert(rig.rain.isIrrigationSuspendedByRain(rig.cfg));
+    testMillis += ttl + 1;
+    rig.advance(false, 300200);
+    assert(!rig.rain.weather().fresh);
+    assert(!rig.rain.isIrrigationSuspendedByRain(rig.cfg));
+    assert(rig.rain.isAutoWateringAllowedByWeather(rig.cfg));
+  }
+
   { RainRig rig;
     rig.advance(true, 2800); assert(rig.events.pendingCount() == 0);
     rig.advance(true, 200);
@@ -72,5 +92,5 @@ int main() {
     rig.advance(true, 35000);
     assert(rig.events.pendingCount() == 0 && !rig.rain.isIrrigationSuspendedByRain(rig.cfg));
   }
-  std::cout << "4 production rain-event scenarios passed (splash, suspension, offline fallback, recovery/reboot, Indoor)\n";
+  std::cout << "5 production rain-event scenarios and 6 timestamp checks passed (splash, suspension, offline fallback, recovery/reboot, Indoor)\n";
 }

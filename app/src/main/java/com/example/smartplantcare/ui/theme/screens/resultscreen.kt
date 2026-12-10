@@ -51,6 +51,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +77,8 @@ import com.example.smartplantcare.ui.theme.screens.homescreen.HomeColors
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeDimens
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeInterFont
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun ResultScreen(
@@ -80,11 +87,15 @@ fun ResultScreen(
     leafImage: Bitmap?,
     classification: ClassificationResult,
     captureSessionId: Long,
+    isProvisional: Boolean = false,
     onBackClick: () -> Unit,
-    onViewTreatmentPlan: () -> Unit,
+    onViewTreatmentPlan: suspend () -> Unit,
     onCalibrationLogged: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var isSaving by remember(captureSessionId) { mutableStateOf(false) }
+    var saveError by remember(captureSessionId) { mutableStateOf<String?>(null) }
     val isHealthy = prediction.className.contains("healthy", ignoreCase = true)
     val matchPercentage = String.format(Locale.US, "%.1f", (prediction.confidence * 100f).coerceIn(0f, 100f))
     val hostPlantName = prediction.className.split("_").firstOrNull()?.ifBlank { "Plant" } ?: "Plant"
@@ -103,7 +114,10 @@ fun ResultScreen(
 
     Scaffold(
         topBar = {
-            ResultTopBar(onBackClick = onBackClick)
+            ResultTopBar(
+                onBackClick = onBackClick,
+                title = "Scan Result"
+            )
         },
         bottomBar = {
             Surface(
@@ -122,34 +136,57 @@ fun ResultScreen(
                             .padding(horizontal = HomeDimens.ScreenHorizontalPadding, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Button(
-                            onClick = onViewTreatmentPlan,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = HomeColors.ForestPrimary,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 50.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.MedicalServices,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (isHealthy) "Save Healthy Record & View Care Guide" else "Save Plant & View Care Guide",
-                                fontFamily = HomeInterFont,
-                                fontSize = 14.sp,
-                                lineHeight = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                textAlign = TextAlign.Center
-                            )
+                        saveError?.let { message ->
+                            Text(text = message, color = HomeColors.AlertRed, fontFamily = HomeInterFont, fontSize = 13.sp)
+                        }
+                        run {
+                            Button(
+                                onClick = {
+                                    if (!isSaving) {
+                                        isSaving = true
+                                        saveError = null
+                                        scope.launch {
+                                            try {
+                                                onViewTreatmentPlan()
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                android.util.Log.e("ResultScreen", "Failed to save result", e)
+                                                saveError = "Couldn't save this result. Please try again."
+                                            } finally {
+                                                isSaving = false
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !isSaving,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = HomeColors.ForestPrimary,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MedicalServices,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isSaving) "Saving..." else "Save Result & View Care Guide",
+                                    fontFamily = HomeInterFont,
+                                    fontSize = 14.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
 
                         OutlinedButton(
@@ -194,7 +231,7 @@ fun ResultScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // 1. Leaf Image & Analysis Status Card
-            ImageAnalysisCard(leafImage = leafImage, isHealthy = isHealthy)
+            ImageAnalysisCard(leafImage = leafImage, isHealthy = isHealthy, isProvisional = isProvisional)
 
             // 2. Metrics & Diagnosis Summary Card
             MainInfoCard(
@@ -204,17 +241,24 @@ fun ResultScreen(
                 confidence = prediction.confidence,
                 hostPlantName = hostPlantName,
                 isHealthy = isHealthy,
-                description = diseaseInfo.description
+                description = diseaseInfo.description,
+                isProvisional = isProvisional
             )
 
-            // 3. Key Visual Indicators / Symptoms Card
-            SymptomsCard(diseaseName = prediction.className, isHealthy = isHealthy)
+            // 3. Causes for an estimate; visual indicators only for a validated diagnosis.
+            if (isProvisional) {
+                CausesCard(causes = diseaseInfo.causes)
+            } else {
+                SymptomsCard(diseaseName = prediction.className, isHealthy = isHealthy)
+            }
 
-            // 4. Immediate Care Actions (properly supports both narrow & standard screens)
+            // 4. General guidance for an estimate; treatment actions only when validated.
             ImmediateActionsCard(
                 treatment = diseaseInfo.treatment,
                 prevention = diseaseInfo.preventionTips,
-                isHealthy = isHealthy
+                isHealthy = isHealthy,
+                isProvisional = isProvisional,
+                generalCare = diseaseInfo.careTips
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -224,13 +268,13 @@ fun ResultScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ResultTopBar(onBackClick: () -> Unit) {
+private fun ResultTopBar(onBackClick: () -> Unit, title: String) {
     Column(modifier = Modifier.background(HomeColors.SurfaceWhite)) {
         CenterAlignedTopAppBar(
             windowInsets = WindowInsets.statusBars,
             title = {
                 Text(
-                    text = "AI Diagnosis Result",
+                    text = title,
                     fontFamily = HomeInterFont,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -267,7 +311,7 @@ private fun ResultTopBar(onBackClick: () -> Unit) {
 }
 
 @Composable
-private fun ImageAnalysisCard(leafImage: Bitmap?, isHealthy: Boolean) {
+private fun ImageAnalysisCard(leafImage: Bitmap?, isHealthy: Boolean, isProvisional: Boolean = false) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -319,14 +363,26 @@ private fun ImageAnalysisCard(leafImage: Bitmap?, isHealthy: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = if (isHealthy) Icons.Filled.CheckCircle else Icons.Filled.HealthAndSafety,
+                    imageVector = when {
+                        isProvisional -> Icons.Filled.Eco
+                        isHealthy -> Icons.Filled.CheckCircle
+                        else -> Icons.Filled.HealthAndSafety
+                    },
                     contentDescription = "Complete",
-                    tint = if (isHealthy) HomeColors.SuccessGreen else HomeColors.ForestPrimary,
+                    tint = when {
+                        isProvisional -> HomeColors.ForestPrimary
+                        isHealthy -> HomeColors.SuccessGreen
+                        else -> HomeColors.ForestPrimary
+                    },
                     modifier = Modifier.size(18.dp)
                 )
                 Column {
                     Text(
-                        text = if (isHealthy) "Healthy Leaf Verified" else "Leaf Analysis Complete",
+                        text = when {
+                            isProvisional -> "Leaf Analysis Complete"
+                            isHealthy -> "Healthy Leaf"
+                            else -> "Leaf Analysis Complete"
+                        },
                         fontFamily = HomeInterFont,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -352,12 +408,13 @@ private fun MainInfoCard(
     confidence: Float,
     hostPlantName: String,
     isHealthy: Boolean,
-    description: String
+    description: String,
+    isProvisional: Boolean = false
 ) {
     val (badgeBg, badgeFg, badgeText) = when {
         isHealthy -> Triple(HomeColors.SuccessBg, HomeColors.SuccessGreen, "Healthy")
-        confidence >= 0.85f -> Triple(HomeColors.AlertBg, HomeColors.AlertRed, "High Match")
-        else -> Triple(HomeColors.WarningBg, HomeColors.WarningAmber, "Moderate")
+        confidence >= 0.85f -> Triple(HomeColors.SoftMint, HomeColors.ForestPrimary, "High Confidence")
+        else -> Triple(HomeColors.WarningBg, HomeColors.WarningAmber, "Moderate Confidence")
     }
 
     Card(
@@ -458,7 +515,7 @@ private fun MainInfoCard(
                             )
                         }
                         Text(
-                            text = "Match Certainty",
+                            text = "Confidence",
                             fontFamily = HomeInterFont,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
@@ -500,6 +557,7 @@ private fun MainInfoCard(
                             )
                             Text(
                                 text = when {
+                                    isProvisional -> if (isHealthy) "Healthy Leaf" else "Condition Detected"
                                     isHealthy -> "Healthy & Thriving"
                                     confidence >= 0.85f -> "Action Recommended"
                                     else -> "Early Detection"
@@ -561,6 +619,48 @@ private fun MainInfoCard(
 
             Text(
                 text = description,
+                fontFamily = HomeInterFont,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                color = HomeColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun CausesCard(causes: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = HomeColors.SurfaceWhite),
+        border = BorderStroke(1.dp, HomeColors.CardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.HealthAndSafety,
+                    contentDescription = null,
+                    tint = HomeColors.ForestPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
+                Text(
+                    text = "Common Causes",
+                    fontFamily = HomeInterFont,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = HomeColors.TextPrimary
+                )
+            }
+            Text(
+                text = causes,
                 fontFamily = HomeInterFont,
                 fontSize = 13.sp,
                 lineHeight = 20.sp,
@@ -677,8 +777,41 @@ private fun SymptomsCard(diseaseName: String, isHealthy: Boolean) {
 private fun ImmediateActionsCard(
     treatment: String,
     prevention: String,
-    isHealthy: Boolean
+    isHealthy: Boolean,
+    isProvisional: Boolean = false,
+    generalCare: String = ""
 ) {
+    if (isProvisional) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Eco,
+                    contentDescription = null,
+                    tint = HomeColors.ForestPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
+                Text(
+                    text = "General Care Guidance",
+                    fontFamily = HomeInterFont,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = HomeColors.TextPrimary
+                )
+            }
+            ActionAdviceCard(
+                title = "General Care",
+                titleColor = HomeColors.ForestPrimary,
+                badgeBg = HomeColors.SoftMint,
+                body = generalCare,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        return
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

@@ -1,0 +1,21 @@
+{
+  "negative_deployment_checks": [
+    {
+      "case": "old_normalization",
+      "rejected": true
+    },
+    {
+      "case": "stale_weights_hash",
+      "rejected": true
+    },
+    {
+      "case": "reversed_label_order",
+      "rejected": true
+    },
+    {
+      "case": "wrong_tensor_dtype",
+      "rejected": true
+    }
+  ],
+  "deployment_files_modified": false
+}

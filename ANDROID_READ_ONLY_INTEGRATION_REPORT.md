@@ -28,7 +28,7 @@
    - Google Sign-In (`signInWithGoogle`).
    - Firestore user document creation (`users/{uid}` with `fullName`, `email`, `createdAt`).
 2. **Home Dashboard & Plant Care Diagnostics (`homescreen/`)**:
-   - Camera / Gallery image capture, EXIF rotation normalization, center-crop preprocessing, TFLite inference, Pl@ntNet identification, and 7-day treatment plan tracking.
+       - Camera / Gallery image capture, EXIF rotation normalization, full-image TF half-pixel bilinear preprocessing to RGB [0,1], TFLite inference, Pl@ntNet identification, and 7-day treatment plan tracking.
 3. **Connectivity Monitoring (`util/NetworkMonitor.kt`)**:
    - Reactive `Flow<Boolean>` monitoring validated internet capability (`NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_VALIDATED`).
 

@@ -76,7 +76,7 @@ object ImageProcessor {
         null
     }
 
-    /** Keep image buffers below 10 MiB; full photo extent and aspect ratio are retained. */
+    /** Keep returned images below 10 MiB; retain full photo extent and aspect ratio. */
     internal fun decodedDimensions(width: Int, height: Int): IntArray {
         require(width > 0 && height > 0) { "Invalid or unsupported image" }
         val edge = maxOf(width, height)
@@ -112,7 +112,10 @@ object ImageProcessor {
         headerStream.use { BitmapFactory.decodeStream(it, null, bounds) }
         decodedDimensions(bounds.outWidth, bounds.outHeight) // validate header before allocating
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_DECODE_EDGE) sample *= 2
+        // Keep at least the requested detail. Sampling BELOW the target and then
+        // upscaling (e.g. 2001 -> 1001 -> 1600) loses symptoms before model resize.
+        // Bound the decoded edge to < 2*MAX_DECODE_EDGE, then reduce to the target.
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_DECODE_EDGE) sample *= 2
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -135,7 +138,11 @@ object ImageProcessor {
     }
 
     /** RGB [0,1], full image, TF half-pixel bilinear in float before quantization.
-     * The model owns the ONLY MobileNetV2 [-1,1] normalization. */
+     *
+     * Mirrors the notebook exactly: `tf.image.resize(..., 'bilinear', antialias=False) / 255.0`.
+     * The exported EfficientNetV2B0 graph owns the ONLY further scaling (its built-in
+     * `255*x` preprocessing), so no [-1,1] mapping or other normalization happens here.
+     * ModelContract rejects any bundle that declares a different external pixel range. */
     fun buildModelInput(
         source: Bitmap, rotationDegrees: Int, inputSpec: LeafClassifier.TensorSpec,
         reusableBuffer: ByteBuffer? = null
@@ -202,22 +209,6 @@ object ImageProcessor {
         }
         val matrix = Matrix().apply { postRotate(normalizedRotation.toFloat()) }
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-    }
-
-    /**
-     * Center-crop a rectangular bitmap to a 1:1 square so the leaf aspect ratio is preserved
-     * and surrounding background outside the square viewfinder is excluded before 224x224 scaling.
-     */
-    fun centerCropSquare(source: Bitmap): Bitmap {
-        val width = source.width
-        val height = source.height
-        if (width == height || width <= 0 || height <= 0) {
-            return source
-        }
-        val size = min(width, height)
-        val xOffset = (width - size) / 2
-        val yOffset = (height - size) / 2
-        return Bitmap.createBitmap(source, xOffset, yOffset, size, size)
     }
 
     /** Rotation-only compatibility API for existing upload/image utilities. */

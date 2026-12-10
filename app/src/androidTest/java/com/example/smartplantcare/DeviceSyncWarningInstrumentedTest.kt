@@ -7,6 +7,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.smartplantcare.iot.IotFirebaseRepository
+import com.example.smartplantcare.iot.DeviceStatus
 import com.example.smartplantcare.iot.LiveDeviceSnapshot
 import com.example.smartplantcare.util.DeviceSyncHealth
 import com.example.smartplantcare.util.DeviceSyncWarning
@@ -24,11 +25,54 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Real repository/monitor/Toast path with intercepted requests: no real Firebase data access. */
 @RunWith(AndroidJUnit4::class)
 class DeviceSyncWarningInstrumentedTest {
+    @Test
+    fun telemetryReachesTheAppWhileStatusRequestIsStalled() = runBlocking {
+        val device = "live-readings-test"
+        val sampleAt = System.currentTimeMillis()
+        val releaseStatus = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            calls.incrementAndGet()
+            val request = chain.request()
+            when (request.url.encodedPath) {
+                "/devices/$device/status.json" -> {
+                    assertTrue("Telemetry must arrive before the status request is released",
+                        releaseStatus.await(3, TimeUnit.SECONDS))
+                    throw SocketTimeoutException("Simulated stalled status request")
+                }
+                "/devices/$device/telemetry.json" -> Response.Builder().request(request)
+                    .protocol(Protocol.HTTP_1_1).code(200).message("Local test")
+                    .body("""{"updatedAt":$sampleAt,"dhtValid":true,"temperatureC":29.5}""".toResponseBody())
+                    .build()
+                else -> error("Unexpected full device request")
+            }
+        }.build()
+        val repository = IotFirebaseRepository()
+        IotFirebaseRepository::class.java.getDeclaredField("restClient").apply { isAccessible = true }
+            .set(repository, client)
+        val existing = LiveDeviceSnapshot(device, status = DeviceStatus(online = true, lastSeenAt = sampleAt - 3_000))
+        var updates = 0
+        repository.fetchLiveReadingsViaRest(existing).collect { snapshot ->
+            try {
+                assertEquals(existing.status, snapshot.status)
+                assertEquals(sampleAt, snapshot.telemetry.updatedAt)
+                assertEquals(29.5f, snapshot.telemetry.temperatureC!!, 0.01f)
+                updates++
+            } finally {
+                releaseStatus.countDown()
+            }
+        }
+        assertEquals(1, updates)
+        assertEquals(2, calls.get())
+    }
+
     @Test
     fun requestMeasurementsToastRecoveryAndSessionIsolation() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

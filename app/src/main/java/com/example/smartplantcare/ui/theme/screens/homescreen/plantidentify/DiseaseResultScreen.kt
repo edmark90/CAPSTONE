@@ -39,6 +39,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,17 +53,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.smartplantcare.ML.DetectionResult
+import com.example.smartplantcare.ML.DiseaseRepository
 import com.example.smartplantcare.ML.PlantType
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeColors
 import com.example.smartplantcare.ui.theme.screens.homescreen.HomeInterFont
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiseaseResultScreen(
     detectionResult: DetectionResult,
     onCaptureAnother: () -> Unit,
-    onBack: () -> Unit = onCaptureAnother
+    onBack: () -> Unit = onCaptureAnother,
+    onSaveResult: (suspend () -> Unit)? = null
 ) {
+    val scope = rememberCoroutineScope()
+    var isSaving by remember(detectionResult) { mutableStateOf(false) }
+    var isSaved by remember(detectionResult) { mutableStateOf(false) }
+    var saveError by remember(detectionResult) { mutableStateOf<String?>(null) }
     Scaffold(
         topBar = {
             Column(modifier = Modifier.background(HomeColors.SurfaceWhite)) {
@@ -99,8 +112,44 @@ fun DiseaseResultScreen(
         },
         bottomBar = {
             Surface(color = HomeColors.PageBg.copy(alpha = 0.96f)) {
+                Column {
+                if (detectionResult.hasPrediction && onSaveResult != null) {
+                    saveError?.let { message ->
+                        Text(text = message, color = HomeColors.AlertRed,
+                            modifier = Modifier.padding(horizontal = 20.dp), fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = {
+                            if (!isSaving && !isSaved) {
+                                isSaving = true
+                                saveError = null
+                                scope.launch {
+                                    try {
+                                        onSaveResult()
+                                        isSaved = true
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        android.util.Log.e("DiseaseResultScreen", "Failed to save result", e)
+                                        saveError = "Couldn't save this result. Please try again."
+                                    } finally {
+                                        isSaving = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isSaving && !isSaved,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = HomeColors.ForestPrimary),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).heightIn(min = 52.dp)
+                    ) {
+                        Text(text = when { isSaving -> "Saving..."; isSaved -> "Result Saved"; else -> "Save Result" },
+                            fontFamily = HomeInterFont, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 Button(
                     onClick = onCaptureAnother,
+                    enabled = !isSaving,
                     shape = RoundedCornerShape(16.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -129,6 +178,7 @@ fun DiseaseResultScreen(
                         textAlign = TextAlign.Center
                     )
                 }
+                }
             }
         },
         containerColor = HomeColors.PageBg
@@ -143,6 +193,7 @@ fun DiseaseResultScreen(
             when (detectionResult) {
                 is DetectionResult.DiseaseRejected -> DiseaseRejectedContent(detectionResult)
                 is DetectionResult.DiseaseAccepted -> DiseaseAcceptedContent(detectionResult)
+                is DetectionResult.ProvisionalPrediction -> ProvisionalContent(detectionResult)
             }
         }
     }
@@ -202,6 +253,138 @@ private fun DiseaseAcceptedContent(result: DetectionResult.DiseaseAccepted) {
         PlantTypeCard(result.plantType)
         DiseaseResultCard(result)
         AdditionalInfoSection(result)
+    }
+}
+
+@Composable
+private fun ProvisionalContent(result: DetectionResult.ProvisionalPrediction) {
+    val diseaseInfo = remember(result.diseasePrediction.className) {
+        DiseaseRepository.getDiseaseInfo(result.diseasePrediction.className)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        PlantTypeCard(result.plantType)
+        ProvisionalEstimateCard(result)
+        ProvisionalDetailsCard(
+            className = result.diseasePrediction.className,
+            description = diseaseInfo.description,
+            causes = diseaseInfo.causes
+        )
+        GeneralCareCard(diseaseInfo.careTips)
+    }
+}
+
+@Composable
+private fun ProvisionalEstimateCard(result: DetectionResult.ProvisionalPrediction) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = HomeColors.SurfaceWhite),
+        border = BorderStroke(1.dp, HomeColors.CardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text(
+                text = "SCAN RESULT",
+                fontFamily = HomeInterFont,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = HomeColors.TextMuted,
+                letterSpacing = 0.6.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = result.diseasePrediction.className.replace("_", " "),
+                fontFamily = HomeInterFont,
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = HomeColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            ConfidenceBadge(
+                confidence = result.diseaseConfidence,
+                label = "Confidence",
+                alignEnd = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProvisionalDetailsCard(className: String, description: String, causes: String) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = HomeColors.SurfaceWhite),
+        border = BorderStroke(1.dp, HomeColors.CardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            InfoRow(label = "Condition", value = className.replace("_", " "))
+            Text(
+                text = "About this condition",
+                fontFamily = HomeInterFont,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = HomeColors.TextPrimary
+            )
+            Text(
+                text = description,
+                fontFamily = HomeInterFont,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                color = HomeColors.TextSecondary
+            )
+            Text(
+                text = "Common causes",
+                fontFamily = HomeInterFont,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = HomeColors.TextPrimary
+            )
+            Text(
+                text = causes,
+                fontFamily = HomeInterFont,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                color = HomeColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeneralCareCard(careTips: String) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = HomeColors.SurfaceWhite),
+        border = BorderStroke(1.dp, HomeColors.CardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "General Care Guidance",
+                fontFamily = HomeInterFont,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = HomeColors.TextPrimary
+            )
+            Text(
+                text = careTips,
+                fontFamily = HomeInterFont,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                color = HomeColors.TextSecondary
+            )
+
+        }
     }
 }
 
@@ -283,7 +466,7 @@ private fun DiseaseResultCard(result: DetectionResult.DiseaseAccepted) {
 
             ConfidenceBadge(
                 confidence = result.diseaseConfidence,
-                label = "Disease Confidence",
+                label = "Confidence",
                 alignEnd = false
             )
         }

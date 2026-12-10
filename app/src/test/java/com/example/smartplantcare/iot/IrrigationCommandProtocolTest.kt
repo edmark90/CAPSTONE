@@ -55,6 +55,44 @@ class IrrigationCommandProtocolTest {
         assertEquals(merged, IotDomainLogic.mergeCommandResults(merged, emptyMap()))
     }
 
+    @Test fun liveReadingsAndPumpStatusCanAdvanceIndependently() {
+        val live = ready().let {
+            it.copy(telemetry = it.telemetry.copy(updatedAt = now, temperatureC = 28f))
+        }
+        val telemetryOnly = live.copy(
+            status = live.status.copy(lastSeenAt = now - 1_000, pumpState = "ON"),
+            telemetry = live.telemetry.copy(updatedAt = now + 1_000, temperatureC = 29f)
+        )
+        assertTrue(IotDomainLogic.isSnapshotNewerOrChanged(telemetryOnly, live))
+        val mergedTelemetry = IotDomainLogic.reconcileLiveSnapshot(telemetryOnly, live)
+        assertEquals(live.status, mergedTelemetry.status)
+        assertEquals(telemetryOnly.telemetry, mergedTelemetry.telemetry)
+
+        val statusOnly = live.copy(status = live.status.copy(lastSeenAt = now + 2_000, pumpState = "ON"))
+        assertTrue(IotDomainLogic.isSnapshotNewerOrChanged(statusOnly, mergedTelemetry))
+        val mergedStatus = IotDomainLogic.reconcileLiveSnapshot(statusOnly, mergedTelemetry)
+        assertEquals(statusOnly.status, mergedStatus.status)
+        assertEquals(telemetryOnly.telemetry, mergedStatus.telemetry)
+    }
+
+    @Test fun onlyFreshNewBootStatusCanReleaseAWateringRequestEarly() {
+        val submitted = now - 4_000L
+        val existing = ready()
+        val newBoot = existing.copy(status = existing.status.copy(bootId = "boot-b", ready = false))
+        assertTrue(IotDomainLogic.hasNewBootForWaterRequest(newBoot, "boot-a", submitted, now))
+        assertFalse(IotDomainLogic.hasNewBootForWaterRequest(newBoot, null, submitted, now))
+        assertFalse(IotDomainLogic.hasNewBootForWaterRequest(existing, "boot-a", submitted, now))
+        assertFalse(IotDomainLogic.hasNewBootForWaterRequest(newBoot.copy(isFromLocalCache = true), "boot-a", submitted, now))
+
+        val beforeRequest = newBoot.copy(status = newBoot.status.copy(lastSeenAt = submitted - 1))
+        assertFalse(IotDomainLogic.hasNewBootForWaterRequest(beforeRequest, "boot-a", submitted, now))
+        assertFalse(IotDomainLogic.hasNewBootForWaterRequest(newBoot, "boot-a", submitted, now + 11_000L))
+
+        val readyAgain = newBoot.copy(status = newBoot.status.copy(ready = true))
+        assertNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, readyAgain, "tomato"))
+        assertNotNull(IotDomainLogic.manualWaterLockReason(DeviceRole.OWNER, newBoot, "tomato"))
+    }
+
     @Test fun missingAcknowledgmentCanRecoverOnlyAfterFreshSafeOffEvidence() {
         val submitted = now - 35_000
         assertTrue(IotDomainLogic.canReleaseUnconfirmedCommand(ready(), "unknown", submitted))

@@ -20,13 +20,20 @@ class InferencePipeline private constructor(context: Context) {
     private val inferenceMutex = Mutex()
 
     data class PipelineResult(
+        /** True only for a validated (calibrated-accepted) diagnosis. */
         val isSuccess: Boolean,
+        /** True when the prediction is an unvalidated provisional estimate. */
+        val isProvisional: Boolean = false,
         val classification: ClassificationResult? = null,
         val predictionResult: PredictionResult? = null,
         val message: String,
         val stepsCompleted: List<String> = emptyList(),
         val debugInfo: Map<String, Any> = emptyMap()
-    )
+    ) {
+        /** The user has a class to display, validated or not. */
+        val hasPrediction: Boolean
+            get() = predictionResult != null
+    }
 
     suspend fun runPipeline(bitmap: Bitmap, rotationDegrees: Int = 0): PipelineResult =
         withContext(Dispatchers.Default) {
@@ -35,6 +42,7 @@ class InferencePipeline private constructor(context: Context) {
                     val result = classifier.classify(bitmap, rotationDegrees)
                     PipelineResult(
                         isSuccess = result.isAccepted,
+                        isProvisional = result.isProvisional,
                         classification = result.classification,
                         predictionResult = result.prediction,
                         message = result.message,
@@ -45,6 +53,7 @@ class InferencePipeline private constructor(context: Context) {
                             "diseaseTop2Confidence" to result.top2Confidence,
                             "margin" to result.margin,
                             "isAccepted" to result.isAccepted,
+                            "isProvisional" to result.isProvisional,
                             "probabilities" to result.probabilities.toList()
                         )
                     )

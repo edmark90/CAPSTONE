@@ -29,11 +29,16 @@ class ModelParityInstrumentedTest {
         val hash = MessageDigest.getInstance("SHA-256").digest(context.assets.open(ModelConfig.MODEL_FILENAME).use { it.readBytes() })
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         assertEquals("Regenerate fixtures when replacing the model", manifest.getString("model_sha256"), hash)
-        val inputAtol = manifest.getDouble("input_atol").toFloat()
+        // Input values are RGB/255. This floor only absorbs float32 operation-ordering
+        // inside TF's ResizeBilinear kernel (backend dependent, ~4e-6 on one pixel of
+        // 150k); any resize, channel-order or scaling mistake is >= 1/255 and still fails.
+        val inputAtol = maxOf(manifest.getDouble("input_atol").toFloat(), 1e-5f)
         val outputAtol = manifest.getDouble("output_atol").toFloat()
         val timings = mutableListOf<Double>()
         var maxInputDifference = 0f
         var maxOutputDifference = 0f
+        var inputDeviationSum = 0.0
+        var inputSampleCount = 0L
         ModelLoader.createInterpreter(context).use { interpreter ->
             val tensor = interpreter.getInputTensor(0)
             val params = tensor.quantizationParams()
@@ -51,7 +56,12 @@ class ModelParityInstrumentedTest {
                     val actual = ImageProcessor.buildModelInput(bitmap, 0, floatSpec).asFloatBuffer()
                     assertEquals(expected.remaining(), actual.remaining())
                     var fixtureDifference = 0f
-                    while (expected.hasRemaining()) fixtureDifference = maxOf(fixtureDifference, kotlin.math.abs(expected.get() - actual.get()))
+                    while (expected.hasRemaining()) {
+                        val delta = kotlin.math.abs(expected.get() - actual.get())
+                        fixtureDifference = maxOf(fixtureDifference, delta)
+                        inputDeviationSum += delta
+                        inputSampleCount++
+                    }
                     maxInputDifference = maxOf(maxInputDifference, fixtureDifference)
                     Log.i("ModelParity", "${fixture.getString("image")} maxInputDifference=$fixtureDifference")
                     val input = ImageProcessor.buildModelInput(bitmap, 0, spec)
@@ -73,12 +83,24 @@ class ModelParityInstrumentedTest {
                             else -> error("Unsupported output type")
                         }
                     }
+                    // The shipped graph is the exported TFLite file, so Python and Android
+                    // TFLite must agree tightly. The Keras float32 graph is only a reference:
+                    // for float16 exports the artifact's own Keras-to-TFLite gap can exceed
+                    // its declared tolerance, so bound Android by |android-tflite| + |tflite-keras|.
+                    val kerasSelfDelta = if (keras == null) 0.0 else
+                        (0 until reference.length()).maxOf {
+                            kotlin.math.abs(keras.getDouble(it) - reference.getDouble(it))
+                        }
+                    val kerasTolerance = maxOf(
+                        manifest.optDouble("keras_output_atol", outputAtol.toDouble()),
+                        kerasSelfDelta + outputAtol
+                    ).toFloat()
                     for (c in values.indices) {
                         maxOutputDifference = maxOf(maxOutputDifference,
                             kotlin.math.abs(reference.getDouble(c).toFloat() - values[c]))
                         assertEquals("Python/Android probability mismatch", reference.getDouble(c).toFloat(), values[c], outputAtol)
                         if (keras != null) assertEquals("Keras/Android probability mismatch", keras.getDouble(c).toFloat(), values[c],
-                            manifest.optDouble("keras_output_atol", outputAtol.toDouble()).toFloat())
+                            kerasTolerance)
                     }
                     val expectedWinner = values.indices.maxBy { reference.getDouble(it) }
                     val sorted = values.indices.sortedByDescending { reference.getDouble(it) }
@@ -89,6 +111,10 @@ class ModelParityInstrumentedTest {
             }
         }
         assertTrue("RGB/resize/normalization mismatch: max difference=$maxInputDifference, allowed=$inputAtol", maxInputDifference <= inputAtol)
+        // Guards against a systematic shift that a max-only check could hide.
+        val meanInputDifference = inputDeviationSum / inputSampleCount
+        assertTrue("Systematic RGB/resize/normalization drift: mean difference=$meanInputDifference",
+            meanInputDifference <= 1e-7)
         timings.sort()
         Log.i("ModelParity", "Android warm invoke median=${timings[timings.size / 2]}ms p95=${timings[(timings.size * .95).toInt()]}ms")
         Log.i("ModelParity", "maxInputDifference=$maxInputDifference maxOutputDifference=$maxOutputDifference")

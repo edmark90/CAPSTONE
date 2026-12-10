@@ -1,11 +1,15 @@
 package com.example.smartplantcare.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
 import com.example.smartplantcare.data.local.AppDatabase
 import com.example.smartplantcare.data.local.TreatmentPlanDao
 import com.example.smartplantcare.data.local.TreatmentPlanEntity
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.example.smartplantcare.data.PredictionResult.PredictionResult
 
 /**
  * Local offline-first repository for saved plant diagnosis records.
@@ -15,6 +19,32 @@ class TreatmentPlanRepository(
 ) {
 
     private val roomDao: TreatmentPlanDao = AppDatabase.getDatabase(context).treatmentPlanDao()
+
+    /** Save the scanned label, original confidence and optional photo before opening its guide. */
+    suspend fun saveScanResult(
+        prediction: PredictionResult,
+        disease: DiseaseResult,
+        image: Bitmap? = null
+    ): TreatmentPlan = withContext(Dispatchers.IO) {
+        var imagePath = ""
+        try {
+            imagePath = image?.let { ImageUtils.saveBitmapToInternalStorage(context, it) } ?: ""
+            val plan = TreatmentPlan(
+                id = generateLocalId(),
+                plantName = prediction.className.substringBefore('_'),
+                diseaseName = disease.diseaseName,
+                className = prediction.className,
+                imageUrl = imagePath,
+                confidence = prediction.confidence,
+                isHealthy = prediction.className.contains("healthy", ignoreCase = true)
+            )
+            savePlan(plan)
+            plan
+        } catch (e: Exception) {
+            if (imagePath.isNotBlank()) ImageUtils.deleteImage(imagePath)
+            throw e
+        }
+    }
 
     suspend fun savePlan(plan: TreatmentPlan): String {
         val id = if (plan.id.isBlank()) generateLocalId() else plan.id

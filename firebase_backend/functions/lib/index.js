@@ -12,7 +12,6 @@
  * 6. unclaimDevice                    — Transitions device to RESET_PENDING & preserves calibration
  * 7. deleteMyAccountAndReleaseDevices — Atomic account deletion + owned-device RESET_PENDING release
  * 8. acknowledgeDeviceReset           — ESP32 confirms local NVS wipe -> transitions to UNCLAIMED
- * 9. refreshWeatherScheduled          — Every 15m Open-Meteo 3-hour max rain probability sync
  * 10. onDeviceEventCreated            — Deduplicated data-only FCM push dispatcher
  * 11. checkDeviceOfflineScheduled     — Every 5m heartbeat watchdog & offline notification
  */
@@ -50,7 +49,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.checkDeviceOfflineScheduled = exports.onDeviceEventCreated = exports.refreshWeatherScheduled = exports.acknowledgeDeviceReset = exports.deleteMyAccountAndReleaseDevices = exports.unclaimDevice = exports.revokeMemberAccess = exports.acceptShareInvite = exports.createShareInvite = exports.claimDevice = exports.mintDeviceCustomToken = void 0;
+exports.checkDeviceOfflineScheduled = exports.onDeviceEventCreated = exports.acknowledgeDeviceReset = exports.deleteMyAccountAndReleaseDevices = exports.unclaimDevice = exports.revokeMemberAccess = exports.acceptShareInvite = exports.createShareInvite = exports.claimDevice = exports.mintDeviceCustomToken = void 0;
 const crypto = __importStar(require("crypto"));
 const admin = __importStar(require("firebase-admin"));
 const https_1 = require("firebase-functions/v2/https");
@@ -736,65 +735,6 @@ exports.acknowledgeDeviceReset = (0, https_1.onRequest)({ cors: false }, async (
     });
 });
 // ============================================================================
-// 5. OPEN-METEO 3-HOUR PRECIPITATION PROBABILITY SYNC (PHASE 3D)
-// ============================================================================
-exports.refreshWeatherScheduled = (0, scheduler_1.onSchedule)("every 15 minutes", async () => {
-    const devicesSnap = await db.ref("/devices").get();
-    if (!devicesSnap.exists()) {
-        return;
-    }
-    const defaultLat = Number(process.env.DEFAULT_LATITUDE || 14.5995);
-    const defaultLon = Number(process.env.DEFAULT_LONGITUDE || 120.9842);
-    const validityTtlMs = Number(process.env.WEATHER_VALIDITY_TTL_MS || 3600000);
-    const tasks = [];
-    devicesSnap.forEach((devChild) => {
-        const deviceId = devChild.key;
-        const ownershipState = devChild.child("meta/ownershipState").val();
-        if (ownershipState !== "OWNED") {
-            return;
-        }
-        const rawLat = Number(devChild.child("meta/location/lat").val());
-        const rawLon = Number(devChild.child("meta/location/lon").val());
-        const lat = Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90 ? rawLat : defaultLat;
-        const lon = Number.isFinite(rawLon) && rawLon >= -180 && rawLon <= 180 ? rawLon : defaultLon;
-        tasks.push((async () => {
-            const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
-                `&hourly=precipitation_probability&forecast_hours=3&timezone=auto`;
-            try {
-                const response = await fetch(url);
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}`);
-                }
-                const json = await response.json();
-                const probs = json?.hourly?.precipitation_probability || [];
-                if (!Array.isArray(probs) || probs.length === 0) {
-                    throw new Error("Missing hourly.precipitation_probability");
-                }
-                // Authoritative rule: maximum precipitation_probability across the next 3 hours
-                const maxProb = Math.round(Math.max(...probs.slice(0, 3).map((n) => Number(n) || 0)));
-                const now = Date.now();
-                // Use update() rather than set() so owner-configured locationName/lat/lon are preserved.
-                await db.ref(`/devices/${deviceId}/weather`).update({
-                    provider: "open-meteo",
-                    valid: true,
-                    rainProbabilityPct: Math.min(100, Math.max(0, maxProb)),
-                    windowHours: 3,
-                    windowLabel: "NEXT 3 H",
-                    lat,
-                    lon,
-                    fetchedAt: now,
-                    validUntil: now + validityTtlMs,
-                });
-            }
-            catch (err) {
-                console.error(`[Weather] Open-Meteo fetch failed for ${deviceId}:`, err);
-                await db.ref(`/devices/${deviceId}/weather/valid`).set(false);
-            }
-        })());
-    });
-    await Promise.allSettled(tasks);
-});
-// ============================================================================
 // 6. DEDUPLICATED FCM PUSH DISPATCHER (PHASE 11)
 // ============================================================================
 exports.onDeviceEventCreated = (0, database_1.onValueCreated)({ ref: "/devices/{deviceId}/events/{eventId}", region: "asia-southeast1" }, async (event) => {
@@ -922,33 +862,22 @@ exports.checkDeviceOfflineScheduled = (0, scheduler_1.onSchedule)("every 5 minut
         await db.ref().update(updates);
     }
     // Enforce strict 7-day retention (Asia/Manila PHT) on /deviceHistory/{deviceId}/days & minuteDays
-    const cutoffDateKey = formatPhDateKey(now - 6 * 24 * 60 * 60 * 1000);
-    const historySnap = await db.ref("/deviceHistory").get();
-    if (historySnap.exists()) {
+    const expiredThrough = formatPhDateKey(now - 7 * 24 * 60 * 60 * 1000);
+    const deviceIds = [];
+    devicesSnap.forEach(device => { if (device.key)
+        deviceIds.push(device.key); });
+    for (const deviceId of deviceIds) {
         const pruneUpdates = {};
-        historySnap.forEach((devHistChild) => {
-            const devId = devHistChild.key;
-            const daysChild = devHistChild.child("days");
-            if (daysChild.exists()) {
-                daysChild.forEach((dayChild) => {
-                    const dayKey = dayChild.key;
-                    if (dayKey && dayKey < cutoffDateKey) {
-                        pruneUpdates[`/deviceHistory/${devId}/days/${dayKey}`] = null;
-                    }
-                });
-            }
-            const minuteDaysChild = devHistChild.child("minuteDays");
-            if (minuteDaysChild.exists()) {
-                minuteDaysChild.forEach((minDayChild) => {
-                    const dayKey = minDayChild.key;
-                    if (dayKey && dayKey < cutoffDateKey) {
-                        pruneUpdates[`/deviceHistory/${devId}/minuteDays/${dayKey}`] = null;
-                    }
-                });
-            }
-        });
-        if (Object.keys(pruneUpdates).length > 0) {
-            await db.ref().update(pruneUpdates);
+        for (const bucket of ["days", "minuteDays", "weatherDays"]) {
+            const expired = await db.ref(`/deviceHistory/${deviceId}/${bucket}`)
+                .orderByKey().endAt(expiredThrough).get();
+            expired.forEach(day => {
+                if (day.key)
+                    pruneUpdates[`${bucket}/${day.key}`] = null;
+            });
+        }
+        if (Object.keys(pruneUpdates).length) {
+            await db.ref(`/deviceHistory/${deviceId}`).update(pruneUpdates);
         }
     }
 });

@@ -41,8 +41,10 @@ class LeafClassifier(context: Context) {
             require(outputSpec.shape.contentEquals(intArrayOf(1, ModelConfig.NUM_CLASSES))) {
                 "Unexpected disease model output shape: ${outputSpec.shape.contentToString()}"
             }
-            require(inputSpec.dataType.toString().lowercase(Locale.US) == contract.inputDtype &&
-                outputSpec.dataType.toString().lowercase(Locale.US) == contract.outputDtype) { "Tensor dtype and contract disagree" }
+            // The exporter's declarations are authoritative: compare the live tensors
+            // with them instead of assuming a dtype from the asset filename.
+            require(contract.inputTensor.matches(inputSpec)) { "Input tensor and contract disagree" }
+            require(contract.outputTensor.matches(outputSpec)) { "Output tensor and contract disagree" }
             for (spec in listOf(inputSpec, outputSpec)) {
                 require(spec.dataType == DataType.FLOAT32 || (spec.scale > 0f && spec.scale.isFinite())) { "Invalid quantization scale" }
             }
@@ -73,10 +75,22 @@ class LeafClassifier(context: Context) {
         val margin: Float
     ) {
         val prediction: PredictionResult?
-            get() = (classification as? ClassificationResult.Accepted)?.prediction
+            get() = when (val result = classification) {
+                is ClassificationResult.Accepted -> result.prediction
+                is ClassificationResult.Provisional -> result.prediction
+                is ClassificationResult.Rejected -> null
+            }
 
         val isAccepted: Boolean
             get() = classification is ClassificationResult.Accepted
+
+        /** Raw estimate shown without asserting a validated diagnosis. */
+        val isProvisional: Boolean
+            get() = classification is ClassificationResult.Provisional
+
+        /** True whenever the user can see a predicted class (validated or provisional). */
+        val hasPrediction: Boolean
+            get() = prediction != null
 
         val isUncertain: Boolean
             get() = classification is ClassificationResult.Rejected
@@ -84,24 +98,35 @@ class LeafClassifier(context: Context) {
 
     /** Pass rotation 0 for images that already have EXIF orientation applied. */
     fun classify(bitmap: Bitmap, rotationDegrees: Int = 0): Result = synchronized(interpreterLock) {
+        var readable: Bitmap? = null
         try {
             require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) { "Invalid image" }
-            ImageProcessor.qualityIssue(bitmap)?.let { return invalidResult(it) }
-            val input = ImageProcessor.buildModelInput(bitmap, rotationDegrees, inputSpec, reusableInput)
+            // Gallery/image libraries can supply HARDWARE bitmaps. getPixel() in
+            // the quality check must use a software copy, just like preprocessing.
+            val pixels = ImageProcessor.ensureArgb8888(bitmap, recycleSource = false)
+            if (pixels !== bitmap) readable = pixels
+            ImageProcessor.qualityIssue(pixels)?.let { return invalidResult(it) }
+            val input = ImageProcessor.buildModelInput(pixels, rotationDegrees, inputSpec, reusableInput)
             reusableInput = input
+            val provisional = ProvisionalMode.load(appContext)
             classifyProbabilities(runInference(input), labels, contract.confidenceThresholds,
-                contract.marginThresholds, contract.acceptanceEnabled).also { result ->
+                contract.marginThresholds, contract.acceptanceEnabled,
+                contract.probabilitySumTolerance,
+                provisional.enabled, provisional.confidenceThreshold, provisional.marginThreshold).also { result ->
                 if (com.example.smartplantcare.BuildConfig.DEBUG) {
                     Log.i(TAG, "model=${contract.modelId} top1=${result.top1Index} score=${result.top1Confidence} " +
                         "margin=${result.margin} requiredConfidence=${contract.confidenceThresholds.getOrNull(result.top1Index)} " +
                         "requiredMargin=${contract.marginThresholds.getOrNull(result.top1Index)} " +
                         "calibration=${contract.calibrationStatus} accepted=${result.isAccepted} " +
+                        "provisional=${result.isProvisional} " +
                         "reason=${(result.classification as? ClassificationResult.Rejected)?.reason}")
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Disease classification failed", e)
             invalidResult("Failed to analyze image. Please try again.")
+        } finally {
+            readable?.recycle()
         }
     }
 
@@ -155,11 +180,15 @@ class LeafClassifier(context: Context) {
         internal fun classifyProbabilities(
             probabilities: FloatArray, labels: Map<Int, String>,
             confidenceThresholds: FloatArray? = null, marginThresholds: FloatArray? = null,
-            acceptanceEnabled: Boolean = true
+            acceptanceEnabled: Boolean = true, probabilitySumTolerance: Float = 0.03f,
+            provisionalEnabled: Boolean = false,
+            provisionalConfidenceThreshold: Float = ProvisionalMode.DEFAULT_CONFIDENCE,
+            provisionalMarginThreshold: Float = ProvisionalMode.DEFAULT_MARGIN
         ): Result {
             if (probabilities.size != ModelConfig.NUM_CLASSES ||
                 probabilities.any { !it.isFinite() || it !in 0f..1f } ||
-                kotlin.math.abs(probabilities.sum() - 1f) > 0.03f ||
+                probabilitySumTolerance !in 0f..1f ||
+                kotlin.math.abs(probabilities.sum() - 1f) > probabilitySumTolerance ||
                 listOfNotNull(confidenceThresholds, marginThresholds).any { thresholds ->
                     thresholds.size != ModelConfig.NUM_CLASSES ||
                         thresholds.any { !it.isFinite() || it !in 0f..1.1f }
@@ -186,8 +215,15 @@ class LeafClassifier(context: Context) {
             val top1Confidence = probabilities[top1Index]
             val top2Confidence = probabilities[top2Index]
             val margin = top1Confidence - top2Confidence
-            val confidenceThreshold = confidenceThresholds?.get(top1Index) ?: AIConfig.DISEASE_CONFIDENCE_THRESHOLD
-            val marginThreshold = marginThresholds?.get(top1Index) ?: AIConfig.DISEASE_MARGIN_THRESHOLD
+            val calibratedConfidence = confidenceThresholds?.get(top1Index) ?: AIConfig.DISEASE_CONFIDENCE_THRESHOLD
+            val calibratedMargin = marginThresholds?.get(top1Index) ?: AIConfig.DISEASE_MARGIN_THRESHOLD
+            // Provisional scoring only applies while the bundle has no calibrated acceptance.
+            // A validated bundle is never downgraded to a provisional estimate.
+            val provisionalActive = provisionalEnabled && !acceptanceEnabled &&
+                provisionalConfidenceThreshold.isFinite() && provisionalConfidenceThreshold in 0f..1f &&
+                provisionalMarginThreshold.isFinite() && provisionalMarginThreshold in 0f..1f
+            val confidenceThreshold = if (provisionalActive) provisionalConfidenceThreshold else calibratedConfidence
+            val marginThreshold = if (provisionalActive) provisionalMarginThreshold else calibratedMargin
             val classification = evaluateClassificationScores(
                 top1Index = top1Index,
                 top1ClassName = labels[top1Index],
@@ -197,16 +233,24 @@ class LeafClassifier(context: Context) {
                 margin = margin,
                 confidenceThreshold = confidenceThreshold,
                 marginThreshold = marginThreshold,
-                acceptanceEnabled = acceptanceEnabled
+                acceptanceEnabled = acceptanceEnabled,
+                provisionalEnabled = provisionalActive
             )
             val message = when (classification) {
                 is ClassificationResult.Accepted ->
                     "Prediction: ${classification.top1ClassName} (${String.format(Locale.US, "%.1f", top1Confidence * 100)}%)"
+                is ClassificationResult.Provisional -> String.format(Locale.US,
+                    "Provisional estimate: %s (%.1f%% model score). Not a validated diagnosis.",
+                    classification.top1ClassName, top1Confidence * 100)
                 is ClassificationResult.Rejected -> when (classification.reason) {
-                    RejectedReason.LowConfidence -> String.format(Locale.US,
+                    RejectedReason.LowConfidence -> if (provisionalActive) String.format(Locale.US,
+                        "Model score: %.1f%%. The provisional (uncalibrated) cutoff is %.0f%%. This estimate is not a validated diagnosis. Retake a clear photo of one leaf.",
+                        top1Confidence * 100, confidenceThreshold * 100) else String.format(Locale.US,
                         "Model score: %.1f%%. At least %.0f%% is required to confirm this result. Retake a clear photo of one leaf.",
                         top1Confidence * 100, confidenceThreshold * 100)
-                    RejectedReason.LowMargin -> String.format(Locale.US,
+                    RejectedReason.LowMargin -> if (provisionalActive) String.format(Locale.US,
+                        "The closest provisional estimates are too similar (difference %.1f percentage points; provisional cutoff %.0f). This is not a validated diagnosis. Retake a photo showing the symptoms clearly.",
+                        margin * 100, marginThreshold * 100) else String.format(Locale.US,
                         "The closest results are too similar (difference %.1f percentage points; required %.0f). Retake a photo showing the symptoms clearly.",
                         margin * 100, marginThreshold * 100)
                     RejectedReason.UncalibratedModel -> ClassificationMessages.UNCALIBRATED_MODEL
@@ -225,7 +269,8 @@ class LeafClassifier(context: Context) {
             margin: Float,
             confidenceThreshold: Float = AIConfig.DISEASE_CONFIDENCE_THRESHOLD,
             marginThreshold: Float = AIConfig.DISEASE_MARGIN_THRESHOLD,
-            acceptanceEnabled: Boolean = true
+            acceptanceEnabled: Boolean = true,
+            provisionalEnabled: Boolean = false
         ): ClassificationResult {
             val reason = when {
                 top1ClassName.isNullOrBlank() ||
@@ -233,7 +278,7 @@ class LeafClassifier(context: Context) {
                     !top1Confidence.isFinite() || top1Confidence !in 0f..1f ||
                     !top2Confidence.isFinite() || top2Confidence !in 0f..1f ||
                     !margin.isFinite() || margin !in 0f..1f -> RejectedReason.UnknownLeaf
-                !acceptanceEnabled -> RejectedReason.UncalibratedModel
+                !acceptanceEnabled && !provisionalEnabled -> RejectedReason.UncalibratedModel
                 !confidenceThreshold.isFinite() || confidenceThreshold !in 0f..1.1f ||
                     !marginThreshold.isFinite() || marginThreshold !in 0f..1.1f -> RejectedReason.UnknownLeaf
                 top1Confidence < confidenceThreshold -> RejectedReason.LowConfidence
@@ -251,8 +296,22 @@ class LeafClassifier(context: Context) {
                     margin = margin.takeIf { it.isFinite() } ?: 0f
                 )
             }
+            val prediction = PredictionResult(top1Index, top1ClassName!!, top1Confidence)
+            if (!acceptanceEnabled) {
+                return ClassificationResult.Provisional(
+                    prediction = prediction,
+                    top1Index = top1Index,
+                    top1ClassName = top1ClassName,
+                    top1Confidence = top1Confidence,
+                    top2ClassName = top2ClassName,
+                    top2Confidence = top2Confidence,
+                    margin = margin,
+                    confidenceThreshold = confidenceThreshold,
+                    marginThreshold = marginThreshold
+                )
+            }
             return ClassificationResult.Accepted(
-                prediction = PredictionResult(top1Index, top1ClassName!!, top1Confidence),
+                prediction = prediction,
                 top1Index = top1Index,
                 top1ClassName = top1ClassName,
                 top1Confidence = top1Confidence,

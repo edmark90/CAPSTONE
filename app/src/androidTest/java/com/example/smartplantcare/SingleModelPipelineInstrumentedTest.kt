@@ -24,6 +24,50 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SingleModelPipelineInstrumentedTest {
     @Test
+    fun legacyDecoderPreservesDetailInsteadOfUpscalingAnUndersampledPhoto() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = Bitmap.createBitmap(2001, 1334, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(source.width * source.height) { i ->
+            val x = i % source.width
+            val y = i / source.width
+            Color.rgb((x * 37 + y * 17) % 256, (x * 13 + y * 47) % 256, (x + y * 53) % 256)
+        }
+        source.setPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+        val file = File.createTempFile("legacy-detail-", ".png", context.cacheDir)
+        try {
+            file.outputStream().use { assertTrue(source.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            val expected = Bitmap.createScaledBitmap(source, 1600, 1067, true)
+            val actual = ImageProcessor.decodeSampled { file.inputStream() }
+            try {
+                assertTrue("A just-over-limit image must be reduced from its original pixels", expected.sameAs(actual))
+                assertTrue(actual.allocationByteCount <= 1600 * 1600 * 4)
+            } finally { expected.recycle(); actual.recycle() }
+        } finally { source.recycle(); file.delete() }
+    }
+
+    @Test
+    fun hardwareAndSoftwareBitmapsProduceTheSameScoresWithoutRecyclingTheCaller() {
+        if (android.os.Build.VERSION.SDK_INT < 28) return
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val bytes = instrumentation.context.assets.open("ml_parity/class_00.png").use { it.readBytes() }
+        val hardware = android.graphics.ImageDecoder.decodeBitmap(
+            android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+        ) { decoder, _, _ -> decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_HARDWARE }
+        val software = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val classifier = LeafClassifier(instrumentation.targetContext)
+        try {
+            assertEquals(Bitmap.Config.HARDWARE, hardware.config)
+            val expected = classifier.classify(software)
+            val actual = classifier.classify(hardware)
+            assertTrue("Hardware quality check must reach inference", actual.top1Index >= 0)
+            assertArrayEquals(expected.probabilities, actual.probabilities, 1e-6f)
+            assertEquals(expected.classification, actual.classification)
+            assertFalse(hardware.isRecycled)
+            assertFalse(software.isRecycled)
+        } finally { classifier.cleanup(); hardware.recycle(); software.recycle() }
+    }
+
+    @Test
     fun largePhotoGeometryMatchesNotebookForModernAndLegacyDecoders() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = Bitmap.createBitmap(2001, 1334, Bitmap.Config.ARGB_8888)
@@ -166,7 +210,8 @@ class SingleModelPipelineInstrumentedTest {
             val camera = pipeline.runPipeline(bitmap)
             assertNotNull("Model inference must produce a classification", camera.classification)
             assertEquals(22, (camera.debugInfo.getValue("probabilities") as List<*>).size)
-            assertEquals(camera.isSuccess, camera.predictionResult != null)
+            assertEquals(camera.hasPrediction, camera.predictionResult != null)
+            assertEquals(camera.isSuccess, camera.classification is ClassificationResult.Accepted)
             assertFalse("The caller owns its camera bitmap", bitmap.isRecycled)
 
             decoded = ImageProcessor.loadBitmapFromFile(file)

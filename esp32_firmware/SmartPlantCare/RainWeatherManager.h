@@ -42,7 +42,7 @@ class RainWeatherManager {
   // Bench/simulation helper for deterministic physical rain testing
   void injectSimulatedRainWet(bool wet, bool enableSimulation);
 
-  // Update cached Open-Meteo snapshot received from Firebase RTDB /weather or direct fetch
+  // Update cached Open-Meteo snapshot received from Firebase RTDB /weather
   void updateWeatherSnapshot(bool valid,
                              int probabilityPct,
                              uint64_t fetchedAtEpochMs,

@@ -682,7 +682,9 @@ private suspend fun handlePipelineResult(
 ) {
     val prediction = pipelineResult.predictionResult
     val classification = pipelineResult.classification
-    if (pipelineResult.isSuccess && prediction != null && classification != null && bitmap != null) {
+    // A provisional estimate still opens the result screen, but it carries its own
+    // "not validated" classification so downstream UI can withhold diagnosis actions.
+    if (pipelineResult.hasPrediction && prediction != null && classification != null && bitmap != null) {
         val diseaseInfo = withContext(Dispatchers.IO) { DiseaseRepository.getDiseaseInfo(prediction.className) }
         val transferred = onAnalyzePhoto(bitmap, rotationDegrees, prediction, diseaseInfo, classification)
         if (!transferred) onError("Unable to open the result. Please try again.")

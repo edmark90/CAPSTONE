@@ -63,8 +63,6 @@ import com.example.smartplantcare.data.ClassificationResult
 import com.example.smartplantcare.ui.theme.screens.homescreen.plantidentify.PlantIdentifyScreen
 import com.example.smartplantcare.data.DiseaseResult
 import com.example.smartplantcare.data.PredictionResult.PredictionResult
-import com.example.smartplantcare.data.TreatmentPlan
-import com.example.smartplantcare.data.ImageUtils
 import com.example.smartplantcare.data.TreatmentPlanRepository
 import com.example.smartplantcare.ML.DiseaseRepository
 import com.example.smartplantcare.ui.theme.AppThemePreference
@@ -72,9 +70,6 @@ import com.example.smartplantcare.ui.theme.DefaultAppearanceScope
 import com.example.smartplantcare.ui.theme.SmartPlantCareAppTheme
 import com.example.smartplantcare.ui.theme.screens.SystemUiController
 import com.example.smartplantcare.ui.theme.screens.resultscreen.ResultScreen
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 // ─── Color Palette (resolved from the active app theme) ──────────────────────
 private val ColorBg: Color @Composable get() = HomeColors.PageBg
@@ -260,7 +255,6 @@ fun MainScreen(
         }
     }
 
-    val coroutineScope = rememberCoroutineScope()
 
     val navBackStackEntry by tabNavController.currentBackStackEntryAsState()
     val currentRoute       = navBackStackEntry?.destination?.route
@@ -426,52 +420,18 @@ fun MainScreen(
                                 leafImage = capturedBitmap,
                                 classification = classification,
                                 captureSessionId = captureSessionId,
+                                isProvisional = classification is ClassificationResult.Provisional,
                                 onBackClick = { goToTab(tabNavController, BottomTab.Camera.route) },
                                 onViewTreatmentPlan = {
-                                    val pred = prediction
-                                    val dis = disease
-                                    val bitmapToSave = capturedBitmap
-                                    requestNotificationPermissionIfNeeded()
-                                    val newId = "local_${System.currentTimeMillis()}_${(1000..9999).random()}"
-
-                                    tabNavController.navigate(treatmentDetailRoute(newId)) {
+                                    val plan = TreatmentPlanRepository(appContext)
+                                        .saveScanResult(prediction, disease, capturedBitmap)
+                                    treatmentPlanViewModel.loadPlan(plan.id)
+                                    treatmentPlanViewModel.loadPlans()
+                                    tabNavController.navigate(treatmentDetailRoute(plan.id)) {
                                         popUpTo(BottomTab.Result.route) { inclusive = true }
                                         launchSingleTop = true
                                     }
-                                    if (tabNavController.currentDestination?.route == BottomTab.Result.route) {
-                                        tabNavController.popBackStack()
-                                        tabNavController.navigate(treatmentDetailRoute(newId)) {
-                                            launchSingleTop = true
-                                        }
-                                    }
-
-                                    coroutineScope.launch {
-                                        try {
-                                            val plan = withContext(Dispatchers.IO) {
-                                                val repository = TreatmentPlanRepository(appContext)
-                                                val savedImageUrl = bitmapToSave?.let { bitmap ->
-                                                    ImageUtils.saveBitmapToInternalStorage(appContext, bitmap)
-                                                } ?: ""
-                                                val newPlan = TreatmentPlan(
-                                                    id = newId,
-                                                    plantName = pred.className.split("_").firstOrNull() ?: "Plant",
-                                                    diseaseName = dis.diseaseName,
-                                                    className = pred.className,
-                                                    imageUrl = savedImageUrl,
-                                                    startDateMillis = System.currentTimeMillis(),
-                                                    confidence = pred.confidence,
-                                                    isHealthy = pred.className.contains("Healthy", ignoreCase = true)
-                                                )
-                                                repository.savePlan(newPlan)
-                                                newPlan
-                                            }
-                                            treatmentPlanViewModel.loadPlan(plan.id)
-                                            treatmentPlanViewModel.loadPlans()
-                                        } catch (e: Exception) {
-                                            android.util.Log.e("ResultScreen", "Failed to save plant", e)
-                                            tabNavController.popBackStack()
-                                        }
-                                    }
+                                    requestNotificationPermissionIfNeeded()
                                 }
                             )
                         }

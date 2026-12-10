@@ -24,7 +24,7 @@
  *   irrigation state machine, 15ms buzzer, sensors, 16x2/20x4 I2C LCD, and Serial CLI.
  *   ZERO HTTP, TLS, DNS, or synchronous Wi-Fi calls ever execute on Core 1!
  * - Core 0 (`spc_net_worker`): Isolated FreeRTOS worker handling Wi-Fi reconnect, NTP,
- *   Firebase RTDB REST sync, and Open-Meteo HTTPS forecasts via non-blocking POD mailboxes.
+ *   Firebase RTDB REST sync, and Firebase forecasts via non-blocking POD mailboxes.
  */
 
 #include <Arduino.h>
@@ -264,7 +264,7 @@ void serviceCore0InboundMailboxes(uint32_t nowMs) {
     applyCloudConfigUpdate(pendingCfg);
   }
 
-  // 6. Cloud /weather + Open-Meteo updates
+  // 6. Cloud /weather updates
   CloudWeatherUpdate wxUpd;
   if (gFirebase.popCloudWeatherUpdate(wxUpd)) {
     gRainWeather.updateWeatherSnapshot(wxUpd.valid,

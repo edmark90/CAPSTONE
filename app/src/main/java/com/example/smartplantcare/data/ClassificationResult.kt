@@ -35,6 +35,26 @@ sealed class ClassificationResult {
         override val top2Confidence: Float,
         override val margin: Float
     ) : ClassificationResult()
+
+    /**
+     * Raw model estimate shown while the bundle has no calibrated acceptance.
+     *
+     * This is NOT a validated diagnosis. It exists so the user can see the model's
+     * best guess, its score, and general care information. Users can save the scan
+     * with its original score; saving does not validate it. The thresholds that produced it are
+     * app-side provisional values, not the export's calibrated cutoffs.
+     */
+    data class Provisional(
+        val prediction: PredictionResult,
+        override val top1Index: Int,
+        override val top1ClassName: String,
+        override val top1Confidence: Float,
+        override val top2ClassName: String,
+        override val top2Confidence: Float,
+        override val margin: Float,
+        val confidenceThreshold: Float,
+        val marginThreshold: Float
+    ) : ClassificationResult()
 }
 
 enum class RejectedReason {
@@ -54,6 +74,12 @@ object ClassificationMessages {
         "The image could not be confidently matched to a supported plant and condition. Try another clear leaf photo."
     const val UNCALIBRATED_MODEL =
         "A diagnosis cannot be confirmed. This scanner has not been validated on independent camera photos and unsupported images. A high model score does not confirm plant identity or health."
+    const val PROVISIONAL_TITLE =
+        "Provisional estimate — not a validated diagnosis"
+    const val PROVISIONAL_DETAIL =
+        "This is the model's best guess. The scanner has no independent camera validation, so treat it as a suggestion and confirm with a qualified local advisor before acting."
+    const val PROVISIONAL_SCOPE =
+        "Model estimate only. The confidence score is the raw model output, not a validated accuracy."
 
     fun messageFor(reason: RejectedReason): String = when (reason) {
         RejectedReason.LowConfidence -> LOW_CONFIDENCE

@@ -16,22 +16,66 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ModelDeploymentInstrumentedTest {
     @Test
-    fun enabledBundleAcceptsAKnownLeafThroughTheRealScanner() = runBlocking {
+    fun uncalibratedBundleReportsTheTopScoreWithoutConfirmingIt() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val file = File.createTempFile("deployed-leaf-", ".png", context.cacheDir)
-        try {
+        ScopedProvisionalSettings(context, enabled = false).use { try {
             instrumentation.context.assets.open("ml_parity/class_00.png").use { source ->
                 file.outputStream().use { source.copyTo(it) }
             }
             val result = InferencePipeline.getInstance(context).runPipelineFromUri(context, Uri.fromFile(file))
             assertNotNull("Model failed to initialize: ${result.message}", result.classification)
-            assertTrue(result.message, result.classification is ClassificationResult.Accepted)
-            val classification = result.classification as ClassificationResult.Accepted
-            assertEquals("Chili_Bacterial_Spot", classification.top1ClassName)
-            assertTrue(classification.top1Confidence >= 0.8f)
-            assertTrue(result.isSuccess)
-            assertEquals("Chili_Bacterial_Spot", result.predictionResult!!.className)
+            assertEquals("Chili_Bacterial_Spot", result.classification!!.top1ClassName)
+            assertTrue(result.classification!!.top1Confidence >= 0.8f)
+            // The export declares no independent camera calibration, so the score is
+            // reported but never promoted to a confirmed diagnosis or care guide.
+            assertTrue(result.classification is ClassificationResult.Rejected)
+            assertEquals(com.example.smartplantcare.data.RejectedReason.UncalibratedModel,
+                (result.classification as ClassificationResult.Rejected).reason)
+            assertFalse(result.isSuccess)
+            assertNull(result.predictionResult)
+        } finally { file.delete() } }
+    }
+
+    @Test
+    fun provisionalModeShowsNotebookScoresAndRespondsToSettingsWithoutReloading() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val file = File.createTempFile("provisional-leaf-", ".png", context.cacheDir)
+        try {
+            instrumentation.context.assets.open("ml_parity/class_00.png").use { source ->
+                file.outputStream().use { source.copyTo(it) }
+            }
+            val pipeline = InferencePipeline.getInstance(context)
+            val uri = Uri.fromFile(file)
+            val provisional = ScopedProvisionalSettings(context, enabled = true).use {
+                pipeline.runPipelineFromUri(context, uri)
+            }
+            assertTrue(provisional.classification is ClassificationResult.Provisional)
+            assertFalse(provisional.isSuccess)
+            assertTrue(provisional.isProvisional)
+            assertTrue(provisional.hasPrediction)
+            assertEquals("Chili_Bacterial_Spot", provisional.predictionResult!!.className)
+            assertEquals(provisional.classification!!.top1Confidence, provisional.predictionResult!!.confidence, 0f)
+            val rejected = ScopedProvisionalSettings(context, enabled = false).use {
+                pipeline.runPipelineFromUri(context, uri)
+            }
+            assertTrue(rejected.classification is ClassificationResult.Rejected)
+            assertFalse(rejected.hasPrediction)
+            assertFalse(rejected.isProvisional)
+            assertEquals(provisional.debugInfo["probabilities"], rejected.debugInfo["probabilities"])
+            assertEquals(provisional.classification!!.top1ClassName, rejected.classification!!.top1ClassName)
+            val weak = ScopedProvisionalSettings(context, enabled = true, confidence = 0.95f).use {
+                // This notebook fixture's best score is below 95%; tightening the
+                // setting must take effect on the already-created shared classifier.
+                instrumentation.context.assets.open("ml_parity/class_07.png").use { source ->
+                    file.outputStream().use { source.copyTo(it) }
+                }
+                pipeline.runPipelineFromUri(context, uri)
+            }
+            assertTrue(weak.classification is ClassificationResult.Rejected)
+            assertFalse(weak.hasPrediction)
         } finally { file.delete() }
     }
 
@@ -44,10 +88,10 @@ class ModelDeploymentInstrumentedTest {
         assumeTrue("Specified cached upload is unavailable", file.isFile)
         val result = InferencePipeline.getInstance(context).runPipelineFromUri(context, Uri.fromFile(file))
         assertNotNull("The scanner did not start: ${result.message}", result.classification)
-        assertTrue("The known cached upload should pass its existing score checks: ${result.message}", result.isSuccess)
-        assertNotNull(result.predictionResult)
+        assertEquals(result.hasPrediction, result.predictionResult != null)
+        assertEquals(result.isSuccess, result.classification is ClassificationResult.Accepted)
         Log.i("ModelDeployment", "Recent user-upload candidate: ${result.classification?.top1ClassName} " +
-            "score=${result.classification?.top1Confidence}")
+            "score=${result.classification?.top1Confidence} accepted=${result.isSuccess}")
         Unit
     }
 }

@@ -3,11 +3,11 @@
  * @file FirebaseClientManager.h
  * @brief Dual-Core FreeRTOS Isolated Network Worker (Core 0): Non-blocking Wi-Fi reconnect
  *        with async channel scanning & progressive backoff, NTP, Firebase RTDB REST sync,
- *        credential-redacted logging, and direct Open-Meteo 3-hour weather fetcher.
+ *        credential-redacted logging, and Firebase weather consumption.
  *
  * ARCHITECTURE:
  * - All Wi-Fi station reconnection, DNS, mbedTLS handshakes, Firebase RTDB REST calls, and
- *   Open-Meteo HTTPS requests execute on a dedicated Core 0 FreeRTOS worker task.
+ *   JSON processing execute on a dedicated Core 0 FreeRTOS worker task.
  * - Core 1 (`loop()`) communicates with Core 0 exclusively via POD snapshots and bounded
  *   mailboxes guarded by a sub-50us FreeRTOS mutex — guaranteeing ZERO network blocking of
  *   irrigation timing, emergency stop, reservoir checks, rain suspension, or relay control.
@@ -144,6 +144,7 @@ class FirebaseClientManager {
 
   static void workerTaskTrampoline(void* arg);
   void        workerLoop();
+  bool        hasPendingLiveSyncCore0();
 
   void   serviceNetworkAndTimeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   abortAsyncScanIfActive();
@@ -159,7 +160,6 @@ class FirebaseClientManager {
   void   flushStagedEventCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   syncMetaNodeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   syncWeatherNodeCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
-  bool   fetchOpenMeteoDirectAndCache(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   void   syncConfigNodeCore0(const Core1ToCore0Snapshot& snap);
   size_t syncPendingCommandsCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
   static void receiveCommandStreamEvent(void* context, const String& payload, bool isPatch);
@@ -176,10 +176,6 @@ class FirebaseClientManager {
                          int* outHttpCode = nullptr);
 
   void   syncClockFromServerTimestamp(uint64_t serverEpochMs);
-  bool   formatPhDateAndHour(uint64_t epochMs,
-                             char* outDateKey,
-                             size_t dateLen,
-                             uint8_t& outHour) const;
   bool   formatPhDateHourAndMinute(uint64_t epochMs,
                                    char* outDateKey,
                                    size_t dateLen,
@@ -195,15 +191,13 @@ class FirebaseClientManager {
                                 const EnvironmentReading& env,
                                 const SoilZoneStatus soil[3],
                                 const ReservoirReading& reservoir,
-                                const RainGateStatus& rain,
-                                const WeatherSnapshot& weather);
+                                const RainGateStatus& rain);
   void   addSampleToMinuteAccumulator(MinuteSensorAccumulator& acc,
                                       uint64_t nowEpochMs,
                                       const EnvironmentReading& env,
                                       const SoilZoneStatus soil[3],
                                       const ReservoirReading& reservoir,
-                                      const RainGateStatus& rain,
-                                      const WeatherSnapshot& weather);
+                                      const RainGateStatus& rain);
   void   populateMinuteJson(JsonObject minObj, const MinuteSensorAccumulator& acc) const;
   void   inspectExistingCloudHourOnReconnect(const char* dateKey,
                                              uint8_t hour,
@@ -222,9 +216,6 @@ class FirebaseClientManager {
                                  const char* dateKey,
                                  const MinuteSensorAccumulator& minAcc);
   void   flushStagedIrrigationHistoryCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
-  void   pruneExpiredHistoryDaysIfDue(uint32_t nowMs,
-                                      uint64_t nowEpochMs,
-                                      const Core1ToCore0Snapshot& snap);
   void   serviceHistorySyncAndRetentionCore0(uint32_t nowMs, const Core1ToCore0Snapshot& snap);
 
   ProvisioningPairingManager* provisioning_                 = nullptr;
@@ -286,14 +277,11 @@ class FirebaseClientManager {
   String                      idToken_;
   uint32_t                    idTokenObtainedAtMs_          = 0;
   uint32_t                    lastAuthAttemptAtMs_          = 0;
-  uint32_t                    lastDirectWeatherAtMs_        = 0;
-  uint32_t                    lastDirectWeatherRetryMs_     = 0;
-  uint8_t                     weatherDirectFailStreak_      = 0;
   uint64_t                    lastCloudWeatherFetched_      = 0;
   bool                        ownerLocationLoaded_          = false;
   bool                        weatherRefreshRequested_      = false;
-  float                       deviceLat_                    = Secrets::DEFAULT_WEATHER_LATITUDE;
-  float                       deviceLon_                    = Secrets::DEFAULT_WEATHER_LONGITUDE;
+  float                       deviceLat_                    = 0.0f;
+  float                       deviceLon_                    = 0.0f;
   char                        deviceLocationName_[48]       = "";
 
   uint32_t                    lastMetaPollAtMs_             = 0;
@@ -333,8 +321,6 @@ class FirebaseClientManager {
   bool                        activeSegNeedsImmediateFlush_ = false;
   bool                        cloudHourInspectedForBoot_    = false;
   uint32_t                    lastHistoryFlushAtMs_         = 0;
-  char                        lastPrunedDateKey_[12]        = {0};
-  uint32_t                    lastPruneAttemptAtMs_         = 0;
 
   WiFiClientSecure            rtdbClient_;
   HTTPClient                  rtdbHttp_;

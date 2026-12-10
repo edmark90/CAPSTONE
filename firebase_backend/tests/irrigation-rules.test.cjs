@@ -126,5 +126,39 @@ async function test(name, action) {
       denied(await request('PUT', `${path}/commandResults/${id}`, result(id, 'ACKNOWLEDGED'), hardware));
     }
   });
+  await test('atomic weather permissions, expiry and saved location', async () => {
+    ok(await request('PUT', `${path}/meta/location`, {lat: 14.5, lon: 120.9}));
+    const at = Date.now();
+    const weather = {provider: 'open-meteo-gps-android', valid: true, lat: 14.5, lon: 120.9,
+      rainProbabilityPct: 70, fetchedAt: at, validUntil: at + 3600000};
+    const historyPath = `deviceHistory/${deviceId}/weatherDays/2026-12-09/${at}`;
+    const patch = {[`devices/${deviceId}/weather`]: weather, [historyPath]: weather};
+    ok(await request('PATCH', '/', patch, owner));
+    ok(await request('PATCH', '/', patch, operator));
+    denied(await request('PATCH', '/', patch, viewer));
+    denied(await request('DELETE', `/${historyPath}`, undefined, operator));
+    denied(await request('PUT', `/${historyPath}`, {...weather, rainProbabilityPct: 30}, operator));
+    denied(await request('PATCH', '/', {...patch, [`devices/${deviceId}/weather`]: {...weather, lat: 22}}, operator));
+    denied(await request('PUT', `${path}/weather`, {...weather, fetchedAt: at - 1}, owner));
+    denied(await request('PUT', `/${historyPath}`, {...weather, validUntil: at + 3600001}, operator));
+    denied(await request('PUT', `/deviceHistory/${deviceId}/days/2026-12-09/hours/00`, {sampleCount: 20}, operator));
+    ok(await request('PATCH', path, {'status/online': false}));
+    ok(await request('GET', `/deviceHistory/${deviceId}`, undefined, viewer));
+  });
+  await test('hardware history atomic retries preserve previous records while offline', async () => {
+    const day = `/deviceHistory/${deviceId}/days/2026-12-09`;
+    ok(await request('PUT', day, {dateKey: '2026-12-09', irrigations: {legacy: {durationMs: 4000}}}));
+    const record = {irrigationId: 'irr_new', durationMs: 8000, startedAt: Date.now() - 8000, endedAt: Date.now()};
+    const patch = {'irrigations/irr_new': record, dateKey: '2026-12-09', updatedAt: timestamp};
+    ok(await request('PATCH', day, patch, hardware));
+    ok(await request('PATCH', day, patch, hardware));
+    ok(await request('PATCH', path, {'status/online': false}));
+    const read = await request('GET', day, undefined, viewer);
+    ok(read);
+    const stored = JSON.parse(read.body);
+    assert.equal(Object.keys(stored.irrigations).length, 2);
+    assert.deepEqual(stored.irrigations.irr_new, record);
+    assert.equal(stored.irrigations.legacy.durationMs, 4000);
+  });
   console.log(`${passed} irrigation rules scenarios passed`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

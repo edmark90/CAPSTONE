@@ -57,6 +57,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.smartplantcare.ML.ProvisionalMode
 import com.example.smartplantcare.R
 import com.example.smartplantcare.util.NetworkMonitor
 
@@ -557,6 +558,8 @@ fun SettingsScreen(
                     },
                     onVibrationChange = { vm.setVibration(it) }
                 )
+
+                ProvisionalScanSection()
 
                 LanguageAndStorageSection(
                     currentLanguage = if (state.language == "fil")
@@ -1253,6 +1256,127 @@ fun NotificationSection(
                 onCheckedChange = onVibrationChange
             )
         }
+    }
+}
+
+// ─── Scan & AI Section ───────────────────────────────────────────────────────
+/**
+ * Controls the app-side provisional estimate shown when the deployed model bundle
+ * has no calibrated acceptance. These thresholds are NOT validated accuracy cutoffs.
+ */
+@Composable
+fun ProvisionalScanSection() {
+    val context = LocalContext.current
+    var settings by remember { mutableStateOf(ProvisionalMode.load(context)) }
+    Column {
+        SectionTitle("Scan & AI")
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "Unvalidated estimate controls",
+            fontFamily = InterFont,
+            fontSize = 12.sp,
+            color = TextMedium,
+            modifier = Modifier.padding(start = 2.dp)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        SettingsCard {
+            SettingsSwitchItem(
+                icon = Icons.Outlined.Science,
+                title = "Provisional Results",
+                subtitle = "Show the model's estimate when no calibrated diagnosis is available",
+                isChecked = settings.enabled,
+                onCheckedChange = { enabled ->
+                    settings = settings.copy(enabled = enabled)
+                    ProvisionalMode.setEnabled(context, enabled)
+                }
+            )
+            if (settings.enabled) {
+                HorizontalDivider(color = DividerLine, thickness = 1.dp, modifier = Modifier.padding(start = 68.dp, end = 16.dp))
+                ProvisionalThresholdRow(
+                    title = "Confidence cutoff",
+                    subtitle = "Below this model score, no estimate is shown",
+                    value = settings.confidenceThreshold,
+                    range = ProvisionalMode.MIN_CONFIDENCE..ProvisionalMode.MAX_CONFIDENCE,
+                    onValueChange = { value ->
+                        settings = settings.copy(confidenceThreshold = value)
+                        ProvisionalMode.setConfidenceThreshold(context, value)
+                    }
+                )
+                HorizontalDivider(color = DividerLine, thickness = 1.dp, modifier = Modifier.padding(start = 68.dp, end = 16.dp))
+                ProvisionalThresholdRow(
+                    title = "Margin cutoff",
+                    subtitle = "Minimum gap between the top two classes",
+                    value = settings.marginThreshold,
+                    range = ProvisionalMode.MIN_MARGIN..ProvisionalMode.MAX_MARGIN,
+                    onValueChange = { value ->
+                        settings = settings.copy(marginThreshold = value)
+                        ProvisionalMode.setMarginThreshold(context, value)
+                    }
+                )
+                HorizontalDivider(color = DividerLine, thickness = 1.dp)
+                Text(
+                    text = "These cutoffs are uncalibrated app defaults, not validated accuracy thresholds, and they never override a calibrated diagnosis. " +
+                        "Estimates are shown for information only and are not stored as diagnoses.",
+                    fontFamily = InterFont,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = HomeColors.WarningAmber,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProvisionalThresholdRow(
+    title: String,
+    subtitle: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontFamily = InterFont,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextDark
+                )
+                Text(
+                    text = subtitle,
+                    fontFamily = InterFont,
+                    fontSize = 11.sp,
+                    color = TextMedium
+                )
+            }
+            Text(
+                text = "${(value * 100).toInt()}%",
+                fontFamily = InterFont,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = PrimaryGreen
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = { raw ->
+                val step = 0.05f
+                onValueChange((Math.round(raw / step) * step).coerceIn(range.start, range.endInclusive))
+            },
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = PrimaryGreen,
+                activeTrackColor = PrimaryGreen,
+                inactiveTrackColor = HomeColors.SwitchTrackUnchecked
+            )
+        )
     }
 }
 

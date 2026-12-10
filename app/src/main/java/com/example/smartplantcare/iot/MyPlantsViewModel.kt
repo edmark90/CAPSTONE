@@ -82,6 +82,7 @@ data class MyPlantsUiState(
     ),
     val pendingCommandId: String? = null,
     val pendingCommandCreatedAtMs: Long = 0L,
+    val pendingWaterBootId: String? = null,
     val pendingWaterCrop: String? = null,
     val pendingCommandPhase: PendingCommandPhase = PendingCommandPhase.IDLE,
     val isWateringStatusUnknownDisconnected: Boolean = false,
@@ -205,8 +206,13 @@ class MyPlantsViewModel(
     private var userDevicesJob: Job? = null
     private var userRevocationsJob: Job? = null
     private var liveDeviceJob: Job? = null
+    private var snapshotCacheJob: Job? = null
+    private var observedLiveDeviceId: String? = null
+    private var latestRealtimeSampleMs: Long = 0L
     private var liveWatchdogJob: Job? = null
     private var watchdogDeviceId: String? = null
+    private var weatherHistoryJob: Job? = null
+    private var weatherHistory: List<DeviceWeather> = emptyList()
     private var historyJob: Job? = null
     private var historyDeviceId: String? = null
     private var minuteHistoryJob: Job? = null
@@ -225,7 +231,6 @@ class MyPlantsViewModel(
     private var lastRealtimeDeliveryAtMs: Long = 0L
     private var liveObserverStartedAtMs: Long = 0L
     private var lastSocketReconnectAtMs: Long = 0L
-    private var restWatchdogTickCount: Int = 0
     private var pendingFirebaseClaimResult: ProvisionResult? = null
     private var pendingSetupGpsCoords: CapturedGpsCoordinates? = null
     private var setupGpsPrefetchJob: Job? = null
@@ -287,9 +292,14 @@ class MyPlantsViewModel(
 
     private fun saveSnapshotCache(uid: String, snapshot: LiveDeviceSnapshot) {
         if (snapshot.isFromLocalCache || uid.isBlank()) return
-        runCatching {
-            val json = repository.serializeSnapshotForLocalCache(snapshot)
-            fastCachePrefs.edit().putString("snap_${uid}_${snapshot.deviceId}", json).apply()
+        snapshotCacheJob?.cancel()
+        snapshotCacheJob = viewModelScope.launch {
+            val json = withContext(Dispatchers.Default) {
+                runCatching { repository.serializeSnapshotForLocalCache(snapshot) }.getOrNull()
+            }
+            if (json != null && boundUid == uid && _uiState.value.activeDeviceId == snapshot.deviceId) {
+                fastCachePrefs.edit { putString("snap_${uid}_${snapshot.deviceId}", json) }
+            }
         }
     }
 
@@ -350,6 +360,7 @@ class MyPlantsViewModel(
             return
         }
         boundUid = uid
+        WeatherRefreshWorker.schedule(appCtx)
         pendingRevocationQueue.clear()
 
         // 1. Instant local cache restore (<30ms) clearly tagged with isFromLocalCache = true
@@ -434,9 +445,14 @@ class MyPlantsViewModel(
     private fun disconnectActiveDeviceListeners() {
         NetworkMonitor.setActiveDevice(null)
         liveDeviceJob?.cancel()
+        snapshotCacheJob?.cancel()
+        observedLiveDeviceId = null
+        latestRealtimeSampleMs = 0L
         liveWatchdogJob?.cancel()
         watchdogDeviceId = null
         historyJob?.cancel()
+        weatherHistoryJob?.cancel()
+        weatherHistory = emptyList()
         historyDeviceId = null
         minuteHistoryJob?.cancel()
         pendingCommandTimeoutJob?.cancel()
@@ -630,7 +646,7 @@ class MyPlantsViewModel(
             reservoirPct = blend(prev?.reservoirPct, t.reservoirPct, t.reservoirValid),
             reservoirGapIn = blend(prev?.reservoirGapIn, t.reservoirAirGapInches, t.reservoirValid),
             reservoirState = t.reservoirState,
-            rainProbPct = if (w.valid && w.rainProbabilityPct in 0..100) w.rainProbabilityPct else prev?.rainProbPct,
+            rainProbPct = if (WeatherPolicy.isFresh(w, telTs)) w.rainProbabilityPct else prev?.rainProbPct,
             rainWet = (prev?.rainWet == true) || t.rainRawWet || t.rainWetConfirmed,
             rainConfirmed = (prev?.rainConfirmed == true) || t.rainWetConfirmed,
             rainSuspended = (prev?.rainSuspended == true) || snapshot.status.rainSuspensionActive,
@@ -638,15 +654,24 @@ class MyPlantsViewModel(
         )
     }
 
-    private fun applyLiveSnapshot(deviceId: String, incoming: LiveDeviceSnapshot?, fromRealtime: Boolean) {
+    private fun applyLiveSnapshot(
+        deviceId: String,
+        incoming: LiveDeviceSnapshot?,
+        fromRealtime: Boolean,
+        commandResultOnly: Boolean = false
+    ) {
         if (_uiState.value.activeDeviceId != null && _uiState.value.activeDeviceId != deviceId) return
         val previouslyTrackedCommand = _uiState.value.pendingCommandId
         val snapshot = incoming?.let { IotDomainLogic.reconcileLiveSnapshot(it, _uiState.value.liveSnapshot) }
         val nowMs = System.currentTimeMillis()
-        if (fromRealtime && snapshot != null && !snapshot.isFromLocalCache) {
-            lastRealtimeDeliveryAtMs = nowMs
+        if (fromRealtime && incoming != null) {
+            val sampleMs = maxOf(incoming.status.lastSeenAt, incoming.telemetry.updatedAt)
+            if (sampleMs > latestRealtimeSampleMs) {
+                latestRealtimeSampleMs = sampleMs
+                lastRealtimeDeliveryAtMs = nowMs
+            }
         }
-        if (snapshot != null && !snapshot.isFromLocalCache) {
+        if (!commandResultOnly && snapshot != null && !snapshot.isFromLocalCache) {
             if (snapshot.status.lastSeenAt >= 1_700_000_000_000L) {
                 NetworkMonitor.recordDeviceHeartbeat(deviceId, snapshot.status.lastSeenAt,
                     IotDomainLogic.estimatedServerNowMs() - snapshot.status.lastSeenAt, fromRealtime)
@@ -662,14 +687,17 @@ class MyPlantsViewModel(
             var nextPendingCrop = st.pendingWaterCrop
             var nextPhase = st.pendingCommandPhase
             var nextUnknownWatering = st.isWateringStatusUnknownDisconnected
+            var submitting = st.isSubmittingAction
             val trackedId = st.pendingCommandId
 
             if (snapshot != null && !snapshot.isFromLocalCache) {
                 val snapFresh = IotDomainLogic.isDeviceOnlineFresh(snapshot, nowMs)
-                if (snapFresh) {
-                    nextUnknownWatering = false
-                } else if (snapshot.status.isActivelyIrrigating || nextPhase == PendingCommandPhase.EXECUTING) {
-                    nextUnknownWatering = true
+                if (!commandResultOnly) {
+                    if (snapFresh) {
+                        nextUnknownWatering = false
+                    } else if (snapshot.status.isActivelyIrrigating || nextPhase == PendingCommandPhase.EXECUTING) {
+                        nextUnknownWatering = true
+                    }
                 }
 
                 val isStaleForPending = trackedId != null &&
@@ -682,10 +710,17 @@ class MyPlantsViewModel(
                 // created for THIS command — NEVER gate it behind `isStaleForPending`, because the
                 // ESP32 flushes `commandResults` BEFORE publishing the next `/status/lastSeenAt`!
                 if (trackedId != null) {
+                    val changedBoot = !commandResultOnly && IotDomainLogic.hasNewBootForWaterRequest(
+                        snapshot, st.pendingWaterBootId, st.pendingCommandCreatedAtMs
+                    )
                     val res = snapshot.commandResults[trackedId]
                     if (res != null) {
                         val stateUpper = res.state.uppercase()
                         val reportToken = "${trackedId}_$stateUpper"
+                        if (IotDomainLogic.commandStateRank(stateUpper) > 0 && st.pendingWaterCrop != null &&
+                            st.pendingCommandPhase == PendingCommandPhase.SUBMITTING) {
+                            submitting = false
+                        }
                         val elapsedSinceSendMs = if (st.pendingCommandCreatedAtMs > 0L) {
                             (IotDomainLogic.estimatedServerNowMs() - st.pendingCommandCreatedAtMs).coerceAtLeast(0L)
                         } else 0L
@@ -722,10 +757,14 @@ class MyPlantsViewModel(
                                 if (lastReportedCmdId != reportToken) {
                                     lastReportedCmdId = reportToken
                                     Log.w("SpcCmdDiag", "$stateUpper cmd=$trackedId latency=${elapsedSinceSendMs}ms reason='${res.reason}'")
-                                    nextSnackbar = if (stateUpper == "REJECTED") {
-                                        "Blocked: ${res.reason}"
-                                    } else {
-                                        "Stopped: ${res.reason}"
+                                    nextSnackbar = when {
+                                        changedBoot -> IotDomainLogic.interruptedWateringMessage(snapshot.status.lastResetReason)
+                                        (st.pendingWaterBootId != null || st.pendingWaterCrop != null) &&
+                                            res.reason in setOf("Interrupted or incompatible boot session; never resumed",
+                                                "Incompatible or interrupted device boot session") ->
+                                            "The watering request expired with its ESP32 session. Tap Water again when the device is ready."
+                                        stateUpper == "REJECTED" -> "Blocked: ${res.reason}"
+                                        else -> "Stopped: ${res.reason}"
                                     }
                                 }
                                 pendingCommandTimeoutJob?.cancel()
@@ -741,16 +780,23 @@ class MyPlantsViewModel(
                     if (nextPendingCmd != null && !isStaleForPending &&
                         snapshot.status.activeCommandId == nextPendingCmd &&
                         snapshot.status.pumpState == "ON") {
+                        if (nextPhase == PendingCommandPhase.SUBMITTING && st.pendingWaterCrop != null) submitting = false
                         nextPhase = PendingCommandPhase.EXECUTING
                     }
-                    if (nextPendingCmd != null && nextPhase != PendingCommandPhase.SUBMITTING &&
-                        IotDomainLogic.canReleaseUnconfirmedCommand(snapshot, trackedId, st.pendingCommandCreatedAtMs)) {
+                    if (nextPendingCmd != null && (changedBoot ||
+                            (nextPhase != PendingCommandPhase.SUBMITTING &&
+                                IotDomainLogic.canReleaseUnconfirmedCommand(snapshot, trackedId, st.pendingCommandCreatedAtMs)))) {
                         nextPendingCmd = null
                         nextPendingCreatedAt = 0L
                         nextPendingCrop = null
                         nextPhase = PendingCommandPhase.IDLE
                         nextUnknownWatering = false
-                        nextSnackbar = "Device is safely idle. The previous request has no completion confirmation."
+                        nextSnackbar = if (changedBoot) {
+                            Log.w("SpcCmdDiag", "BOOT_CHANGED cmd=$trackedId prior=${st.pendingWaterBootId} current=${snapshot.status.bootId} reset=${snapshot.status.lastResetReason}")
+                            IotDomainLogic.interruptedWateringMessage(snapshot.status.lastResetReason)
+                        } else {
+                            "Device is safely idle. The previous request has no completion confirmation."
+                        }
                         pendingCommandTimeoutJob?.cancel()
                     }
                 }
@@ -778,10 +824,12 @@ class MyPlantsViewModel(
                 latestGeneratedInvite = validInvite,
                 pendingCommandId = nextPendingCmd,
                 pendingCommandCreatedAtMs = nextPendingCreatedAt,
+                pendingWaterBootId = st.pendingWaterBootId.takeIf { nextPendingCmd != null },
                 pendingWaterCrop = nextPendingCrop,
                 pendingCommandPhase = nextPhase,
+                isSubmittingAction = submitting && (st.pendingWaterBootId == null || nextPendingCmd != null),
                 isWateringStatusUnknownDisconnected = nextUnknownWatering,
-                lastSyncCompletedAtMs = if (snapshot != null && !snapshot.isFromLocalCache) nowMs else st.lastSyncCompletedAtMs,
+                lastSyncCompletedAtMs = if (!commandResultOnly && snapshot != null && !snapshot.isFromLocalCache) nowMs else st.lastSyncCompletedAtMs,
                 lastSyncLatencyMs = if (snapshot != null && snapshot.lastSyncLatencyMs > 0L) snapshot.lastSyncLatencyMs else st.lastSyncLatencyMs,
                 snackbarMessage = nextSnackbar
             )
@@ -790,6 +838,7 @@ class MyPlantsViewModel(
         if (previouslyTrackedCommand != null && _uiState.value.pendingCommandId == null && snapshot != null) {
             fastCachePrefs.edit { remove(pendingWaterKey(deviceId)) }
         }
+        if (commandResultOnly) return
 
         // If ESP32 status.ownershipEpoch differs from /meta/ownershipEpoch while OWNED,
         // automatically reconcile /meta/ownershipEpoch using the authenticated Owner session
@@ -821,24 +870,17 @@ class MyPlantsViewModel(
         // - Shared users (OPERATOR / VIEWER) NEVER access phone GPS.
         if (snapshot != null && !snapshot.isFromLocalCache && lastAutoWeatherSyncDeviceId != deviceId) {
             val effectiveRole = _uiState.value.activeRole
-            val isOwner = IotDomainLogic.canRequestDeviceLocationPermission(effectiveRole)
             val hasSavedLocation = IotDomainLogic.hasSavedBoxLocation(snapshot.meta)
             val w = snapshot.weather
             val now = System.currentTimeMillis()
-            val isWeatherMissingOrStale = !w.valid ||
+            val isWeatherMissingOrStale = !WeatherPolicy.isFresh(w, IotDomainLogic.estimatedServerNowMs()) ||
                 w.rainProbabilityPct < 0 ||
                 w.locationName.isBlank() ||
                 (w.fetchedAt > 1_700_000_000_000L && (now - w.fetchedAt) > 900_000L)
 
             lastAutoWeatherSyncDeviceId = deviceId
 
-            if (isOwner && !hasSavedLocation &&
-                weatherClient.hasLocationPermission(appCtx) &&
-                weatherClient.isLocationServiceEnabled(appCtx)
-            ) {
-                // Opportunistic one-time silent capture for legacy devices only when GPS is already ON
-                refreshWeatherWithOwnerGps(silent = true)
-            } else if (isWeatherMissingOrStale) {
+            if (hasSavedLocation && isWeatherMissingOrStale && effectiveRole.canControl) {
                 refreshWeatherForSavedBoxLocation(silent = true)
             }
         }
@@ -1033,102 +1075,102 @@ class MyPlantsViewModel(
     private fun isNewerSnapshot(candidate: LiveDeviceSnapshot, current: LiveDeviceSnapshot?): Boolean =
         IotDomainLogic.isSnapshotNewerOrChanged(candidate, current)
 
-    /**
-     * Background safety-net watchdog (active across BOTH Home and My Plants tabs):
-     * - Immediately promotes cached cold-start state to verified live data via authenticated REST.
-     * - Uses heartbeat REST only when realtime delivery is stale or unavailable.
-     * - Automatically recovers BOTH stalled WebSockets (>=20s silent) AND dead-on-arrival sockets
-     *   (never delivered within 12s after startup/Wi-Fi switch), with a 30s cooldown.
-     */
+    /** Use the realtime listener normally and recover live readings independently of device details. */
     private fun startLiveSyncWatchdog(deviceId: String) {
-        if (liveWatchdogJob?.isActive == true && watchdogDeviceId == deviceId) {
-            return
-        }
+        if (liveWatchdogJob?.isActive == true && watchdogDeviceId == deviceId) return
         liveWatchdogJob?.cancel()
         watchdogDeviceId = deviceId
-        restWatchdogTickCount = 0
         liveWatchdogJob = viewModelScope.launch {
+            var restProbeCount = 0
+            var detailsJob: Job? = null
             delay(150L)
             while (true) {
                 val phoneOnlineNow = NetworkMonitor.refreshOnlineState()
                 val st = _uiState.value
-                val currentSnap = st.liveSnapshot
+                val snapshot = st.liveSnapshot?.takeIf { it.deviceId == deviceId }
+                val needsInitialSnapshot = snapshot == null || snapshot.isFromLocalCache
                 val now = System.currentTimeMillis()
-                val isCachedOrEmpty = currentSnap == null || currentSnap.isFromLocalCache
-                val currentStale = isCachedOrEmpty || !IotDomainLogic.isDeviceOnlineFresh(
-                    status = currentSnap!!.status,
-                    nowMs = now,
-                    receivedAtClientMs = currentSnap.receivedAtClientMs,
-                    telemetryUpdatedAt = currentSnap.telemetry.updatedAt
-                )
+                val wsQuietMs = if (lastRealtimeDeliveryAtMs > 0L) now - lastRealtimeDeliveryAtMs else Long.MAX_VALUE
+                val readingsStale = !IotDomainLogic.isDeviceOnlineFresh(snapshot, nowMs = now, staleThresholdMs = 8_000L)
+                val needsRest = needsInitialSnapshot || readingsStale || wsQuietMs >= 5_000L
                 val eligibleScreen = st.activeDeviceId == deviceId &&
-                    st.step != MyPlantsStep.WIFI_AND_CLAIM &&
-                    !st.isProvisioning &&
-                    !st.isSyncingDevice
+                    st.step != MyPlantsStep.WIFI_AND_CLAIM && !st.isProvisioning
 
-                val wsQuietMs = if (lastRealtimeDeliveryAtMs > 0L) (now - lastRealtimeDeliveryAtMs) else Long.MAX_VALUE
-
-                if (phoneOnlineNow && eligibleScreen) {
-                    val shouldProbeRest = isCachedOrEmpty ||
-                        currentStale ||
-                        wsQuietMs >= 8_000L
-
-                    if (shouldProbeRest) {
-                        restWatchdogTickCount++
-                        val useFullSlimDelta = !isCachedOrEmpty && (restWatchdogTickCount % 6 == 0)
-                        val useHeartbeatOnly = !isCachedOrEmpty && !useFullSlimDelta
-                        val restSnap = repository.fetchDeviceSnapshotViaRest(
-                            deviceId = deviceId,
-                            existingSnapshot = currentSnap,
-                            slimDelta = useFullSlimDelta,
-                            pendingCommandId = st.pendingCommandId,
-                            heartbeatOnly = useHeartbeatOnly
-                        ).getOrNull()
-
-                        if (restSnap != null && isNewerSnapshot(restSnap, _uiState.value.liveSnapshot)) {
-                            val transport = currentTransportLabel()
-                            Log.d(
-                                "SpcSyncPerf",
-                                "Watchdog REST sync [$transport] mode=${if (useHeartbeatOnly) "hb" else "slim"} device=$deviceId latency=${restSnap.lastSyncLatencyMs}ms wsQuietMs=$wsQuietMs"
-                            )
-                            applyLiveSnapshot(deviceId, restSnap, fromRealtime = false)
-
-                            // Reconnect WebSocket if stalled (>=20s silent) OR never delivered (>=12s after observer start)
-                            val socketDeadOnArrival = lastRealtimeDeliveryAtMs == 0L &&
-                                liveObserverStartedAtMs > 0L &&
-                                (now - liveObserverStartedAtMs) >= 12_000L
-                            val socketGenuinelyStalled = (socketDeadOnArrival ||
-                                (lastRealtimeDeliveryAtMs > 0L && wsQuietMs >= 20_000L)) &&
-                                (now - lastSocketReconnectAtMs) >= 30_000L
-                            if (socketGenuinelyStalled) {
-                                lastSocketReconnectAtMs = now
-                                Log.w("SpcSyncPerf", "WebSocket stalled (wsQuietMs=$wsQuietMs, doa=$socketDeadOnArrival); reconnecting socket once.")
-                                repository.reconnectRealtimeSocket()
-                                observeLiveDevice(deviceId, forceRestart = true)
+                if (phoneOnlineNow && eligibleScreen && needsRest) {
+                    restProbeCount++
+                    if ((needsInitialSnapshot || restProbeCount % 6 == 0) && detailsJob?.isActive != true &&
+                        !st.isSyncingDevice) {
+                        detailsJob = launch {
+                            val details = repository.fetchDeviceSnapshotViaRest(
+                                deviceId = deviceId,
+                                existingSnapshot = snapshot,
+                                slimDelta = !needsInitialSnapshot
+                            ).getOrNull()
+                            if (details != null && isNewerSnapshot(details, _uiState.value.liveSnapshot)) {
+                                applyLiveSnapshot(deviceId, details, fromRealtime = false)
                             }
                         }
                     }
+
+                    if (snapshot != null && !needsInitialSnapshot) {
+                        var restSampleMs = 0L
+                        repository.fetchLiveReadingsViaRest(snapshot).collect { readings ->
+                            val latest = _uiState.value.liveSnapshot
+                            if (latest?.deviceId != deviceId) return@collect
+                            val liveDelta = latest.copy(
+                                status = readings.status,
+                                telemetry = readings.telemetry,
+                                receivedAtClientMs = readings.receivedAtClientMs,
+                                syncOrigin = readings.syncOrigin,
+                                lastSyncLatencyMs = readings.lastSyncLatencyMs
+                            )
+                            if (isNewerSnapshot(liveDelta, latest)) {
+                                applyLiveSnapshot(deviceId, liveDelta, fromRealtime = false)
+                            }
+                            restSampleMs = maxOf(restSampleMs, readings.status.lastSeenAt, readings.telemetry.updatedAt)
+                        }
+                        val checkedAt = System.currentTimeMillis()
+                        val lastRealtimeMs = lastRealtimeDeliveryAtMs
+                        val socketStalled = if (lastRealtimeMs == 0L) {
+                            checkedAt - liveObserverStartedAtMs >= 12_000L
+                        } else {
+                            checkedAt - lastRealtimeMs >= 20_000L
+                        }
+                        if (socketStalled && restSampleMs > latestRealtimeSampleMs &&
+                            IotDomainLogic.isDeviceOnlineFresh(_uiState.value.liveSnapshot, staleThresholdMs = 10_000L) &&
+                            checkedAt - lastSocketReconnectAtMs >= 30_000L) {
+                            lastSocketReconnectAtMs = checkedAt
+                            Log.w("SpcSyncPerf", "Firebase realtime is behind live REST data for $deviceId; reconnecting.")
+                            repository.reconnectRealtimeSocket()
+                            observeLiveDevice(deviceId, forceRestart = true)
+                        }
+                    }
+                } else if (!needsRest) {
+                    restProbeCount = 0
                 }
 
                 val feedback = _uiState.value
                 NetworkMonitor.notifyIfDeviceSyncUnstable(deviceId, importantFeedbackActive = !eligibleScreen ||
                     feedback.snackbarMessage != null || feedback.isSubmittingAction ||
                     feedback.isSyncingDevice || feedback.isProvisioning)
-
-                val nextDelayMs = when {
+                val longOffline = !IotDomainLogic.isDeviceOnlineFresh(_uiState.value.liveSnapshot, nowMs = now)
+                delay(when {
                     !phoneOnlineNow -> 2_500L
-                    currentStale || isCachedOrEmpty -> 3_200L
-                    wsQuietMs >= 8_000L -> 4_000L
-                    else -> 6_000L
-                }
-                delay(nextDelayMs)
+                    needsInitialSnapshot -> 2_000L
+                    longOffline -> 5_000L
+                    needsRest -> 2_000L
+                    else -> 2_500L
+                })
             }
         }
     }
 
     private fun observeLiveDevice(deviceId: String, forceRestart: Boolean = false) {
-        if (!forceRestart && liveDeviceJob?.isActive == true && _uiState.value.liveSnapshot?.deviceId == deviceId) {
-            return
+        if (!forceRestart && liveDeviceJob?.isActive == true && observedLiveDeviceId == deviceId) return
+        if (observedLiveDeviceId != deviceId) {
+            latestRealtimeSampleMs = 0L
+            lastRealtimeDeliveryAtMs = 0L
+            observedLiveDeviceId = deviceId
         }
         NetworkMonitor.setActiveDevice(deviceId)
         liveDeviceJob?.cancel()
@@ -1763,6 +1805,7 @@ class MyPlantsViewModel(
                 historyByDate = emptyMap(),
                 pendingCommandId = null,
                 pendingCommandCreatedAtMs = 0L,
+                pendingWaterBootId = null,
                 pendingWaterCrop = null,
                 pendingCommandPhase = PendingCommandPhase.IDLE,
                 isSubmittingAction = false,
@@ -1928,6 +1971,16 @@ class MyPlantsViewModel(
         if (historyJob?.isActive != true || historyDeviceId != deviceId) {
             historyJob?.cancel()
             historyDeviceId = deviceId
+            weatherHistoryJob?.cancel()
+            weatherHistory = emptyList()
+            weatherHistoryJob = viewModelScope.launch {
+                repository.observeWeatherHistory(deviceId).collect { forecasts ->
+                    if (_uiState.value.activeDeviceId == deviceId) {
+                        weatherHistory = forecasts
+                        recomputeMergedHistoryUiState(deviceId, _uiState.value.liveSnapshot?.events.orEmpty())
+                    }
+                }
+            }
             historyJob = viewModelScope.launch {
                 repository.observeDeviceHistory(deviceId).collect { daysMap ->
                     if (_uiState.value.activeDeviceId != deviceId) return@collect
@@ -1938,7 +1991,7 @@ class MyPlantsViewModel(
             }
         }
 
-        ensureObservingMinuteDay(deviceId, safeSelected, forceRefresh = forceRefresh)
+        ensureObservingMinuteDay(deviceId, safeSelected, forceRefresh = false)
 
         if (forceRefresh && NetworkMonitor.refreshOnlineState()) {
             refreshHistory(silent = true)
@@ -1992,7 +2045,8 @@ class MyPlantsViewModel(
             }
         }
 
-        val updatedWindow = IotDomainLogic.generateSevenDayWindowPht(nowMs, baseMerged)
+        val merged = WeatherHistory.merge(baseMerged, weatherHistory, deviceId).filterKeys { it in validKeys }
+        val updatedWindow = IotDomainLogic.generateSevenDayWindowPht(nowMs, merged)
         _uiState.update { st ->
             val safeSelected = if (st.selectedHistoryDateKey in validKeys) {
                 st.selectedHistoryDateKey
@@ -2002,7 +2056,7 @@ class MyPlantsViewModel(
             st.copy(
                 historyDaysWindow = updatedWindow,
                 selectedHistoryDateKey = safeSelected,
-                historyByDate = baseMerged
+                historyByDate = merged
             )
         }
     }
@@ -2324,8 +2378,8 @@ class MyPlantsViewModel(
                     locationName = weatherSnap.locationName,
                     lat = weatherSnap.lat,
                     lon = weatherSnap.lon,
-                    fetchedAt = now,
-                    validUntil = now + 3_600_000L
+                    fetchedAt = weatherSnap.fetchedAt,
+                    validUntil = weatherSnap.fetchedAt + WeatherPolicy.MAX_AGE_MS
                 )
             )
             updatedSnapshot = nextLive
@@ -2383,52 +2437,9 @@ class MyPlantsViewModel(
         }
     }
 
-    /**
-     * OWNER-ONLY: Reads the Owner's mobile GPS coordinates + city name, writes them to
-     * `/devices/{deviceId}/meta/location` (so ESP32 & all shared users use the exact box location),
-     * and updates the live Open-Meteo 3-hour rain forecast.
-     */
+    /** Compatibility entry point for location-permission callbacks using saved box coordinates. */
     fun refreshWeatherWithOwnerGps(silent: Boolean = false) {
-        val st = _uiState.value
-        val deviceId = st.activeDeviceId ?: return
-        if (!IotDomainLogic.canRequestDeviceLocationPermission(st.activeRole)) {
-            refreshWeatherForSavedBoxLocation(silent = silent)
-            return
-        }
-        if (st.isRefreshingWeather) return
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshingWeather = true) }
-            weatherClient.fetchOwnerMobileGpsAndRainForecast(appCtx)
-                .onSuccess { weatherSnap ->
-                    repository.updateOwnerLocationAndWeather(deviceId, weatherSnap)
-                        .onSuccess {
-                            applyOptimisticLocationAndWeather(deviceId, weatherSnap, updateMetaLocation = true)
-                            _uiState.update { it.copy(isRefreshingWeather = false) }
-                            if (!silent) {
-                                showSnackbar("Box GPS saved (${weatherSnap.locationName}): ${weatherSnap.rainProbabilityPct}% rain chance")
-                            }
-                        }
-                        .onFailure { err ->
-                            _uiState.update { it.copy(isRefreshingWeather = false) }
-                            if (!silent) {
-                                showSnackbar("Could not save GPS location: ${err.localizedMessage ?: "Check internet"}")
-                            }
-                        }
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(isRefreshingWeather = false) }
-                    if (!silent && err is LocationServiceDisabledException) {
-                        _uiState.update { it.copy(showEnableLocationDialog = true) }
-                        return@onFailure
-                    }
-                    if (!silent) {
-                        showSnackbar("GPS weather update failed: ${err.localizedMessage ?: "Turn on phone Location"}")
-                    }
-                    // Fallback to refreshing weather for existing saved coordinates without overwriting them
-                    refreshWeatherForSavedBoxLocation(silent = true)
-                }
-        }
+        refreshWeatherForSavedBoxLocation(silent)
     }
 
     /**
@@ -2438,43 +2449,17 @@ class MyPlantsViewModel(
     fun refreshWeatherForSavedBoxLocation(silent: Boolean = false) {
         val st = _uiState.value
         val deviceId = st.activeDeviceId ?: return
-        val snapshot = st.liveSnapshot ?: return
         if (st.isRefreshingWeather) return
-
-        val hasMetaCoords = kotlin.math.abs(snapshot.meta.lat) > 0.0001 || kotlin.math.abs(snapshot.meta.lon) > 0.0001
-        val hasWeatherCoords = kotlin.math.abs(snapshot.weather.lat) > 0.0001 || kotlin.math.abs(snapshot.weather.lon) > 0.0001
-        val lat = when {
-            hasMetaCoords -> snapshot.meta.lat
-            hasWeatherCoords -> snapshot.weather.lat
-            else -> 14.5995
-        }
-        val lon = when {
-            hasMetaCoords -> snapshot.meta.lon
-            hasWeatherCoords -> snapshot.weather.lon
-            else -> 120.9842
-        }
-        val savedName = snapshot.meta.locationName.ifBlank { snapshot.weather.locationName }
-        val savedSource = snapshot.meta.locationSource.ifBlank { "owner_gps" }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingWeather = true) }
-            weatherClient.fetchRainForecastForCoordinates(lat, lon, savedName, savedSource)
-                .onSuccess { weatherSnap ->
-                    if (st.activeRole.canControl) {
-                        repository.updateWeatherForecastOnly(deviceId, weatherSnap)
-                    }
-                    applyOptimisticLocationAndWeather(deviceId, weatherSnap, updateMetaLocation = false)
-                    _uiState.update { it.copy(isRefreshingWeather = false) }
-                    if (!silent) {
-                        showSnackbar("Weather synced (${weatherSnap.locationName}): ${weatherSnap.rainProbabilityPct}% rain chance")
-                    }
+            repository.refreshSavedWeather(deviceId, force = !silent, publish = st.activeRole.canControl)
+                .onSuccess { forecast ->
+                    if (forecast != null) applyOptimisticLocationAndWeather(deviceId, forecast, updateMetaLocation = false)
+                    if (!silent) showSnackbar(if (forecast == null) "Weather is current or box location needs setup" else "Weather synced for saved box location")
                 }
-                .onFailure { err ->
-                    _uiState.update { it.copy(isRefreshingWeather = false) }
-                    if (!silent) {
-                        showSnackbar("Weather refresh failed: ${err.localizedMessage ?: "No internet"}")
-                    }
-                }
+                .onFailure { if (!silent) showSnackbar("Weather sync failed: ${it.localizedMessage}") }
+            _uiState.update { it.copy(isRefreshingWeather = false) }
         }
     }
 
@@ -2521,6 +2506,7 @@ class MyPlantsViewModel(
         _uiState.update {
             it.copy(isSubmittingAction = true, pendingCommandId = commandId,
                 pendingWaterCrop = cropSlug, pendingCommandCreatedAtMs = submittedServerMs,
+                pendingWaterBootId = null,
                 pendingCommandPhase = PendingCommandPhase.SUBMITTING)
         }
         val pendingRecord = JSONObject().apply {
@@ -2528,11 +2514,13 @@ class MyPlantsViewModel(
             put("createdAt", submittedServerMs)
             put("crop", cropSlug)
             put("durationMs", durationMs)
+            put("bootId", snapshot.status.bootId)
         }.toString()
         viewModelScope.launch {
             val persisted = withContext(Dispatchers.IO) {
                 persistPendingWater(snapshot.deviceId, pendingRecord)
             }
+            if (_uiState.value.pendingCommandId != commandId) return@launch
             if (!persisted) {
                 _uiState.update { it.copy(isSubmittingAction = false, pendingCommandId = null,
                     pendingCommandCreatedAtMs = 0L, pendingWaterCrop = null,
@@ -2540,6 +2528,16 @@ class MyPlantsViewModel(
                     snackbarMessage = "Cannot save command tracking. Watering request was not sent.") }
                 return@launch
             }
+            _uiState.update { it.copy(pendingWaterBootId = snapshot.status.bootId) }
+            val (ackTimeoutMs, hardCompletionTimeoutMs) = IotDomainLogic.computeCommandTimeouts(durationMs)
+            startPendingCommandWatchdog(
+                deviceId = snapshot.deviceId,
+                cmdId = commandId,
+                ackTimeoutMs = ackTimeoutMs,
+                hardCompletionTimeoutMs = hardCompletionTimeoutMs,
+                timeoutMessage = "Device did not respond in time. Check Wi-Fi and tap Refresh."
+            )
+            if (_uiState.value.pendingCommandId != commandId) return@launch
             repository.sendCommand(
                 deviceId = snapshot.deviceId,
                 type = "WATER_CROP",
@@ -2554,29 +2552,27 @@ class MyPlantsViewModel(
                 val prettyCrop = cropSlug.replaceFirstChar { it.uppercase() }
                 Log.i("SpcCmdDiag", "SENT cmd=$cmdId device=${snapshot.deviceId} crop=$cropSlug durationMs=$durationMs epoch=$effectiveEpoch")
                 _uiState.update { current ->
-                    if (current.pendingCommandId != cmdId) current.copy(isSubmittingAction = false)
-                    else current.copy(isSubmittingAction = false,
-                        pendingCommandPhase = if (current.pendingCommandPhase == PendingCommandPhase.SUBMITTING)
-                            PendingCommandPhase.SENT_WAITING_ACK else current.pendingCommandPhase,
-                        snackbarMessage = "Sent ${seconds}s watering request for $prettyCrop...")
+                    when {
+                        current.pendingCommandId != cmdId -> current
+                        current.pendingCommandPhase != PendingCommandPhase.SUBMITTING ->
+                            current.copy(isSubmittingAction = false)
+                        else -> current.copy(isSubmittingAction = false,
+                            pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK,
+                            snackbarMessage = "Sent ${seconds}s watering request for $prettyCrop...")
+                    }
                 }
-                // A report may arrive before the HTTP response; consume the latest evidence now.
-                _uiState.value.liveSnapshot?.let { applyLiveSnapshot(snapshot.deviceId, it, fromRealtime = false) }
-                val (ackTimeoutMs, hardCompletionTimeoutMs) = IotDomainLogic.computeCommandTimeouts(durationMs)
-                startPendingCommandWatchdog(
-                    deviceId = snapshot.deviceId,
-                    cmdId = cmdId,
-                    ackTimeoutMs = ackTimeoutMs,
-                    hardCompletionTimeoutMs = hardCompletionTimeoutMs,
-                    timeoutMessage = "Device did not respond in time. Check Wi-Fi and tap Refresh."
-                )
             }.onFailure { err ->
+                val current = _uiState.value
+                if (current.pendingCommandId != commandId ||
+                    current.pendingCommandPhase != PendingCommandPhase.SUBMITTING) return@onFailure
+                pendingCommandTimeoutJob?.cancel()
                 fastCachePrefs.edit { remove(pendingWaterKey(snapshot.deviceId)) }
                 _uiState.update {
                     it.copy(
                         isSubmittingAction = false,
                         pendingCommandId = null,
                         pendingCommandCreatedAtMs = 0L,
+                        pendingWaterBootId = null,
                         pendingWaterCrop = null,
                         pendingCommandPhase = PendingCommandPhase.IDLE,
                         snackbarMessage = "Command submission failed: ${err.localizedMessage}"
@@ -2586,30 +2582,16 @@ class MyPlantsViewModel(
         }
     }
 
-    private suspend fun verifyPendingCommandViaRest(deviceId: String, cmdId: String): Boolean {
-        val currentSnap = _uiState.value.liveSnapshot
-        val directRes = repository.fetchCommandResultViaRest(deviceId, cmdId).getOrNull()
-        if (directRes != null && currentSnap != null && currentSnap.deviceId == deviceId) {
-            val mergedSnap = currentSnap.copy(
-                commandResults = currentSnap.commandResults + (directRes.commandId to directRes),
-                receivedAtClientMs = System.currentTimeMillis(),
-                isFromLocalCache = false
-            )
-            applyLiveSnapshot(deviceId, mergedSnap, fromRealtime = false)
-            return true
-        }
-        val hbSnap = repository.fetchDeviceSnapshotViaRest(
-            deviceId = deviceId,
-            existingSnapshot = currentSnap,
-            slimDelta = false,
-            pendingCommandId = cmdId,
-            heartbeatOnly = true
-        ).getOrNull()
-        if (hbSnap != null && hbSnap.deviceId == deviceId && isNewerSnapshot(hbSnap, _uiState.value.liveSnapshot)) {
-            applyLiveSnapshot(deviceId, hbSnap, fromRealtime = false)
-            return hbSnap.commandResults[cmdId] != null || hbSnap.status.activeCommandId == cmdId
-        }
-        return false
+    private suspend fun readPendingCommandResult(deviceId: String, cmdId: String) {
+        val result = repository.fetchCommandResultViaRest(deviceId, cmdId).getOrNull() ?: return
+        val current = _uiState.value
+        val latest = current.liveSnapshot ?: return
+        if (current.pendingCommandId != cmdId || result.commandId != cmdId ||
+            latest.deviceId != deviceId || latest.isFromLocalCache) return
+        val merged = IotDomainLogic.mergeCommandResults(latest.commandResults, mapOf(cmdId to result))
+        if (merged == latest.commandResults) return
+        Log.d("SpcCmdDiag", "REST_RESULT cmd=$cmdId state=${result.state} serverAge=${IotDomainLogic.estimatedServerNowMs() - result.updatedAt}ms")
+        applyLiveSnapshot(deviceId, latest.copy(commandResults = merged), fromRealtime = false, commandResultOnly = true)
     }
 
     private fun startPendingCommandWatchdog(
@@ -2625,27 +2607,35 @@ class MyPlantsViewModel(
         pendingCommandTimeoutJob = viewModelScope.launch {
             val ageMs = (IotDomainLogic.estimatedServerNowMs() - _uiState.value.pendingCommandCreatedAtMs).coerceAtLeast(0L)
             val startedAtMs = SystemClock.elapsedRealtime() - ageMs
-            for (deadlineMs in listOf(ackTimeoutMs, hardCompletionTimeoutMs)) {
-                delay((deadlineMs - (SystemClock.elapsedRealtime() - startedAtMs)).coerceAtLeast(0L))
-                if (_uiState.value.pendingCommandId != cmdId) return@launch
-                val waitingForAck = _uiState.value.pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK
-                if (deadlineMs == ackTimeoutMs && !waitingForAck) continue
-                if (NetworkMonitor.refreshOnlineState()) {
-                    withTimeoutOrNull(6_000L) { verifyPendingCommandViaRest(deviceId, cmdId) }
+            if (ageMs >= ackTimeoutMs && NetworkMonitor.refreshOnlineState()) {
+                readPendingCommandResult(deviceId, cmdId)
+            }
+            val resultProbe = launch {
+                while (_uiState.value.pendingCommandId == cmdId) {
+                    delay(1_500L)
+                    if (_uiState.value.pendingCommandId != cmdId) break
+                    if (NetworkMonitor.refreshOnlineState()) readPendingCommandResult(deviceId, cmdId)
                 }
-                val current = _uiState.value
-                if (current.pendingCommandId != cmdId) return@launch
-                if (deadlineMs == ackTimeoutMs && current.pendingCommandPhase != PendingCommandPhase.SENT_WAITING_ACK) continue
-                Log.w("SpcCmdDiag", "STATUS_TIMEOUT cmd=$cmdId at=${IotDomainLogic.estimatedServerNowMs()} phase=${current.pendingCommandPhase}")
-                _uiState.update { state ->
-                    if (state.pendingCommandId != cmdId) state else state.copy(
-                        pendingWaterCrop = null,
-                        isWateringStatusUnknownDisconnected = true,
-                        snackbarMessage = if (deadlineMs == ackTimeoutMs) timeoutMessage else
-                            "Device completion is unconfirmed. Refresh to confirm watering status."
-                    )
+            }
+            try {
+                for (deadlineMs in listOf(ackTimeoutMs, hardCompletionTimeoutMs)) {
+                    delay((deadlineMs - (SystemClock.elapsedRealtime() - startedAtMs)).coerceAtLeast(0L))
+                    val current = _uiState.value
+                    if (current.pendingCommandId != cmdId) return@launch
+                    if (deadlineMs == ackTimeoutMs && current.pendingCommandPhase != PendingCommandPhase.SENT_WAITING_ACK) continue
+                    Log.w("SpcCmdDiag", "STATUS_TIMEOUT cmd=$cmdId at=${IotDomainLogic.estimatedServerNowMs()} phase=${current.pendingCommandPhase}")
+                    _uiState.update { state ->
+                        if (state.pendingCommandId != cmdId) state else state.copy(
+                            pendingWaterCrop = null,
+                            isWateringStatusUnknownDisconnected = true,
+                            snackbarMessage = if (deadlineMs == ackTimeoutMs) timeoutMessage else
+                                "Device completion is unconfirmed. Refresh to confirm watering status."
+                        )
+                    }
+                    // Keep the ID until a terminal device report, including across app restarts.
                 }
-                // Keep the ID until a terminal device report, including across app restarts.
+            } finally {
+                resultProbe.cancel()
             }
         }
     }
@@ -2663,6 +2653,7 @@ class MyPlantsViewModel(
         val id = record.optString("id").takeIf { it.isNotBlank() } ?: return
         _uiState.update { it.copy(pendingCommandId = id,
             pendingCommandCreatedAtMs = record.optLong("createdAt"),
+            pendingWaterBootId = record.optString("bootId").takeIf { bootId -> bootId.isNotBlank() },
             pendingWaterCrop = record.optString("crop"),
             pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK) }
         val (ack, completion) = IotDomainLogic.computeCommandTimeouts(record.optLong("durationMs"))
@@ -2703,6 +2694,7 @@ class MyPlantsViewModel(
                     it.copy(
                         pendingCommandId = cmdId,
                         pendingCommandCreatedAtMs = submittedServerMs,
+                        pendingWaterBootId = null,
                         pendingWaterCrop = null,
                         pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK,
                         snackbarMessage = "Stop Watering sent to device..."
@@ -2760,6 +2752,7 @@ class MyPlantsViewModel(
                     it.copy(
                         pendingCommandId = cmdId,
                         pendingCommandCreatedAtMs = submittedServerMs,
+                        pendingWaterBootId = null,
                         pendingCommandPhase = PendingCommandPhase.SENT_WAITING_ACK,
                         snackbarMessage = "Clear Fault command submitted."
                     )
@@ -3127,6 +3120,7 @@ class MyPlantsViewModel(
                         liveSnapshot = null,
                         pendingCommandId = null,
                         pendingCommandCreatedAtMs = 0L,
+                        pendingWaterBootId = null,
                         pendingWaterCrop = null,
                         pendingCommandPhase = PendingCommandPhase.IDLE,
                         latestGeneratedInvite = null,

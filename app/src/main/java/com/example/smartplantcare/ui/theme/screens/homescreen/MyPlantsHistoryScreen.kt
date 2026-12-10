@@ -353,12 +353,12 @@ internal fun MyPlantsHistoryScreen(
             EnvMetricTab.LIGHT -> if (t.lightValid) t.lightBrightnessPct else null
             EnvMetricTab.RESERVOIR -> if (t.reservoirValid) t.reservoirPct else null
             EnvMetricTab.RAIN_SENSOR -> if (!t.rainValid) null else if (t.rainRawWet || t.rainWetConfirmed) 100f else 0f
-            EnvMetricTab.RAIN -> if (snapshot.weather.valid && snapshot.weather.rainProbabilityPct >= 0) {
+            EnvMetricTab.RAIN -> if (com.example.smartplantcare.iot.WeatherPolicy.isFresh(snapshot.weather, liveEpochMs)) {
                 snapshot.weather.rainProbabilityPct.toFloat()
             } else null
         }
 
-        if (historyGranularity == HistoryGranularity.BY_HOURS) {
+        val sensorSeries = if (historyGranularity == HistoryGranularity.BY_HOURS) {
             val base = IotDomainLogic.buildSegmentedHourlySeries(selectedDay, isToday, nowMs) { rec, seg ->
                 when (envMetric) {
                     EnvMetricTab.TEMPERATURE -> seg?.temperatureC ?: rec.temperatureC
@@ -407,6 +407,12 @@ internal fun MyPlantsHistoryScreen(
                 isFromLocalCache = snapshot.isFromLocalCache
             )
         }
+        if (envMetric == EnvMetricTab.RAIN && selectedDay != null) {
+            com.example.smartplantcare.iot.WeatherHistory.series(
+                selectedDay, historyGranularity == HistoryGranularity.BY_HOURS,
+                selectedMinuteHourFilter, nowMs, sensorSeries
+            )
+        } else sensorSeries
     }
 
     val hoursRecorded = selectedDay?.hours?.count { it.value.sampleCount > 0 } ?: 0

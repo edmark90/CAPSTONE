@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.smartplantcare.iot.WeatherRefreshWorker.schedule(applicationContext)
 
         handleNotificationIntent(intent)
 

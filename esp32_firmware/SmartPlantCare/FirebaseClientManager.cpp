@@ -1,8 +1,9 @@
+#include "WeatherFreshness.h"
 /**
  * @file FirebaseClientManager.cpp
  * @brief Core 0 FreeRTOS Network Worker implementation: non-blocking Wi-Fi reconnect
  *        with async channel scanning & progressive backoff, NTP, Firebase RTDB REST sync,
- *        URL secret redaction, strict pulseMs validation, and Open-Meteo 3h weather fetcher.
+ *        URL secret redaction, strict pulseMs validation, and Firebase weather consumer.
  */
 
 #include "FirebaseClientManager.h"
@@ -17,8 +18,6 @@
 namespace {
 constexpr uint32_t ID_TOKEN_REFRESH_INTERVAL_MS   = 3000000UL;  // Refresh at 50 min
 constexpr uint32_t AUTH_RETRY_BACKOFF_MS          = 5000UL;     // Fast 5s retry on transient auth hiccup
-constexpr uint32_t DIRECT_WEATHER_FETCH_PERIOD_MS = 900000UL;   // Every 15 min
-constexpr uint32_t DIRECT_WEATHER_RETRY_MS        = 30000UL;    // Retry failed weather fetch after 30s
 constexpr uint32_t WORKER_STACK_BYTES             = 14336UL;    // Dedicated 14 KB stack for TLS + JSON on Core 0
 
 void redactQueryParamInPlace(String& s, const char* paramPrefix) {
@@ -441,9 +440,45 @@ void FirebaseClientManager::workerLoop() {
       continue;
     }
 
-    // 4. Flush pending DeviceEventRecord & BuzzerMute config (after command reports & polls)
+    // Publish pump/valve transitions before event, settings and history writes.
+    const uint32_t telIntervalMs =
+        (lastSuccessfulSyncMs_ == 0) ? 2500UL
+        : (snap.actuatorBusy ? 2500UL : Config::INTERVAL_TELEMETRY_MS);
+    if (forceTelemetry || lastTelemetryAtMs_ == 0 || uint32_t(millis() - lastTelemetryAtMs_) >= telIntervalMs) {
+      if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
+        forceTelemetryFlag_ = false;
+        snap = latestSnap_;  // Refresh latest snapshot right before publishing
+        xSemaphoreGive(mailboxMutex_);
+      }
+      const uint32_t pubNow = millis();
+      lastTelemetryAtMs_ = pubNow;
+      const bool published = publishStatusAndTelemetryCore0(pubNow, snap);
+      const uint32_t elapsed = millis() - pubNow;
+      if (elapsed >= 1000) {
+        Serial.printf("[SYNC] Live upload ok=%d snapshotAge=%lu ms rtt=%lu ms RSSI=%d dBm\n",
+                      published,
+                      static_cast<unsigned long>(pubNow - snap.capturedAtMs),
+                      static_cast<unsigned long>(elapsed),
+                      static_cast<int>(wifiRssiShared_));
+      }
+      if (published) {
+        recordLiveSampleForHistoryCore0(pubNow, snap);
+      } else {
+        lastTelemetryAtMs_ = millis();
+      }
+    }
+
+    if (hasPendingLiveSyncCore0()) {
+      vTaskDelay(pdMS_TO_TICKS(1));
+      continue;
+    }
+
     if (hasStagedEvent) {
       flushStagedEventCore0(millis(), snap);
+      if (hasPendingLiveSyncCore0()) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+        continue;
+      }
     }
     bool syncMuteNow = false;
     bool muteTargetVal = false;
@@ -465,22 +500,9 @@ void FirebaseClientManager::workerLoop() {
           xSemaphoreGive(mailboxMutex_);
         }
       }
-    }
-
-    // 5. Live /status & /telemetry snapshot (immediate on state transitions, 2.5s watering, 4.0s idle)
-    const uint32_t telIntervalMs =
-        (lastSuccessfulSyncMs_ == 0) ? 2500UL
-        : (snap.actuatorBusy ? 2500UL : Config::INTERVAL_TELEMETRY_MS);
-    if (forceTelemetry || lastTelemetryAtMs_ == 0 || uint32_t(millis() - lastTelemetryAtMs_) >= telIntervalMs) {
-      if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
-        forceTelemetryFlag_ = false;
-        snap = latestSnap_;  // Refresh latest snapshot right before publishing
-        xSemaphoreGive(mailboxMutex_);
-      }
-      const uint32_t pubNow = millis();
-      lastTelemetryAtMs_ = pubNow;
-      if (publishStatusAndTelemetryCore0(pubNow, snap)) {
-        recordLiveSampleForHistoryCore0(pubNow, snap);
+      if (hasPendingLiveSyncCore0()) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+        continue;
       }
     }
 
@@ -503,7 +525,6 @@ void FirebaseClientManager::workerLoop() {
         lastConfigPollAtMs_ = bgNow;
         syncConfigNodeCore0(snap);
       } else if (weatherRefreshRequested_ ||
-                 (!snap.weather.valid && uint32_t(bgNow - lastWeatherPollAtMs_) >= 5000UL) ||
                  lastWeatherPollAtMs_ == 0 ||
                  uint32_t(bgNow - lastWeatherPollAtMs_) >= Config::INTERVAL_WEATHER_POLL_MS) {
         weatherRefreshRequested_ = false;
@@ -514,6 +535,16 @@ void FirebaseClientManager::workerLoop() {
 
     vTaskDelay(pdMS_TO_TICKS(25));
   }
+}
+
+bool FirebaseClientManager::hasPendingLiveSyncCore0() {
+  if (!mailboxMutex_ || xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(5)) != pdTRUE) return false;
+  const uint32_t interval = latestSnap_.actuatorBusy ? 2500UL : Config::INTERVAL_TELEMETRY_MS;
+  const bool telemetryDue = uint32_t(millis() - lastTelemetryAtMs_) >= interval;
+  const bool pending = telemetryDue || forceTelemetryFlag_ ||
+                       stagedReportStatus_ == StagedStatus::READY_FOR_CORE0;
+  xSemaphoreGive(mailboxMutex_);
+  return pending;
 }
 
 // ============================================================================
@@ -1169,11 +1200,12 @@ bool FirebaseClientManager::flushStagedCommandReportCore0(
   int httpCode = 0;
   const bool ok = httpRequestJson("PATCH", url, body, resp, snap.actuatorBusy, &httpCode);
   const uint32_t putLatencyMs = uint32_t(millis() - t0);
-  Serial.printf("[CMD-DIAG] REPORT_PUT cmd=%s state=%s http=%d ok=%s rtt=%lu ms reason='%s'\n",
+  Serial.printf("[CMD-DIAG] REPORT_PATCH cmd=%s state=%s http=%d ok=%s queued=%lu ms rtt=%lu ms reason='%s'\n",
                 report.commandId,
                 report.state,
                 httpCode,
                 ok ? "YES" : "NO",
+                static_cast<unsigned long>(t0 - report.updatedAtMs),
                 static_cast<unsigned long>(putLatencyMs),
                 report.reason);
 
@@ -1329,7 +1361,6 @@ void FirebaseClientManager::syncMetaNodeCore0(uint32_t nowMs, const Core1ToCore0
         snprintf(deviceLocationName_, sizeof(deviceLocationName_), "%s", cloudLocName);
       }
       if (coordsChanged) {
-        lastDirectWeatherAtMs_   = 0;
         weatherRefreshRequested_ = true;
         Serial.printf("[WEATHER] Adopted Owner GPS location: '%s' (lat=%.4f, lon=%.4f)\n",
                       deviceLocationName_[0] ? deviceLocationName_ : "Box GPS",
@@ -1356,173 +1387,37 @@ void FirebaseClientManager::syncMetaNodeCore0(uint32_t nowMs, const Core1ToCore0
 }
 
 void FirebaseClientManager::syncWeatherNodeCore0(uint32_t nowMs,
-                                                 const Core1ToCore0Snapshot& snap) {
-  String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/weather.json");
-  String resp;
-  bool needDirectFetch = false;
-
-  if (httpRequestJson("GET", url, "", resp, snap.actuatorBusy)) {
-    JsonDocument doc;
-    if (deserializeJson(doc, resp) == DeserializationError::Ok && !doc.isNull()) {
-      bool        valid      = doc["valid"] | false;
-      int         probPct    = doc["rainProbabilityPct"] | -1;
-      uint64_t    fetchedAt  = doc["fetchedAt"] | 0ULL;
-      uint64_t    validUntil = doc["validUntil"] | 0ULL;
-      const char* winLabel   = doc["windowLabel"] | "NEXT 3 H";
-      const char* locName    = doc["locationName"] | "";
-      const float wLat       = doc["lat"] | 0.0f;
-      const float wLon       = doc["lon"] | 0.0f;
-
-      if (!ownerLocationLoaded_ && (fabsf(wLat) > 0.0001f || fabsf(wLon) > 0.0001f)) {
-        deviceLat_           = wLat;
-        deviceLon_           = wLon;
-        ownerLocationLoaded_ = true;
-      }
-      if (strlen(locName) > 0 && deviceLocationName_[0] == '\0') {
-        snprintf(deviceLocationName_, sizeof(deviceLocationName_), "%s", locName);
-      }
-
-      const uint64_t nowEpoch = currentEpochMs();
-      if (validUntil == 0 ||
-          (nowEpoch > 1700000000000ULL && validUntil > 1700000000000ULL && nowEpoch > validUntil)) {
-        valid           = false;
-        needDirectFetch = true;
-      }
-
-      if (!valid || probPct < 0) {
-        needDirectFetch = true;
-      } else {
-        if (fetchedAt != lastCloudWeatherFetched_ || !snap.weather.valid) {
-          lastCloudWeatherFetched_ = fetchedAt;
-          CloudWeatherUpdate wUpd;
-          wUpd.pending           = true;
-          wUpd.valid             = valid;
-          wUpd.probabilityPct    = probPct;
-          wUpd.fetchedAtEpochMs  = fetchedAt;
-          wUpd.validUntilEpochMs = validUntil;
-          wUpd.receivedAtMs      = nowMs;
-          snprintf(wUpd.windowLabel, sizeof(wUpd.windowLabel), "%s", winLabel);
-          snprintf(wUpd.locationName, sizeof(wUpd.locationName), "%s",
-                   strlen(locName) > 0 ? locName : deviceLocationName_);
-          if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-            pendingWeatherUpdate_ = wUpd;
-            xSemaphoreGive(mailboxMutex_);
-          }
-        }
-        // Trust valid, non-expired Firebase /weather synced by Android (Open-Meteo or MET Norway fallback)
-        // so ESP32 does NOT tear down its RTDB Keep-Alive TLS socket to retry an ISP-blocked Open-Meteo host!
-        const bool cloudWeatherFresh =
-            (nowEpoch <= 1700000000000ULL) ||
-            (fetchedAt > 1700000000000ULL && (nowEpoch - fetchedAt) < DIRECT_WEATHER_FETCH_PERIOD_MS);
-        if (cloudWeatherFresh) {
-          lastDirectWeatherAtMs_   = nowMs;
-          weatherDirectFailStreak_ = 0;
-          needDirectFetch          = false;
-        } else if (lastDirectWeatherAtMs_ == 0 ||
-                   uint32_t(nowMs - lastDirectWeatherAtMs_) >= DIRECT_WEATHER_FETCH_PERIOD_MS) {
-          needDirectFetch = true;
-        }
-      }
-    } else {
-      needDirectFetch = true;
-    }
-  } else {
-    needDirectFetch = true;
-  }
-
-  // Progressive backoff (60s -> 3m -> 10m -> 15m) on direct Open-Meteo failures so an unreachable
-  // weather host never repeatedly tears down the Firebase RTDB Keep-Alive TLS socket every 30s!
-  const uint32_t effectiveRetryBackoffMs =
-      (weatherDirectFailStreak_ == 0) ? DIRECT_WEATHER_RETRY_MS
-      : (weatherDirectFailStreak_ == 1) ? 60000UL
-      : (weatherDirectFailStreak_ == 2) ? 180000UL
-      : (weatherDirectFailStreak_ == 3) ? 600000UL
-                                        : DIRECT_WEATHER_FETCH_PERIOD_MS;
-  const bool retryReady = (lastDirectWeatherRetryMs_ == 0) ||
-                          (uint32_t(nowMs - lastDirectWeatherRetryMs_) >= effectiveRetryBackoffMs);
-  const bool periodicDue = (lastDirectWeatherAtMs_ == 0) ||
-                           (uint32_t(nowMs - lastDirectWeatherAtMs_) >= DIRECT_WEATHER_FETCH_PERIOD_MS);
-  if (needDirectFetch && retryReady && (periodicDue || !snap.weather.valid)) {
-    lastDirectWeatherRetryMs_ = nowMs;
-    if (fetchOpenMeteoDirectAndCache(nowMs, snap)) {
-      lastDirectWeatherAtMs_   = nowMs;
-      weatherDirectFailStreak_ = 0;
-    } else if (weatherDirectFailStreak_ < 10) {
-      ++weatherDirectFailStreak_;
-    }
-  }
-}
-
-bool FirebaseClientManager::fetchOpenMeteoDirectAndCache(uint32_t nowMs,
-                                                         const Core1ToCore0Snapshot& snap) {
-  String omUrl = String("https://api.open-meteo.com/v1/forecast?latitude=") +
-                 String(deviceLat_, 4) + "&longitude=" + String(deviceLon_, 4) +
-                 "&hourly=precipitation_probability&forecast_hours=3&timezone=auto";
-
-  String omResp;
-  if (!httpRequestJson("GET", omUrl, "", omResp, snap.actuatorBusy)) {
-    Serial.println(F("[WEATHER] Direct Open-Meteo fetch failed (will retry in 30s)."));
-    return false;
-  }
-
-  JsonDocument omDoc;
-  if (deserializeJson(omDoc, omResp) != DeserializationError::Ok) {
-    return false;
-  }
-
-  JsonArray probs = omDoc["hourly"]["precipitation_probability"].as<JsonArray>();
-  if (probs.isNull() || probs.size() == 0) {
-    return false;
-  }
-
-  int maxProb = 0;
-  size_t count = min(static_cast<size_t>(3), probs.size());
-  for (size_t i = 0; i < count; ++i) {
-    int p = probs[i] | 0;
-    if (p > maxProb) maxProb = p;
-  }
-  maxProb = constrain(maxProb, 0, 100);
-
-  const uint64_t nowEpoch   = currentEpochMs();
-  const uint64_t validUntil = nowEpoch + Config::DEFAULT_WEATHER_MAX_AGE_MS;
-  const char* locStr        = (deviceLocationName_[0] != '\0') ? deviceLocationName_ : "Manila, PH";
-
-  lastCloudWeatherFetched_ = nowEpoch;
-
-  CloudWeatherUpdate wUpd;
-  wUpd.pending           = true;
-  wUpd.valid             = true;
-  wUpd.probabilityPct    = maxProb;
-  wUpd.fetchedAtEpochMs  = nowEpoch;
-  wUpd.validUntilEpochMs = validUntil;
-  wUpd.receivedAtMs      = nowMs;
-  snprintf(wUpd.windowLabel, sizeof(wUpd.windowLabel), "%s", "NEXT 3 H");
-  snprintf(wUpd.locationName, sizeof(wUpd.locationName), "%s", locStr);
+                                                  const Core1ToCore0Snapshot& snap) {
+  String response;
+  const String url = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/weather.json");
+  if (!httpRequestJson("GET", url, "", response, snap.actuatorBusy)) return;
+  JsonDocument doc;
+  if (deserializeJson(doc, response) != DeserializationError::Ok) return;
+  const uint64_t fetchedAt = doc["fetchedAt"] | 0ULL;
+  const uint64_t expiresAt = doc["validUntil"] | 0ULL;
+  const uint64_t nowEpoch = currentEpochMs();
+  const int probability = doc["rainProbabilityPct"] | -1;
+  const bool valid = (doc["valid"] | false) && probability >= 0 && probability <= 100 &&
+      weatherTimestampsFresh(fetchedAt, expiresAt, nowEpoch, Config::DEFAULT_WEATHER_MAX_AGE_MS) &&
+      (!ownerLocationLoaded_ ||
+       (fabsf((doc["lat"] | 999.0f) - deviceLat_) < 0.0005f &&
+        fabsf((doc["lon"] | 999.0f) - deviceLon_) < 0.0005f));
+  // Re-reading a cached forecast must never restart its local freshness timer.
+  if (valid && fetchedAt == lastCloudWeatherFetched_ && snap.weather.valid) return;
+  CloudWeatherUpdate update;
+  update.pending = true;
+  update.valid = valid;
+  update.probabilityPct = valid ? probability : -1;
+  update.fetchedAtEpochMs = fetchedAt;
+  update.validUntilEpochMs = expiresAt;
+  update.receivedAtMs = nowMs;
+  snprintf(update.windowLabel, sizeof(update.windowLabel), "%s", doc["windowLabel"] | "NEXT 3 H");
+  snprintf(update.locationName, sizeof(update.locationName), "%s", doc["locationName"] | deviceLocationName_);
   if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-    pendingWeatherUpdate_ = wUpd;
+    pendingWeatherUpdate_ = update;
+    lastCloudWeatherFetched_ = fetchedAt;
     xSemaphoreGive(mailboxMutex_);
   }
-
-  Serial.printf("[WEATHER] Open-Meteo (%s, %.4f, %.4f): 3h max rainProbabilityPct=%d%%\n",
-                locStr, deviceLat_, deviceLon_, maxProb);
-
-  JsonDocument cacheDoc;
-  cacheDoc["provider"]           = "open-meteo-esp32";
-  cacheDoc["valid"]              = true;
-  cacheDoc["rainProbabilityPct"] = maxProb;
-  cacheDoc["windowHours"]        = 3;
-  cacheDoc["windowLabel"]        = "NEXT 3 H";
-  cacheDoc["locationName"]       = locStr;
-  setJsonDecimal(cacheDoc["lat"].to<JsonVariant>(), deviceLat_, 4);
-  setJsonDecimal(cacheDoc["lon"].to<JsonVariant>(), deviceLon_, 4);
-  cacheDoc["fetchedAt"]          = nowEpoch;
-  cacheDoc["validUntil"]         = validUntil;
-
-  String cacheBody, rtdbResp;
-  serializeJson(cacheDoc, cacheBody);
-  String rtdbUrl = buildRtdbUrl("/devices/" + String(snap.deviceId) + "/weather.json");
-  httpRequestJson("PUT", rtdbUrl, cacheBody, rtdbResp, snap.actuatorBusy);
-  return true;
 }
 
 void FirebaseClientManager::syncConfigNodeCore0(const Core1ToCore0Snapshot& snap) {
@@ -2026,14 +1921,6 @@ void FirebaseClientManager::syncClockFromServerTimestamp(uint64_t serverEpochMs)
                 static_cast<unsigned long long>(serverEpochMs));
 }
 
-bool FirebaseClientManager::formatPhDateAndHour(uint64_t epochMs,
-                                                char* outDateKey,
-                                                size_t dateLen,
-                                                uint8_t& outHour) const {
-  uint16_t dummyMin = 0;
-  return formatPhDateHourAndMinute(epochMs, outDateKey, dateLen, outHour, dummyMin);
-}
-
 bool FirebaseClientManager::formatPhDateHourAndMinute(uint64_t epochMs,
                                                       char* outDateKey,
                                                       size_t dateLen,
@@ -2081,8 +1968,7 @@ void FirebaseClientManager::addSampleToAccumulator(HourlySensorAccumulator& acc,
                                                    const EnvironmentReading& env,
                                                    const SoilZoneStatus soil[3],
                                                    const ReservoirReading& reservoir,
-                                                   const RainGateStatus& rain,
-                                                   const WeatherSnapshot& weather) {
+                                                   const RainGateStatus& rain) {
   if (acc.firstSeenAtEpochMs == 0 || nowEpochMs < acc.firstSeenAtEpochMs) {
     acc.firstSeenAtEpochMs = nowEpochMs;
   }
@@ -2104,10 +1990,6 @@ void FirebaseClientManager::addSampleToAccumulator(HourlySensorAccumulator& acc,
     acc.reservoirGapSum += reservoir.airGapInches;
     ++acc.reservoirCnt;
   }
-  if (weather.valid && weather.probabilityPct >= 0 && weather.probabilityPct <= 100) {
-    acc.rainProbSum += static_cast<double>(weather.probabilityPct);
-    ++acc.rainProbCnt;
-  }
 }
 
 void FirebaseClientManager::addSampleToMinuteAccumulator(MinuteSensorAccumulator& acc,
@@ -2115,8 +1997,7 @@ void FirebaseClientManager::addSampleToMinuteAccumulator(MinuteSensorAccumulator
                                                          const EnvironmentReading& env,
                                                          const SoilZoneStatus soil[3],
                                                          const ReservoirReading& reservoir,
-                                                         const RainGateStatus& rain,
-                                                         const WeatherSnapshot& weather) {
+                                                         const RainGateStatus& rain) {
   if (acc.firstSeenAtEpochMs == 0 || nowEpochMs < acc.firstSeenAtEpochMs) {
     acc.firstSeenAtEpochMs = nowEpochMs;
   }
@@ -2142,10 +2023,6 @@ void FirebaseClientManager::addSampleToMinuteAccumulator(MinuteSensorAccumulator
     acc.reservoirPctSum += reservoir.waterLevelPct;
     acc.reservoirGapSum += reservoir.airGapInches;
     ++acc.reservoirCnt;
-  }
-  if (weather.valid && weather.probabilityPct >= 0 && weather.probabilityPct <= 100 && acc.rainProbCnt < 250) {
-    acc.rainProbSum += static_cast<uint32_t>(weather.probabilityPct);
-    ++acc.rainProbCnt;
   }
 }
 
@@ -2182,11 +2059,6 @@ void FirebaseClientManager::populateMinuteJson(JsonObject minObj,
     minObj["reservoirGapIn"] = nullptr;
   }
 
-  if (acc.rainProbCnt > 0) {
-    minObj["rainProbPct"] = static_cast<int>((acc.rainProbSum + acc.rainProbCnt / 2U) / acc.rainProbCnt);
-  } else {
-    minObj["rainProbPct"] = nullptr;
-  }
 }
 
 void FirebaseClientManager::inspectExistingCloudHourOnReconnect(const char* dateKey,
@@ -2280,7 +2152,7 @@ void FirebaseClientManager::recordLiveSampleForHistoryCore0(uint32_t nowMs,
     activeMinuteValid_ = true;
   }
   addSampleToMinuteAccumulator(
-      minuteAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain, snap.weather);
+      minuteAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain);
   activeMinuteDirty_ = true;
 
   const bool slotChanged =
@@ -2337,9 +2209,9 @@ void FirebaseClientManager::recordLiveSampleForHistoryCore0(uint32_t nowMs,
   }
 
   addSampleToAccumulator(
-      hourAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain, snap.weather);
+      hourAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain);
   addSampleToAccumulator(
-      segAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain, snap.weather);
+      segAcc_, nowEpochMs, snap.env, snap.soil, snap.reservoir, snap.rain);
   activeHistDirty_ = true;
 }
 
@@ -2415,11 +2287,6 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
     segObj["reservoirPct"]   = nullptr;
     segObj["reservoirGapIn"] = nullptr;
   }
-  if (segAcc.rainProbCnt > 0) {
-    segObj["rainProbPct"] = static_cast<int>(lround(segAcc.rainProbSum / segAcc.rainProbCnt));
-  } else {
-    segObj["rainProbPct"] = nullptr;
-  }
 
   patchDoc[hourPrefix + "/hour"]                 = hour;
   patchDoc[hourPrefix + "/firstSeenAt"]          = hourAcc.firstSeenAtEpochMs;
@@ -2447,11 +2314,6 @@ bool FirebaseClientManager::flushHourlyAccumulatorToRtdb(
   } else {
     patchDoc[hourPrefix + "/reservoirPct"]   = nullptr;
     patchDoc[hourPrefix + "/reservoirGapIn"] = nullptr;
-  }
-  if (hourAcc.rainProbCnt > 0) {
-    patchDoc[hourPrefix + "/rainProbPct"] = static_cast<int>(lround(hourAcc.rainProbSum / hourAcc.rainProbCnt));
-  } else {
-    patchDoc[hourPrefix + "/rainProbPct"] = nullptr;
   }
 
   if (optMinAcc != nullptr && optMinAcc->sampleCount > 0 && optMinDateKey && optMinDateKey[0] != '\0') {
@@ -2520,42 +2382,33 @@ void FirebaseClientManager::flushStagedIrrigationHistoryCore0(
            static_cast<unsigned long long>(resolvedStartEpoch),
            rec.crop);
 
-  JsonDocument doc;
-  doc["irrigationId"]    = stableId;
-  doc["crop"]            = rec.crop;
-  doc["trigger"]         = rec.isManual ? "MANUAL" : "AUTO";
-  doc["status"]          = rec.completed ? "COMPLETED" : "ABORTED";
-  doc["reason"]          = rec.reason;
-  doc["startedAt"]       = resolvedStartEpoch;
-  doc["endedAt"]         = resolvedEndEpoch;
-  doc["hour"]            = hour;
-  doc["minuteOfDay"]     = minuteOfDay;
-  doc["durationMs"]      = rec.durationMs;
-  doc["recordedOffline"] = rec.recordedOffline;
-  doc["ownershipEpoch"]  = snap.ownershipEpoch;
-  if (isfinite(rec.startMoisturePct)) setJsonDecimal(doc["startMoisturePct"].to<JsonVariant>(), rec.startMoisturePct, 1);
-  else doc["startMoisturePct"] = nullptr;
-  if (isfinite(rec.endMoisturePct)) setJsonDecimal(doc["endMoisturePct"].to<JsonVariant>(), rec.endMoisturePct, 1);
-  else doc["endMoisturePct"] = nullptr;
+  JsonDocument patch;
+  JsonObject record = patch["irrigations/" + String(stableId)].to<JsonObject>();
+  record["irrigationId"]    = stableId;
+  record["crop"]            = rec.crop;
+  record["trigger"]         = rec.isManual ? "MANUAL" : "AUTO";
+  record["status"]          = rec.completed ? "COMPLETED" : "ABORTED";
+  record["reason"]          = rec.reason;
+  record["startedAt"]       = resolvedStartEpoch;
+  record["endedAt"]         = resolvedEndEpoch;
+  record["hour"]            = hour;
+  record["minuteOfDay"]     = minuteOfDay;
+  record["durationMs"]      = rec.durationMs;
+  record["recordedOffline"] = rec.recordedOffline;
+  record["ownershipEpoch"]  = snap.ownershipEpoch;
+  if (isfinite(rec.startMoisturePct)) setJsonDecimal(record["startMoisturePct"].to<JsonVariant>(), rec.startMoisturePct, 1);
+  else record["startMoisturePct"] = nullptr;
+  if (isfinite(rec.endMoisturePct)) setJsonDecimal(record["endMoisturePct"].to<JsonVariant>(), rec.endMoisturePct, 1);
+  else record["endMoisturePct"] = nullptr;
 
+  patch["dateKey"] = dateKey;
+  patch["updatedAt"][".sv"] = "timestamp";
   String body, resp;
-  body.reserve(512);
-  serializeJson(doc, body);
+  serializeJson(patch, body);
   String url = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
-                            "/days/" + String(dateKey) +
-                            "/irrigations/" + String(stableId) + ".json");
+                           "/days/" + String(dateKey) + ".json?print=silent");
   int histHttpCode = 0;
-  const bool ok = httpRequestJson("PUT", url, body, resp, false, &histHttpCode);
-  if (ok) {
-    JsonDocument dayMeta;
-    dayMeta["dateKey"]          = dateKey;
-    dayMeta["updatedAt"][".sv"] = "timestamp";
-    String metaBody, metaResp;
-    serializeJson(dayMeta, metaBody);
-    String metaUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
-                                  "/days/" + String(dateKey) + ".json");
-    httpRequestJson("PATCH", metaUrl, metaBody, metaResp, false);
-  }
+  const bool ok = httpRequestJson("PATCH", url, body, resp, false, &histHttpCode);
 
   if (mailboxMutex_ && xSemaphoreTake(mailboxMutex_, pdMS_TO_TICKS(15)) == pdTRUE) {
     if (ok) {
@@ -2571,58 +2424,6 @@ void FirebaseClientManager::flushStagedIrrigationHistoryCore0(
     }
     xSemaphoreGive(mailboxMutex_);
   }
-}
-
-void FirebaseClientManager::pruneExpiredHistoryDaysIfDue(uint32_t nowMs,
-                                                         uint64_t nowEpochMs,
-                                                         const Core1ToCore0Snapshot& snap) {
-  if (nowEpochMs < 1700000000000ULL || snap.deviceId[0] == '\0') return;
-
-  char todayKey[12]  = {0};
-  char cutoffKey[12] = {0};
-  uint8_t dummyHour  = 0;
-  if (!formatPhDateAndHour(nowEpochMs, todayKey, sizeof(todayKey), dummyHour) ||
-      !formatPhCutoffDate(nowEpochMs, Config::HISTORY_RETENTION_DAYS, cutoffKey, sizeof(cutoffKey))) {
-    return;
-  }
-
-  if (strcmp(lastPrunedDateKey_, todayKey) == 0) return;
-  if (lastPruneAttemptAtMs_ != 0 && uint32_t(nowMs - lastPruneAttemptAtMs_) < 60000UL) return;
-  lastPruneAttemptAtMs_ = (nowMs == 0) ? 1UL : nowMs;
-
-  const char* buckets[2] = {"days", "minuteDays"};
-  for (int b = 0; b < 2; ++b) {
-    String shallowUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
-                                     "/" + String(buckets[b]) + ".json?shallow=true");
-    String resp;
-    if (!httpRequestJson("GET", shallowUrl, "", resp, false)) return;
-
-    if (resp.length() > 2 && resp != "null") {
-      JsonDocument doc;
-      if (deserializeJson(doc, resp) == DeserializationError::Ok && doc.is<JsonObject>()) {
-        for (JsonPair kv : doc.as<JsonObject>()) {
-          const char* dayKey = kv.key().c_str();
-          if (dayKey && strlen(dayKey) == 10 && strcmp(dayKey, cutoffKey) < 0) {
-            String delUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) +
-                                         "/" + String(buckets[b]) + "/" + String(dayKey) + ".json");
-            String delResp;
-            if (httpRequestJson("DELETE", delUrl, "", delResp, false)) {
-              Serial.printf("[HIST] Pruned expired %s/%s (cutoff %s).\n", buckets[b], dayKey, cutoffKey);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  snprintf(lastPrunedDateKey_, sizeof(lastPrunedDateKey_), "%s", todayKey);
-  JsonDocument rootMeta;
-  rootMeta["ownershipEpoch"] = snap.ownershipEpoch;
-  rootMeta["lastPrunedDate"] = todayKey;
-  String rootBody, rootResp;
-  serializeJson(rootMeta, rootBody);
-  String rootUrl = buildRtdbUrl("/deviceHistory/" + String(snap.deviceId) + ".json");
-  httpRequestJson("PATCH", rootUrl, rootBody, rootResp, false);
 }
 
 void FirebaseClientManager::serviceHistorySyncAndRetentionCore0(
@@ -2722,5 +2523,5 @@ void FirebaseClientManager::serviceHistorySyncAndRetentionCore0(
     return;
   }
 
-  pruneExpiredHistoryDaysIfDue(nowMs, currentEpochMs(), snap);
+  // Retention is serviced by Android and the scheduled backend cleanup.
 }

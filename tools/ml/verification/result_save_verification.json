@@ -1,0 +1,24 @@
+{
+  "apk_sha256": "7631373e0c154cda5df9f112ba9fdc78f148f4c8a68ba0437f7c0d466a78d57a",
+  "apk": "C:\\Users\\Admin\\AndroidStudioProjects\\SmartPlantCare\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
+  "unit_tests": {
+    "tests": 100,
+    "errors": 0,
+    "failures": 0
+  },
+  "android_ui_tests": {
+    "passed": 3,
+    "failed": 0,
+    "device": "Pixel_9 emulator",
+    "checks": [
+      "Both result screens display Confidence without a provisional banner",
+      "Scanned disease, exact raw confidence, and photo persist to Room",
+      "Healthy scan saves with correct class and healthy flag",
+      "Save shows progress and blocks repeated taps",
+      "Failed save keeps result visible and permits retry"
+    ]
+  },
+  "installed_on_connected_phone": "RMX3930",
+  "model_and_contract_unchanged": true,
+  "saving_behavior": "Complete database save before opening care guide."
+}

@@ -33,18 +33,47 @@ class BundledModelContractTest {
     }
 
     @Test
-    fun enabledBundleAcceptsStrongScoresForAll22ClassesWithoutChangingThem() {
+    fun bundledContractDeclaresTheNotebookPreprocessingAndTensorTypes() {
+        assertEquals("EfficientNetV2B0", contract["architecture"].asString)
+        assertEquals("255*x_then_efficientnetv2b0_builtin", contract["internal_normalization"].asString)
+        assertEquals("bilinear_half_pixel_float", contract["resize"].asString)
+        assertEquals("RGB", contract["color_format"].asString)
+        assertEquals("float16", contract["selected_format"].asString)
+        assertEquals(listOf(0.0, 1.0), contract.getAsJsonArray("external_float_range").map { it.asDouble })
+        assertEquals(0.03f, contract["probability_sum_tolerance"].asFloat, 0f)
+        val specs = contract.getAsJsonObject("tensor_specs")
+        for (name in listOf("input", "output")) {
+            val tensor = specs.getAsJsonObject(name)
+            assertEquals("float32", tensor["dtype"].asString)
+            assertEquals(0.0, tensor["scale"].asDouble, 0.0)
+            assertEquals(0, tensor["zero_point"].asInt)
+        }
+        assertEquals(listOf(1, 224, 224, 3), specs.getAsJsonObject("input")
+            .getAsJsonArray("shape").map { it.asInt })
+        assertEquals(listOf(1, 22), specs.getAsJsonObject("output")
+            .getAsJsonArray("shape").map { it.asInt })
+    }
+
+    @Test
+    fun uncalibratedBundleNeverConfirmsAnyClassEvenAtFullScore() {
         val confidence = contract.getAsJsonArray("confidence_thresholds").map { it.asFloat }.toFloatArray()
         val margin = contract.getAsJsonArray("margin_thresholds").map { it.asFloat }.toFloatArray()
-        val allowed = contract["acceptance_enabled"].asBoolean
-        assertTrue("The current bundle explicitly enables score-based predictions", allowed)
+        assertFalse("This export declares no independent calibration", contract["acceptance_enabled"].asBoolean)
+        assertEquals(22, confidence.size)
+        assertTrue("Unreached sentinel thresholds expected", confidence.all { it > 1f })
+        assertTrue("Unreached sentinel thresholds expected", margin.all { it > 1f })
         for (candidate in 0 until 22) {
             val scores = FloatArray(22).apply { this[candidate] = 1f }
-            val result = LeafClassifier.classifyProbabilities(scores, labels, confidence, margin, allowed)
-            assertTrue(result.isAccepted)
-            assertEquals(labels[candidate], result.prediction!!.className)
+            val result = LeafClassifier.classifyProbabilities(
+                scores, labels, confidence, margin, contract["acceptance_enabled"].asBoolean
+            )
+            assertFalse("Class ${labels[candidate]} must stay unconfirmed", result.isAccepted)
+            assertNull(result.prediction)
+            assertEquals(RejectedReason.UncalibratedModel,
+                (result.classification as ClassificationResult.Rejected).reason)
             assertEquals(candidate, result.top1Index)
-            assertArrayEquals(scores, result.probabilities, 0f)
+            assertEquals(labels[candidate], (result.classification as ClassificationResult.Rejected).top1ClassName)
+            assertArrayEquals("Raw scores must never be adjusted", scores, result.probabilities, 0f)
         }
     }
 
@@ -59,13 +88,14 @@ class BundledModelContractTest {
     }
 
     @Test
-    fun enabledBundleStillRejectsWeakScoresAndHonorsExplicitDisable() {
+    fun acceptanceGateStillRejectsWeakScoresWhenExplicitlyEnabled() {
         val confidence = contract.getAsJsonArray("confidence_thresholds").map { it.asFloat }.toFloatArray()
         val margin = contract.getAsJsonArray("margin_thresholds").map { it.asFloat }.toFloatArray()
         val scores = FloatArray(22).apply { this[21] = 0.55f; this[0] = 0.45f }
-        val weak = LeafClassifier.classifyProbabilities(scores, labels, confidence, margin,
-            contract["acceptance_enabled"].asBoolean)
+        val weak = LeafClassifier.classifyProbabilities(scores, labels, confidence, margin, true)
         assertFalse(weak.isAccepted)
+        // The exported sentinel cutoff is above every softmax score, so even a
+        // forced-on gate cannot confirm a prediction from this bundle.
         assertEquals(RejectedReason.LowConfidence, (weak.classification as ClassificationResult.Rejected).reason)
         val strong = FloatArray(22).apply { this[21] = 1f }
         val disabled = LeafClassifier.classifyProbabilities(strong, labels, confidence, margin, false)

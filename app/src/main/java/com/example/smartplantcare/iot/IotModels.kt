@@ -447,9 +447,10 @@ data class DailyHistorySnapshot(
     val updatedAt: Long = 0L,
     val hours: Map<Int, HistoricalHourRecord> = emptyMap(),
     val minutes: Map<Int, HistoricalMinuteRecord> = emptyMap(),
+    val weatherForecasts: List<DeviceWeather> = emptyList(),
     val irrigations: List<IrrigationHistoryItem> = emptyList()
 ) {
-    val hasTelemetry: Boolean get() = hours.isNotEmpty() || minutes.isNotEmpty()
+    val hasTelemetry: Boolean get() = hours.isNotEmpty() || minutes.isNotEmpty() || weatherForecasts.isNotEmpty()
     val hasIrrigation: Boolean get() = irrigations.isNotEmpty()
     val hasAnyRecord: Boolean get() = hasTelemetry || hasIrrigation
 }
@@ -689,7 +690,7 @@ object IotDomainLogic {
         }
     }
 
-    private fun commandStateRank(state: String): Int = when (state.uppercase(Locale.US)) {
+    internal fun commandStateRank(state: String): Int = when (state.uppercase(Locale.US)) {
         "ACCEPTED", "ACKNOWLEDGED" -> 1
         "RUNNING" -> 2
         "COMPLETED", "DONE", "FAILED", "REJECTED", "ABORTED", "CANCELLED", "EXPIRED" -> 3
@@ -714,14 +715,36 @@ object IotDomainLogic {
             !snapshot.status.isActivelyIrrigating && snapshot.status.activeCommandId != commandId
     }
 
+    fun hasNewBootForWaterRequest(
+        snapshot: LiveDeviceSnapshot,
+        requestBootId: String?,
+        createdAtMs: Long,
+        serverNowMs: Long = estimatedServerNowMs()
+    ): Boolean {
+        val status = snapshot.status
+        return !requestBootId.isNullOrBlank() && createdAtMs > 0L && !snapshot.isFromLocalCache &&
+            status.online && status.bootId.isNotBlank() && status.bootId != requestBootId &&
+            status.lastSeenAt >= maxOf(createdAtMs, 1_700_000_000_000L) &&
+            serverNowMs - status.lastSeenAt in 0..COMMAND_TTL_MS
+    }
+
+    fun interruptedWateringMessage(resetReason: String): String {
+        val reason = when (resetReason) {
+            "BROWNOUT" -> "ESP32 restarted after a voltage drop."
+            "INT_WDT", "TASK_WDT", "OTHER_WDT" -> "ESP32 restarted after a watchdog reset."
+            else -> "The ESP32 changed sessions."
+        }
+        return "$reason Previous watering completion is unconfirmed. Tap Water again when the device is ready."
+    }
+
     fun reconcileLiveSnapshot(candidate: LiveDeviceSnapshot, current: LiveDeviceSnapshot?): LiveDeviceSnapshot {
         if (current == null || current.deviceId != candidate.deviceId || current.isFromLocalCache) return candidate
         val results = mergeCommandResults(current.commandResults, candidate.commandResults)
+        val telemetry = if (candidate.telemetry.updatedAt < current.telemetry.updatedAt) current.telemetry else candidate.telemetry
         return if (candidate.status.lastSeenAt < current.status.lastSeenAt) {
-            current.copy(commandResults = results)
+            current.copy(commandResults = results, telemetry = telemetry)
         } else {
-            candidate.copy(commandResults = results,
-                telemetry = if (candidate.telemetry.updatedAt < current.telemetry.updatedAt) current.telemetry else candidate.telemetry)
+            candidate.copy(commandResults = results, telemetry = telemetry)
         }
     }
 
@@ -737,7 +760,7 @@ object IotDomainLogic {
         val candTelTs = candidate.telemetry.updatedAt
         val curTelTs = current.telemetry.updatedAt
         // Never discard a snapshot carrying a new commandResult for an in-flight command!
-        if (commandResultsChanged) return true
+        if (commandResultsChanged || candLastSeen > curLastSeen || candTelTs > curTelTs) return true
         // Reject regressive server timestamps within the same boot when online flag did not change
         if (sameBoot && !onlineChanged) {
             if (curLastSeen >= 1_700_000_000_000L && candLastSeen in 1_700_000_000_000L until curLastSeen) {
@@ -749,8 +772,6 @@ object IotDomainLogic {
         }
         return !sameBoot ||
             onlineChanged ||
-            candLastSeen > curLastSeen ||
-            candTelTs > curTelTs ||
             candidate.status.mode != current.status.mode ||
             candidate.status.irrigationState != current.status.irrigationState ||
             candidate.status.pumpState != current.status.pumpState ||

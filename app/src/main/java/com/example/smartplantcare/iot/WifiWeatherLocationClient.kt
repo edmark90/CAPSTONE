@@ -32,7 +32,8 @@ data class WifiWeatherSnapshot(
     val lon: Double,
     val rainProbabilityPct: Int,
     val provider: String = "open-meteo-gps",
-    val locationSource: String = "owner_gps"
+    val locationSource: String = "owner_gps",
+    val fetchedAt: Long = IotDomainLogic.estimatedServerNowMs()
 )
 
 data class CapturedGpsCoordinates(
@@ -201,6 +202,7 @@ class WifiWeatherLocationClient {
         withContext(Dispatchers.IO) {
             runCatching {
                 require(lat != 0.0 || lon != 0.0) { "Box coordinates have not been set by the Owner yet." }
+                val fetchedAt = IotDomainLogic.estimatedServerNowMs()
                 val (rainPct, provider) = fetch3hMaxRainForecast(lat, lon)
                     ?: throw IllegalStateException("Weather API unavailable right now. Check internet and retry.")
                 val cleanName = locationName.trim().ifBlank {
@@ -212,7 +214,8 @@ class WifiWeatherLocationClient {
                     lon = lon,
                     rainProbabilityPct = rainPct,
                     provider = provider,
-                    locationSource = locationSource
+                    locationSource = locationSource,
+                    fetchedAt = fetchedAt
                 )
             }
         }

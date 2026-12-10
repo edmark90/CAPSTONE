@@ -99,6 +99,14 @@
             }
           }
         },
+        "weatherDays": {
+          "$date": {
+            "$forecast": {
+              ".write": "newData.exists() && (!data.exists() || (newData.child('fetchedAt').val() === data.child('fetchedAt').val() && newData.child('rainProbabilityPct').val() === data.child('rainProbabilityPct').val() && newData.child('validUntil').val() === data.child('validUntil').val())) && auth != null && root.child('devices/' + $deviceId + '/meta/ownershipState').val() === 'OWNED' && root.child('devices/' + $deviceId + '/acl/members/' + auth.uid + '/role').val() === 'operator'",
+              ".validate": "newData.hasChildren(['fetchedAt', 'validUntil', 'rainProbabilityPct', 'lat', 'lon']) && newData.child('rainProbabilityPct').isNumber() && newData.child('rainProbabilityPct').val() >= 0 && newData.child('rainProbabilityPct').val() <= 100 && newData.child('fetchedAt').isNumber() && newData.child('fetchedAt').val() <= now + 60000 && newData.child('fetchedAt').val() >= now - 3600000 && newData.child('validUntil').val() > newData.child('fetchedAt').val() && newData.child('validUntil').val() <= newData.child('fetchedAt').val() + 3600000"
+            }
+          }
+        },
         "minuteDays": {
           "$dateKey": {
             ".indexOn": ["m", "lastSeenAt"]
@@ -149,7 +157,8 @@
         },
 
         "weather": {
-          ".write": "auth != null && root.child('devices/' + $deviceId + '/meta/ownershipState').val() === 'OWNED' && (root.child('devices/' + $deviceId + '/acl/ownerUid').val() === auth.uid || root.child('devices/' + $deviceId + '/meta/ownerUid').val() === auth.uid || root.child('devices/' + $deviceId + '/acl/members/' + auth.uid + '/role').val() === 'operator' || (auth.token.role === 'device' && auth.token.deviceId === $deviceId) || auth.token.email === ('esp32.' + $deviceId + '@device.smartplantcare.local'))"
+          ".write": "auth != null && root.child('devices/' + $deviceId + '/meta/ownershipState').val() === 'OWNED' && (root.child('devices/' + $deviceId + '/acl/ownerUid').val() === auth.uid || root.child('devices/' + $deviceId + '/meta/ownerUid').val() === auth.uid || root.child('devices/' + $deviceId + '/acl/members/' + auth.uid + '/role').val() === 'operator' || (auth.token.role === 'device' && auth.token.deviceId === $deviceId) || auth.token.email === ('esp32.' + $deviceId + '@device.smartplantcare.local'))",
+          ".validate": "!newData.child('provider').isString() || !newData.child('provider').val().matches(/.*-android$/) || (newData.child('lat').val() === newData.parent().child('meta/location/lat').val() && newData.child('lon').val() === newData.parent().child('meta/location/lon').val() && newData.child('fetchedAt').isNumber() && newData.child('fetchedAt').val() <= now + 60000 && (!data.child('fetchedAt').exists() || newData.child('fetchedAt').val() >= data.child('fetchedAt').val()) && newData.child('validUntil').val() <= newData.child('fetchedAt').val() + 3600000)"
         },
 
         "cropPhotos": {

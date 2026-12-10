@@ -1873,7 +1873,7 @@ private fun WeatherRainBentoCard(
     onRefreshWeather: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val validForecast = isDeviceOnline && weather.valid && weather.rainProbabilityPct in 0..100
+    val validForecast = com.example.smartplantcare.iot.WeatherPolicy.isFresh(weather, IotDomainLogic.estimatedServerNowMs())
     val forecastHigh = validForecast && weather.rainProbabilityPct >= rainThresholdPct
     val displayLocation = if (!isDeviceOnline) {
         "--"

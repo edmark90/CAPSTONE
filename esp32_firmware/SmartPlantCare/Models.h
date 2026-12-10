@@ -397,7 +397,6 @@ struct MinuteSensorAccumulator {
   float    lightSum             = 0.0f;
   float    reservoirPctSum      = 0.0f;
   float    reservoirGapSum      = 0.0f;
-  uint32_t rainProbSum          = 0;
   uint16_t minuteOfDay          = 0;
   uint16_t sampleCount          = 0;
   uint8_t  tomatoCnt            = 0;
@@ -407,7 +406,6 @@ struct MinuteSensorAccumulator {
   uint8_t  humCnt               = 0;
   uint8_t  lightCnt             = 0;
   uint8_t  reservoirCnt         = 0;
-  uint8_t  rainProbCnt          = 0;
   uint8_t  rainWetSamples       = 0;
   bool     rainRawWetAny        = false;
   bool     rainWetConfirmedAny  = false;
@@ -425,7 +423,6 @@ struct MinuteSensorAccumulator {
     lightSum            = 0.0f;
     reservoirPctSum     = 0.0f;
     reservoirGapSum     = 0.0f;
-    rainProbSum         = 0;
     minuteOfDay         = nextMinuteOfDay;
     sampleCount         = 0;
     tomatoCnt           = 0;
@@ -435,7 +432,6 @@ struct MinuteSensorAccumulator {
     humCnt              = 0;
     lightCnt            = 0;
     reservoirCnt        = 0;
-    rainProbCnt         = 0;
     rainWetSamples      = 0;
     rainRawWetAny       = false;
     rainWetConfirmedAny = false;
@@ -457,7 +453,6 @@ struct HourlySensorAccumulator {
   double   lightSum              = 0.0;
   double   reservoirPctSum       = 0.0;
   double   reservoirGapSum       = 0.0;
-  double   rainProbSum           = 0.0;
 
   uint16_t sampleCount           = 0;
   uint16_t rainWetSamples        = 0;
@@ -469,7 +464,6 @@ struct HourlySensorAccumulator {
   uint16_t humCnt                = 0;
   uint16_t lightCnt              = 0;
   uint16_t reservoirCnt          = 0;
-  uint16_t rainProbCnt           = 0;
 
   void reset() {
     firstSeenAtEpochMs   = 0;
@@ -492,7 +486,5 @@ struct HourlySensorAccumulator {
     reservoirPctSum      = 0.0;
     reservoirGapSum      = 0.0;
     reservoirCnt         = 0;
-    rainProbSum          = 0.0;
-    rainProbCnt          = 0;
   }
 };
