@@ -4,7 +4,6 @@ import com.example.smartplantcare.ML.DetectionResult
 import com.example.smartplantcare.ML.LeafClassifier
 import com.example.smartplantcare.ML.ModelConfig
 import com.example.smartplantcare.ML.PlantType
-import com.example.smartplantcare.ML.ProvisionalMode
 import com.example.smartplantcare.data.ClassificationResult
 import com.example.smartplantcare.data.RejectedReason
 import com.google.gson.JsonParser
@@ -38,18 +37,8 @@ class ProvisionalInferenceTest {
         return p
     }
 
-    private fun provisional(
-        p: FloatArray,
-        confidence: Float = ProvisionalMode.DEFAULT_CONFIDENCE,
-        margin: Float = ProvisionalMode.DEFAULT_MARGIN
-    ) = LeafClassifier.classifyProbabilities(
-        p, labels,
-        confidenceThresholds = null, marginThresholds = null,
-        acceptanceEnabled = false, probabilitySumTolerance = 0.03f,
-        provisionalEnabled = true,
-        provisionalConfidenceThreshold = confidence,
-        provisionalMarginThreshold = margin
-    )
+    private fun provisional(scores: FloatArray) =
+        LeafClassifier.classifyProbabilities(scores, labels, acceptanceEnabled = false)
 
     @Test
     fun healthyPlantIsShownProvisionallyWithCorrectCrop() {
@@ -91,8 +80,9 @@ class ProvisionalInferenceTest {
 
     @Test
     fun ambiguousTopTwoClassesStayRejectedOnMargin() {
-        // A tighter margin cutoff makes the margin branch reachable at this score.
-        val result = provisional(scores(12 to 0.62f, 13 to 0.36f), margin = 0.40f)
+        val result = provisional(scores(12 to 0.51f, 7 to 0.37f, 13 to 0.10f))
+        assertEquals(0.37f, result.top2Confidence, 0f)
+        assertEquals(0.14f, result.margin, 1e-6f)
         assertEquals(RejectedReason.LowMargin, (result.classification as ClassificationResult.Rejected).reason)
         assertNull(result.prediction)
         assertTrue(result.message.contains("not a validated diagnosis", ignoreCase = true))
@@ -106,7 +96,7 @@ class ProvisionalInferenceTest {
         val tied = FloatArray(ModelConfig.NUM_CLASSES)
         tied[7] = 0.5f
         tied[21] = 0.5f
-        assertEquals(RejectedReason.LowConfidence,
+        assertEquals(RejectedReason.LowMargin,
             (provisional(tied).classification as ClassificationResult.Rejected).reason)
     }
 
@@ -128,31 +118,18 @@ class ProvisionalInferenceTest {
     }
 
     @Test
-    fun provisionalModeCanBeDisabledWithoutChangingScores() {
-        val p = scores(21 to 0.95f)
-        val original = p.copyOf()
-        val result = LeafClassifier.classifyProbabilities(
-            p, labels, acceptanceEnabled = false, provisionalEnabled = false
-        )
-        assertEquals(RejectedReason.UncalibratedModel,
-            (result.classification as ClassificationResult.Rejected).reason)
-        assertNull(result.prediction)
-        assertArrayEquals(original, p, 0f)
-    }
-
-    @Test
     fun validatedAcceptanceStillTakesPrecedenceOverProvisionalMode() {
         val confidence = FloatArray(ModelConfig.NUM_CLASSES) { 0.80f }
         val margin = FloatArray(ModelConfig.NUM_CLASSES) { 0.15f }
         val accepted = LeafClassifier.classifyProbabilities(
             scores(12 to 0.90f), labels, confidence, margin,
-            acceptanceEnabled = true, provisionalEnabled = true
+            acceptanceEnabled = true
         )
         assertTrue("A calibrated pass must stay a validated diagnosis", accepted.isAccepted)
         assertFalse(accepted.isProvisional)
         val rejected = LeafClassifier.classifyProbabilities(
             scores(12 to 0.70f), labels, confidence, margin,
-            acceptanceEnabled = true, provisionalEnabled = true
+            acceptanceEnabled = true
         )
         assertFalse("A calibrated failure must not silently become provisional", rejected.isProvisional)
         assertFalse(rejected.isAccepted)
@@ -161,13 +138,25 @@ class ProvisionalInferenceTest {
     }
 
     @Test
-    fun provisionalThresholdsAreInclusiveAndValidated() {
-        val atBoundary = provisional(scores(12 to 0.75f), confidence = 0.75f, margin = 0.15f)
-        assertTrue(atBoundary.isProvisional)
-        // Non-finite or out-of-range provisional cutoffs disable the provisional path.
-        for (bad in listOf(Float.NaN, -1f, 2f)) {
-            val result = provisional(scores(12 to 0.9f), confidence = bad)
-            assertFalse(result.isProvisional)
-        }
+    fun bothFixedThresholdsAreInclusive() {
+        val result = provisional(scores(12 to 0.50f, 7 to 0.35f))
+        assertTrue(result.isProvisional)
+        val estimate = result.classification as ClassificationResult.Provisional
+        assertEquals(0.50f, estimate.confidenceThreshold, 0f)
+        assertEquals(0.15f, estimate.marginThreshold, 0f)
+        assertEquals(0.15f, estimate.margin, 1e-6f)
+    }
+
+    @Test
+    fun calibratedCutoffsCannotWeakenEitherFixedThreshold() {
+        val lowerCutoffs = FloatArray(ModelConfig.NUM_CLASSES) { 0.1f }
+        val lowConfidence = LeafClassifier.classifyProbabilities(
+            scores(12 to 0.499f, 7 to 0.30f), labels, lowerCutoffs, lowerCutoffs
+        )
+        val lowMargin = LeafClassifier.classifyProbabilities(
+            scores(12 to 0.50f, 7 to 0.351f), labels, lowerCutoffs, lowerCutoffs
+        )
+        assertEquals(RejectedReason.LowConfidence, (lowConfidence.classification as ClassificationResult.Rejected).reason)
+        assertEquals(RejectedReason.LowMargin, (lowMargin.classification as ClassificationResult.Rejected).reason)
     }
 }

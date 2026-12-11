@@ -60,7 +60,6 @@ sealed class ClassificationResult {
 enum class RejectedReason {
     LowConfidence,
     LowMargin,
-    UncalibratedModel,
     UnknownLeaf
 }
 
@@ -72,8 +71,6 @@ object ClassificationMessages {
         "This leaf could not be confidently distinguished from similar classes."
     const val UNKNOWN_LEAF =
         "The image could not be confidently matched to a supported plant and condition. Try another clear leaf photo."
-    const val UNCALIBRATED_MODEL =
-        "A diagnosis cannot be confirmed. This scanner has not been validated on independent camera photos and unsupported images. A high model score does not confirm plant identity or health."
     const val PROVISIONAL_TITLE =
         "Provisional estimate — not a validated diagnosis"
     const val PROVISIONAL_DETAIL =
@@ -84,7 +81,6 @@ object ClassificationMessages {
     fun messageFor(reason: RejectedReason): String = when (reason) {
         RejectedReason.LowConfidence -> LOW_CONFIDENCE
         RejectedReason.LowMargin -> LOW_MARGIN
-        RejectedReason.UncalibratedModel -> UNCALIBRATED_MODEL
         RejectedReason.UnknownLeaf -> UNKNOWN_LEAF
     }
 }

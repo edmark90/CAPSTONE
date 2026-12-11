@@ -68,21 +68,20 @@ class BundledModelContractTest {
                 scores, labels, confidence, margin, contract["acceptance_enabled"].asBoolean
             )
             assertFalse("Class ${labels[candidate]} must stay unconfirmed", result.isAccepted)
-            assertNull(result.prediction)
-            assertEquals(RejectedReason.UncalibratedModel,
-                (result.classification as ClassificationResult.Rejected).reason)
+            assertTrue(result.isProvisional)
+            assertEquals(labels[candidate], result.prediction?.className)
             assertEquals(candidate, result.top1Index)
-            assertEquals(labels[candidate], (result.classification as ClassificationResult.Rejected).top1ClassName)
+            assertEquals(labels[candidate], result.classification.top1ClassName)
             assertArrayEquals("Raw scores must never be adjusted", scores, result.probabilities, 0f)
         }
     }
 
     @Test
     fun uncertainResultExplainsTheActualScoreAndCutoff() {
-        val scores = FloatArray(22).apply { this[0] = 0.55f; this[1] = 0.3f; this[2] = 0.15f }
+        val scores = FloatArray(22).apply { this[0] = 0.49f; this[1] = 0.30f; this[2] = 0.21f }
         val result = LeafClassifier.classifyProbabilities(scores, labels)
         assertFalse(result.isAccepted)
-        assertTrue(result.message.contains("55.0%"))
+        assertTrue(result.message.contains("49.0%"))
         assertTrue(result.message.contains("${(AIConfig.DISEASE_CONFIDENCE_THRESHOLD * 100).toInt()}%"))
         assertFalse(result.message.contains("not a recognized leaf"))
     }
@@ -100,6 +99,6 @@ class BundledModelContractTest {
         val strong = FloatArray(22).apply { this[21] = 1f }
         val disabled = LeafClassifier.classifyProbabilities(strong, labels, confidence, margin, false)
         assertFalse(disabled.isAccepted)
-        assertNull(disabled.prediction)
+        assertTrue(disabled.isProvisional)
     }
 }

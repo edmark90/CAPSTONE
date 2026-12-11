@@ -104,7 +104,7 @@ class SingleModelInferenceTest {
         val tied = FloatArray(22)
         tied[7] = 0.5f
         tied[21] = 0.5f
-        assertRejected(LeafClassifier.classifyProbabilities(tied, labels), RejectedReason.LowConfidence)
+        assertRejected(LeafClassifier.classifyProbabilities(tied, labels), RejectedReason.LowMargin)
         assertRejected(
             LeafClassifier.classifyProbabilities(FloatArray(22), labels),
             RejectedReason.UnknownLeaf
@@ -157,7 +157,8 @@ class SingleModelInferenceTest {
     fun uncalibratedModelCannotIssueCareGuidesEvenWhenCertain() {
         val p = FloatArray(22); p[0] = 1f
         val result = LeafClassifier.classifyProbabilities(p, labels, acceptanceEnabled = false)
-        assertRejected(result, RejectedReason.UncalibratedModel)
+        assertFalse(result.isAccepted)
+        assertTrue(result.isProvisional)
         assertEquals(1f, result.top1Confidence, 0f)
     }
 

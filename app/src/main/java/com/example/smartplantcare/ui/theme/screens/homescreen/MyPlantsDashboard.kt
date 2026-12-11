@@ -4,16 +4,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,18 +15,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -40,6 +32,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,26 +47,24 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Thermostat
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -86,19 +78,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -109,7 +97,7 @@ import com.example.smartplantcare.iot.CropZonePhoto
 import com.example.smartplantcare.iot.DeviceRole
 import com.example.smartplantcare.iot.DeviceStatus
 import com.example.smartplantcare.iot.DeviceTelemetry
-import com.example.smartplantcare.iot.DeviceWeather
+import com.example.smartplantcare.iot.WeatherPolicy
 import com.example.smartplantcare.iot.IotDomainLogic
 import com.example.smartplantcare.iot.IrrigationModeSync
 import com.example.smartplantcare.iot.LiveDeviceSnapshot
@@ -174,7 +162,6 @@ internal fun MyPlantsDashboardScreen(
 
     val status = snapshot.status
     val telemetry = snapshot.telemetry
-    val weather = snapshot.weather
     val config = snapshot.config
     val isOutdoor = config.mode.equals("OUTDOOR", ignoreCase = true)
     val isAutoIrrigation = status.autoIrrigationEnabled
@@ -210,7 +197,6 @@ internal fun MyPlantsDashboardScreen(
         telemetryUpdatedAt = telemetry.updatedAt
     )
     val resSysState = IotDomainLogic.resolvedReservoirSystemState(status, telemetry, config)
-    val rainIntState = IotDomainLogic.resolvedRainIntegrationState(status, telemetry, weather, config)
 
     val canManageCropPhotos = role.canControl
     var pendingPhotoCropSlug by remember { mutableStateOf<String?>(null) }
@@ -466,79 +452,6 @@ internal fun MyPlantsDashboardScreen(
                     }
                 }
 
-                // Rain & Weather Integration Banners (Scenarios A-E)
-                if (isOutdoor) {
-                    when (rainIntState) {
-                        "RAIN_SUSPENDED" -> {
-                            item(key = "banner_rain_pause") {
-                                val remSec = status.rainRecoveryRemainingSec
-                                val subText = if (remSec > 0) {
-                                    val mins = remSec / 60
-                                    val secs = remSec % 60
-                                    String.format(
-                                        Locale.US,
-                                        "Dry recovery timer: %02d:%02d remaining before resuming.",
-                                        mins,
-                                        secs
-                                    )
-                                } else {
-                                    "Rain confirmed (≥${config.rainThresholdPct}% & wet sensor). Resumes after 5 continuous dry minutes."
-                                }
-                                InlineStatusBanner(
-                                    bg = HomeColors.WaterBg,
-                                    accent = HomeColors.WaterBlue,
-                                    icon = Icons.Filled.Cloud,
-                                    title = "Rain Confirmed • Irrigation Paused",
-                                    subtitle = subText
-                                )
-                            }
-                        }
-                        "OFFLINE_RAIN_SUSPENDED" -> {
-                            item(key = "banner_rain_offline_pause") {
-                                InlineStatusBanner(
-                                    bg = HomeColors.WaterBg,
-                                    accent = HomeColors.WaterBlue,
-                                    icon = Icons.Filled.CloudOff,
-                                    title = "Rain Sensor Wet (Offline) • Irrigation Paused",
-                                    subtitle = "Forecast unavailable while rain sensor is wet. Paused conservatively until continuously dry for 5 minutes."
-                                )
-                            }
-                        }
-                        "SPLASH_WARNING" -> {
-                            item(key = "banner_rain_splash") {
-                                InlineStatusBanner(
-                                    bg = HomeColors.WarningBg,
-                                    accent = HomeColors.WarningAmber,
-                                    icon = Icons.Filled.Warning,
-                                    title = "Splash Detected (Low Rain Forecast)",
-                                    subtitle = "Rain sensor is wet while forecast is below ${config.rainThresholdPct}%. Check for splashing; irrigation remains available."
-                                )
-                            }
-                        }
-                        "RAIN_MONITORING" -> {
-                            item(key = "banner_weather_advisory") {
-                                InlineStatusBanner(
-                                    bg = HomeColors.WarningBg,
-                                    accent = HomeColors.WarningAmber,
-                                    icon = Icons.Filled.Cloud,
-                                    title = "High Rain Chance (≥${config.rainThresholdPct}%) • Waiting Confirmation",
-                                    subtitle = "Rain sensor is dry — automatic watering remains ready until physical wetness is confirmed."
-                                )
-                            }
-                        }
-                        "OFFLINE_FALLBACK" -> {
-                            item(key = "banner_weather_fault") {
-                                InlineStatusBanner(
-                                    bg = HomeColors.WarningBg,
-                                    accent = HomeColors.WarningAmber,
-                                    icon = Icons.Filled.CloudOff,
-                                    title = "Weather Offline • Local Auto Ready",
-                                    subtitle = "Weather forecast unavailable. Safe local automatic watering continues while the rain sensor is dry."
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
             // 5. Side-by-Side 2-Column Horizontal Smart Control Tiles (matching reference image)
@@ -563,20 +476,17 @@ internal fun MyPlantsDashboardScreen(
                 }
             }
 
-            // 6. Crop Zones Section (Header + Sleek Horizontal Zone Cards matching image)
+            // Crop zones
             item(key = "crops_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionTitleRow(
+                    DashboardSectionHeading(
                         title = "Crop Zones",
-                        trailingIcon = if (isAutoIrrigation) Icons.Filled.AutoAwesome else Icons.Filled.TouchApp,
-                        trailingLabel = when {
+                        status = when {
                             !isDeviceOnline -> "Offline"
                             !isPhoneOnline -> "No Internet"
                             isAutoIrrigation -> "Auto Active"
                             else -> "Manual Mode"
-                        },
-                        trailingIconTint = HomeColors.ForestPrimary,
-                        trailingFg = HomeColors.TextPrimary
+                        }
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -633,24 +543,24 @@ internal fun MyPlantsDashboardScreen(
                 }
             }
 
-            // 7. Reservoir & Weather Section (Header + 2-Column Bento Grid matching image)
+            // Reservoir and Rain Guard
             item(key = "tank_weather_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionTitleRow(
+                    DashboardSectionHeading(
                         title = "Reservoir & Weather",
-                        trailingIcon = if (isOutdoor) Icons.Filled.WbSunny else Icons.Filled.Home,
-                        trailingLabel = when {
+                        status = when {
                             !isDeviceOnline -> "Offline"
+                            !isPhoneOnline -> "No Internet"
                             isOutdoor -> "Outdoor"
                             else -> "Indoor"
-                        },
-                        trailingIconTint = HomeColors.ForestPrimary,
-                        trailingFg = HomeColors.TextPrimary
+                        }
                     )
 
                     ReservoirWeatherCards(
                         snapshot = snapshot,
                         isDeviceOnline = isDeviceOnline,
+                        isPhoneOnline = isPhoneOnline,
+                        nowMs = IotDomainLogic.estimatedServerNowMs(nowMs),
                         isOwner = IotDomainLogic.canRequestDeviceLocationPermission(role),
                         isRefreshing = uiState.isRefreshingWeather,
                         onRefreshWeather = onRefreshWeather
@@ -915,7 +825,7 @@ private fun SmartControlTilesRow(
 
         SmartModeHorizontalTile(
             valueTitle = if (isOutdoor) "Outdoor Mode" else "Indoor Mode",
-            subtitle = if (isOutdoor) "Rain guard active" else "Rain sensor pause off",
+            subtitle = if (isOutdoor) "Uses rain sensor" else "Rain protection off",
             icon = if (isOutdoor) Icons.Filled.WbSunny else Icons.Filled.Home,
             isTintedCard = false,
             enabled = canControl,
@@ -1096,11 +1006,10 @@ private fun InlineStatusBanner(
     }
 }
 
-// ─── 5. Pro Crop Zone Card (Professional 2-Tier Botanical Telemetry Card) ────
+// Crop zone card
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProCropZoneCard(
+internal fun ProCropZoneCard(
     zone: SoilZoneTelemetry,
     cropConfig: CropZoneConfig,
     cropPhoto: CropZonePhoto?,
@@ -1108,7 +1017,6 @@ private fun ProCropZoneCard(
     isPhotoBusy: Boolean,
     onPhotoClick: () -> Unit,
     isDeviceOnline: Boolean,
-    isCachedData: Boolean = false,
     isAutoIrrigation: Boolean,
     isWateringThisZone: Boolean,
     isSoakingThisZone: Boolean,
@@ -1122,446 +1030,265 @@ private fun ProCropZoneCard(
     onWaterClick: () -> Unit,
     onStopClick: () -> Unit
 ) {
-    val validMoisture = isDeviceOnline && zone.valid && zone.pct != null
-    val moistureFraction = if (validMoisture) ((zone.pct ?: 0f) / 100f).coerceIn(0f, 1f) else 0f
-    val animatedSweep by animateFloatAsState(
-        targetValue = moistureFraction,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-        label = "soil_ring_${zone.slug}"
+    val moisture = zone.pct?.takeIf { isDeviceOnline && zone.valid && it in 0f..100f }
+    val progress by animateFloatAsState(
+        targetValue = (moisture ?: 0f) / 100f,
+        label = "soil_moisture_${zone.slug}"
     )
-
-    val phaseBadgeLabel = when (pendingCommandPhase) {
-        PendingCommandPhase.SUBMITTING -> "Sending"
-        PendingCommandPhase.SENT_WAITING_ACK -> "Connecting"
-        PendingCommandPhase.ACKNOWLEDGED -> "Starting"
-        PendingCommandPhase.EXECUTING -> "Watering"
-        PendingCommandPhase.IDLE -> "Starting"
+    val commandInProgress = isStartingThisZone || isWateringThisZone
+    val commandLabel = when {
+        isWateringThisZone || pendingCommandPhase == PendingCommandPhase.EXECUTING -> "Watering"
+        pendingCommandPhase == PendingCommandPhase.SUBMITTING -> "Sending"
+        pendingCommandPhase == PendingCommandPhase.SENT_WAITING_ACK -> "Connecting"
+        else -> "Starting"
     }
-    val phaseButtonLabel = when (pendingCommandPhase) {
-        PendingCommandPhase.SUBMITTING -> "Sending..."
-        PendingCommandPhase.SENT_WAITING_ACK -> "Connecting..."
-        PendingCommandPhase.ACKNOWLEDGED -> "Starting..."
-        PendingCommandPhase.EXECUTING -> "Watering..."
-        PendingCommandPhase.IDLE -> "Starting..."
+    val (zoneStatus, statusColor) = when {
+        !isDeviceOnline -> null to HomeColors.NavInactive
+        commandInProgress -> commandLabel to HomeColors.WaterBlue
+        isSoakingThisZone -> "Soaking" to dashboardGreen
+        !cropConfig.enabled -> "Disabled" to HomeColors.NavInactive
+        moisture == null -> null to HomeColors.NavInactive
+        zone.needsWater -> "Needs water" to HomeColors.WarningAmber
+        else -> "Optimal" to dashboardGreen
     }
+    val canStart = isDeviceOnline && lockReason == null && !isBusy && !commandInProgress && !isSoakingThisZone
+    val colors = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale
 
-    val (statusLabel, badgeBg, badgeFg, accentColor) = when {
-        !isDeviceOnline -> Quad("Offline", HomeColors.PlaceholderBg, HomeColors.TextSecondary, HomeColors.NavInactive)
-        isWateringThisZone -> Quad("Watering", HomeColors.WaterBg, HomeColors.WaterBlue, HomeColors.WaterBlue)
-        isStartingThisZone -> Quad(phaseBadgeLabel, HomeColors.WaterBg, HomeColors.WaterBlue, HomeColors.WaterBlue)
-        isSoakingThisZone -> Quad("Soaking", HomeColors.SoftMint, HomeColors.ForestPrimary, HomeColors.EmeraldAccent)
-        !cropConfig.enabled -> Quad("Disabled", HomeColors.PlaceholderBg, HomeColors.TextMuted, HomeColors.TextMuted)
-        !zone.valid -> Quad("Sensor issue", Color(0xFFFEE2E2), HomeColors.AlertRed, HomeColors.AlertRed)
-        zone.needsWater -> Quad("Needs Water", HomeColors.WarningBg, HomeColors.WarningAmber, HomeColors.WarningAmber)
-        else -> Quad("Optimal", HomeColors.SuccessBg, HomeColors.SuccessGreen, HomeColors.EmeraldAccent)
-    }
-
-    val cardBg by animateColorAsState(
-        targetValue = if (isWateringThisZone) HomeColors.WaterBg else HomeColors.SurfaceWhite,
-        animationSpec = tween(300),
-        label = "crop_bg_${zone.slug}"
-    )
-
-    val canTapWater = lockReason == null && !isBusy && !isStartingThisZone && !isWateringThisZone && !isSoakingThisZone
-    val context = LocalContext.current
-
-    val compactActions = LocalConfiguration.current.screenWidthDp < 420 || LocalDensity.current.fontScale > 1.2f
-    val waterAction: @Composable () -> Unit = {
-                    val stopping = isWateringThisZone || isStartingThisZone
-                    Surface(color = if (stopping) HomeColors.AlertBg else BotanicalStyle.Mint, shape = CircleShape,
-                        modifier = Modifier.clip(CircleShape).clickable(enabled = if (stopping) isDeviceOnline else canTapWater,
-                            onClick = if (stopping) onStopClick else onWaterClick)) {
-                        Row(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Icon(if (stopping) Icons.Filled.PowerSettingsNew else Icons.Filled.WaterDrop, null,
-                                Modifier.size(15.dp), tint = if (stopping) HomeColors.AlertRed else BotanicalStyle.Green)
-                            Text(if (stopping) "Stop" else if (isSoakingThisZone) "Soaking" else "Water ${zone.displayName}",
-                                fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
-                                color = if (stopping) HomeColors.AlertRed else BotanicalStyle.Green)
-                        }
-                    }
-    }
     Surface(
-        color = cardBg,
-        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
-            width = if (isWateringThisZone || isStartingThisZone) 1.5.dp else 1.dp,
-            color = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBlue else HomeColors.CardBorder
+            1.dp,
+            if (commandInProgress && isDeviceOnline) HomeColors.WaterBlue else colors.onSurface.copy(alpha = 0.14f)
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp)
-        ) {
-
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
-                    .clickable(enabled = !isPhotoBusy && (cropPhoto != null || canManagePhoto), onClick = onPhotoClick)) {
-                    BotanicalCropPhoto(zone.slug, cropPhoto?.url, Modifier.fillMaxSize())
-                    if (isPhotoBusy) CircularProgressIndicator(Modifier.align(Alignment.Center).size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                        Text(zone.displayName, fontFamily = HomeInterFont, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink)
-                        Surface(color = if (!isDeviceOnline) BotanicalStyle.Track else badgeBg, shape = CircleShape) {
-                            Text(statusLabel, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
-                                color = badgeFg, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+        BoxWithConstraints(Modifier.padding(14.dp)) {
+            val sideBySide = maxWidth >= 264.dp * fontScale
+            val inlineControls = maxWidth >= 282.dp * fontScale
+            val plant: @Composable (Modifier) -> Unit = { modifier ->
+                Row(
+                    modifier = modifier,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
+                            .clickable(
+                                enabled = !isPhotoBusy && (cropPhoto != null || canManagePhoto),
+                                onClick = onPhotoClick
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BotanicalCropPhoto(zone.slug, cropPhoto?.url, Modifier.size(42.dp).clip(RoundedCornerShape(8.dp)))
+                        if (isPhotoBusy) {
+                            CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                         }
                     }
-                    Text(if (isAutoIrrigation) "Auto dry ≤${cropConfig.startPct.toInt()}% → stop ${cropConfig.stopPct.toInt()}%"
-                        else "Target ${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}% moisture",
-                        fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
-                    Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(BotanicalStyle.Track)) {
-                        Box(Modifier.fillMaxWidth(if (validMoisture) animatedSweep.coerceIn(0.01f, 1f) else cropConfig.startPct / 100f)
-                            .fillMaxHeight().clip(CircleShape).background(BotanicalStyle.Green))
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (validMoisture) "Soil Moisture: ${zone.pct?.toInt()}%" else "Soil Moisture: --",
-                            fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
-                        Text("Target: ${cropConfig.startPct.toInt()}–${cropConfig.stopPct.toInt()}%",
-                            fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 16.sp, color = BotanicalStyle.Muted)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            zone.displayName,
+                            fontFamily = HomeInterFont,
+                            fontSize = 16.sp,
+                            lineHeight = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface
+                        )
+                        if (zoneStatus != null) DashboardStatusLine(zoneStatus, statusColor)
                     }
                 }
-                if (canControl && isAutoIrrigation && !compactActions) {
-                    waterAction()
-                    Icon(Icons.Filled.ChevronRight, null, Modifier.size(14.dp), tint = BotanicalStyle.Muted)
+            }
+            val reading: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier, horizontalAlignment = if (sideBySide) Alignment.End else Alignment.Start) {
+                    val value = when {
+                        !isDeviceOnline -> "Offline"
+                        moisture == null -> "Unavailable"
+                        else -> sensorPercentageText(moisture, available = true)
+                    }
+                    val valueSize = when {
+                        moisture == null -> 16.sp
+                        sideBySide -> 32.sp
+                        else -> 28.sp
+                    }
+                    Text(
+                        value,
+                        style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
+                        fontFamily = HomeInterFont,
+                        fontSize = valueSize,
+                        lineHeight = valueSize * 1.2f,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface
+                    )
+                    Text("Soil moisture", fontFamily = HomeInterFont, fontSize = 12.sp,
+                        lineHeight = 16.sp, color = colors.onSurfaceVariant)
                 }
             }
-            if (canControl && isAutoIrrigation && compactActions) {
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { waterAction() }
-            }
-            // ── Bottom Tier: Full-Size Watering Controls ──────────────────────────
-            if (canControl && !isAutoIrrigation) {
-                Spacer(modifier = Modifier.height(14.dp))
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(HomeColors.DividerLine)
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (sideBySide) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        plant(Modifier.weight(3f))
+                        reading(Modifier.weight(2f))
+                    }
+                } else {
+                    plant(Modifier.fillMaxWidth())
+                    reading(Modifier.fillMaxWidth())
+                }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                if (!isAutoIrrigation) {
-                    // Manual Mode: Dedicated Start Watering button + separate immediate Stop button
-                    // so accidental double-tapping Start can NEVER trigger Stop, while Stop is 0ms available!
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val stackControls = maxWidth < 310.dp
-                        val startBtnBg = when {
-                            isStartingThisZone || isWateringThisZone -> HomeColors.WaterBlue
-                            else -> HomeColors.ForestPrimary
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (moisture != null) {
+                        Box(
+                            Modifier.fillMaxWidth().height(4.dp).clip(CircleShape)
+                                .background(colors.onSurface.copy(alpha = 0.12f))
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxHeight()
+                                    .background(if (zone.needsWater) HomeColors.WarningAmber else dashboardGreen)
+                            )
                         }
+                    }
+                    val startTarget = cropConfig.startPct.toInt()
+                    val stopTarget = cropConfig.stopPct.toInt()
+                    Text(
+                        if (isAutoIrrigation) "Auto watering · Start ≤$startTarget% · Stop $stopTarget%"
+                        else "Target $startTarget–$stopTarget%",
+                        fontFamily = HomeInterFont,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                }
 
-                        if (stackControls) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(42.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(BotanicalStyle.Background)
-                                        .padding(3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    listOf(4, 8, 12).forEach { sec ->
-                                        val chosen = selectedPulseSec == sec
-                                        Surface(
-                                            color = if (chosen) HomeColors.ForestPrimary else Color.Transparent,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isWateringThisZone && !isStartingThisZone) { onSelectPulseSec(sec) }
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = "${sec}s",
-                                                    fontFamily = HomeInterFont,
-                                                    fontSize = 14.sp, lineHeight = 19.sp,
-                                                    fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
-                                                    color = if (chosen) Color.White else HomeColors.TextSecondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                Button(
-                                    onClick = onWaterClick,
-                                    enabled = canTapWater,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 44.dp),
-                                    shape = RoundedCornerShape(13.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = startBtnBg,
-                                        contentColor = Color.White,
-                                        disabledContainerColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBg else if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
-                                        disabledContentColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBlue else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    if (isStartingThisZone || isWateringThisZone) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(15.dp),
-                                            strokeWidth = 2.dp,
-                                            color = HomeColors.WaterBlue
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
-                                            contentDescription = null,
-                                            tint = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = when {
-                                            isWateringThisZone -> "Watering ${zone.displayName}..."
-                                            isStartingThisZone -> phaseButtonLabel
-                                            isSoakingThisZone -> "Soaking • Soil Absorbing"
-                                            else -> "Water ${zone.displayName}"
-                                        },
-                                        fontFamily = HomeInterFont,
-                                        fontSize = 14.sp, lineHeight = 19.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        } else {
+                if (canControl) {
+                    HorizontalDivider(color = colors.onSurface.copy(alpha = 0.12f))
+                    val water: @Composable (Modifier) -> Unit = { modifier ->
+                        Button(
+                            onClick = onWaterClick,
+                            enabled = canStart,
+                            modifier = modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HomeColors.ForestPrimary,
+                                contentColor = Color.White,
+                                disabledContainerColor = colors.onSurface.copy(alpha = 0.08f),
+                                disabledContentColor = colors.onSurfaceVariant
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text("Water ${zone.displayName}", fontFamily = HomeInterFont, fontSize = 14.sp,
+                                lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (isAutoIrrigation) {
+                        water(Modifier.fillMaxWidth())
+                    } else {
+                        val durations: @Composable (Modifier) -> Unit = { modifier ->
+                            CropPulseOptions(
+                                selectedSeconds = selectedPulseSec,
+                                enabled = !commandInProgress && !isSoakingThisZone,
+                                onSelect = onSelectPulseSec,
+                                modifier = modifier
+                            )
+                        }
+                        if (inlineControls) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(BotanicalStyle.Background)
-                                        .padding(3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    listOf(4, 8, 12).forEach { sec ->
-                                        val chosen = selectedPulseSec == sec
-                                        Surface(
-                                            color = if (chosen) HomeColors.ForestPrimary else Color.Transparent,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier
-                                                .fillMaxHeight()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isSoakingThisZone && !isWateringThisZone && !isStartingThisZone) { onSelectPulseSec(sec) }
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(horizontal = 10.dp)
-                                            ) {
-                                                Text(
-                                                    text = "${sec}s",
-                                                    fontFamily = HomeInterFont,
-                                                    fontSize = 13.5.sp, lineHeight = 18.sp,
-                                                    fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
-                                                    color = if (chosen) Color.White else HomeColors.TextSecondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Button(
-                                    onClick = onWaterClick,
-                                    enabled = canTapWater,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 44.dp),
-                                    shape = RoundedCornerShape(13.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = startBtnBg,
-                                        contentColor = Color.White,
-                                        disabledContainerColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBg else if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
-                                        disabledContentColor = if (isWateringThisZone || isStartingThisZone) HomeColors.WaterBlue else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                                ) {
-                                    if (isStartingThisZone || isWateringThisZone) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(15.dp),
-                                            strokeWidth = 2.dp,
-                                            color = HomeColors.WaterBlue
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
-                                            contentDescription = null,
-                                            tint = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = when {
-                                            isWateringThisZone -> "Watering..."
-                                            isStartingThisZone -> phaseButtonLabel
-                                            isSoakingThisZone -> "Soaking"
-                                            else -> "Water ${zone.displayName}"
-                                        },
-                                        fontFamily = HomeInterFont,
-                                        fontSize = 13.5.sp, lineHeight = 18.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
+                                durations(Modifier.width(148.dp * fontScale.coerceAtLeast(1f)))
+                                water(Modifier.weight(1f))
                             }
+                        } else {
+                            durations(Modifier.fillMaxWidth())
+                            water(Modifier.fillMaxWidth())
                         }
                     }
 
-                    // Separate, dedicated Stop Watering button — 0ms immediately available whenever starting/watering!
-                    if (isWateringThisZone || isStartingThisZone) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                    if (commandInProgress) {
+                        // Keep Stop separate from Start so a second tap on Start cannot stop the pump.
                         Button(
                             onClick = onStopClick,
                             enabled = isDeviceOnline,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 42.dp),
-                            shape = RoundedCornerShape(13.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = HomeColors.AlertRed,
                                 contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            )
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.PowerSettingsNew,
-                                contentDescription = "Stop Watering",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Stop Watering Now",
-                                fontFamily = HomeInterFont,
-                                fontSize = 14.sp, lineHeight = 19.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
+                            Icon(Icons.Filled.PowerSettingsNew, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Stop watering now", fontFamily = HomeInterFont, fontSize = 14.sp,
+                                lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
                         }
                     } else if (lockReason != null && isDeviceOnline && !isSoakingThisZone) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = lockReason,
-                            fontFamily = HomeInterFont,
-                            fontSize = 13.sp, lineHeight = 18.sp,
-                            color = HomeColors.AlertRed
-                        )
-                    } else if (isSoakingThisZone) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Soil is absorbing water — manual watering pauses briefly for ${zone.displayName}.",
-                            fontFamily = HomeInterFont,
-                            fontSize = 13.sp, lineHeight = 18.sp,
-                            color = HomeColors.ForestMedium
-                        )
-                    }
-                } else {
-                    // Auto Mode: Status summary + separate dedicated Start Water & Stop buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = when {
-                                isWateringThisZone -> "Actively watering ${zone.displayName}..."
-                                isStartingThisZone -> "$phaseButtonLabel ${zone.displayName}"
-                                isSoakingThisZone -> "Soaking • Soil absorbing water"
-                                lockReason != null && isDeviceOnline -> lockReason
-                                else -> "Automatic moisture care active"
-                            },
-                            fontFamily = HomeInterFont,
-                            fontSize = 13.sp, lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = when {
-                                isWateringThisZone || isStartingThisZone -> HomeColors.WaterBlue
-                                isSoakingThisZone -> HomeColors.ForestPrimary
-                                lockReason != null && isDeviceOnline -> HomeColors.AlertRed
-                                else -> HomeColors.TextSecondary
-                            },
-                            maxLines = 2,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 10.dp)
-                        )
-
-                        if (isWateringThisZone || isStartingThisZone) {
-                            Button(
-                                onClick = onStopClick,
-                                enabled = isDeviceOnline,
-                                modifier = Modifier.defaultMinSize(minHeight = 42.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = HomeColors.AlertRed,
-                                    contentColor = Color.White
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.PowerSettingsNew,
-                                    contentDescription = "Stop Watering",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "Stop",
-                                    fontFamily = HomeInterFont,
-                                    fontSize = 13.5.sp, lineHeight = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
-                        } else {
-                            Button(
-                                onClick = onWaterClick,
-                                enabled = canTapWater,
-                                modifier = Modifier.defaultMinSize(minHeight = 42.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = HomeColors.ForestPrimary,
-                                    contentColor = Color.White,
-                                    disabledContainerColor = if (isSoakingThisZone) HomeColors.SoftMint else HomeColors.PlaceholderBg,
-                                    disabledContentColor = if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isSoakingThisZone) Icons.Outlined.WaterDrop else Icons.Filled.WaterDrop,
-                                    contentDescription = null,
-                                    tint = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = if (isSoakingThisZone) "Soaking" else "Water ${zone.displayName}",
-                                    fontFamily = HomeInterFont,
-                                    fontSize = 13.5.sp, lineHeight = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (canTapWater) Color.White else if (isSoakingThisZone) HomeColors.ForestPrimary else HomeColors.TextSecondary
-                                )
-                            }
-                        }
+                        Text(lockReason, fontFamily = HomeInterFont, fontSize = 13.sp,
+                            lineHeight = 18.sp, color = colors.onSurfaceVariant)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CropPulseOptions(
+    selectedSeconds: Int,
+    enabled: Boolean,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier.selectableGroup().clip(RoundedCornerShape(10.dp))
+            .background(colors.onSurface.copy(alpha = 0.05f)),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        listOf(4, 8, 12).forEach { seconds ->
+            val selected = selectedSeconds == seconds
+            Box(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (selected) colors.primaryContainer else Color.Transparent)
+                    .selectable(
+                        selected = selected,
+                        enabled = enabled,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(seconds) }
+                    )
+                    .padding(horizontal = 2.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "${seconds}s",
+                    fontFamily = HomeInterFont,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+private val dashboardGreen: Color
+    @Composable get() = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
+        MaterialTheme.colorScheme.secondary
+    } else {
+        BotanicalStyle.Green
+    }
+
+@Composable
+private fun DashboardStatusLine(text: String, indicatorColor: Color, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(indicatorColor))
+        Text(text, fontFamily = HomeInterFont, fontSize = 13.sp, lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -1694,85 +1421,6 @@ private fun CropZonePhotoPreviewDialog(
     }
 }
 
-@Composable
-private fun CircularMoistureRing(
-    progress: Float,
-    ringColor: Color,
-    isPulsingWater: Boolean = false,
-    valueText: String,
-    ringSize: Dp = 56.dp
-) {
-    val ripple = if (isPulsingWater) {
-        val infinite = rememberInfiniteTransition(label = "ring_ripple")
-        val v by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1200, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "ring_ripple_v"
-        )
-        v
-    } else {
-        0f
-    }
-
-    Box(
-        modifier = Modifier.size(ringSize),
-        contentAlignment = Alignment.Center
-    ) {
-        val ringTrackColor = HomeColors.PlaceholderBg
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            if (isPulsingWater) {
-                drawCircle(
-                    color = HomeColors.WaterBlue.copy(alpha = (1f - ripple) * 0.24f),
-                    radius = (size.minDimension / 2f) * (0.72f + 0.28f * ripple)
-                )
-            }
-            val strokePx = 5.5.dp.toPx()
-            val inset = strokePx / 2f
-            val arcDim = size.minDimension - strokePx
-            val topLeft = Offset(inset, inset)
-            val arcSize = androidx.compose.ui.geometry.Size(arcDim, arcDim)
-
-            drawArc(
-                color = ringTrackColor,
-                startAngle = -90f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = strokePx,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round
-                )
-            )
-            drawArc(
-                color = ringColor,
-                startAngle = -90f,
-                sweepAngle = 360f * progress.coerceIn(0f, 1f),
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = strokePx,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round
-                )
-            )
-        }
-        Text(
-            text = valueText,
-            fontFamily = HomeInterFont,
-            fontSize = 14.sp, lineHeight = 19.sp,
-            fontWeight = FontWeight.Bold,
-            color = HomeColors.TextPrimary
-        )
-    }
-}
-
-// ─── 6. 2-Column Bento Cards: Water Tank & Rain Guard (Matching Image) ───────
-
 /** Cards stack before live labels or scaled text can squeeze each other out. */
 @Composable
 internal fun ReservoirWeatherCards(
@@ -1781,27 +1429,29 @@ internal fun ReservoirWeatherCards(
     isOwner: Boolean,
     isRefreshing: Boolean,
     onRefreshWeather: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPhoneOnline: Boolean = true,
+    nowMs: Long = IotDomainLogic.estimatedServerNowMs()
 ) {
-    val tank: @Composable (Modifier) -> Unit = { cardModifier ->
-        ReservoirBentoCard(snapshot.telemetry, snapshot.status, snapshot.config, isDeviceOnline, modifier = cardModifier)
+    val tank: @Composable (Modifier) -> Unit = { modifier ->
+        ReservoirBentoCard(snapshot.telemetry, snapshot.status, snapshot.config,
+            isDeviceOnline && isPhoneOnline, modifier)
     }
-    val rain: @Composable (Modifier) -> Unit = { cardModifier ->
-        WeatherRainBentoCard(snapshot.config.mode.equals("OUTDOOR", true), isOwner, isDeviceOnline,
-            snapshot.status, snapshot.telemetry, snapshot.weather, snapshot.meta.locationName,
-            snapshot.config.rainThresholdPct, isRefreshing, onRefreshWeather, cardModifier)
+    val rain: @Composable (Modifier) -> Unit = { modifier ->
+        RainGuardCard(snapshot, isDeviceOnline, isPhoneOnline, isOwner, isRefreshing, nowMs,
+            onRefreshWeather, modifier)
     }
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        if (maxWidth < 340.dp || fontScale > 1.2f) {
+        if (maxWidth < 450.dp * fontScale) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 tank(Modifier.fillMaxWidth())
                 rain(Modifier.fillMaxWidth())
             }
         } else {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                tank(Modifier.weight(1f).fillMaxHeight())
-                rain(Modifier.weight(1f).fillMaxHeight())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                tank(Modifier.weight(2f))
+                rain(Modifier.weight(3f))
             }
         }
     }
@@ -1841,17 +1491,17 @@ private fun ReservoirBentoCard(
     }
 
 
-    Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(18.dp), border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
         shadowElevation = 1.dp, modifier = modifier) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BotanicalIconTile(Icons.Outlined.WaterDrop, Modifier.size(30.dp))
                 Text("Water Tank", fontFamily = HomeInterFont, fontSize = 15.sp, lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, modifier = Modifier.weight(1f))
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
             }
             Text(sensorPercentageText(telemetry.reservoirPct, valid), fontFamily = HomeInterFont,
-                fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, maxLines = 1)
-            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(BotanicalStyle.Track)) {
+                fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))) {
                 Box(Modifier.fillMaxWidth(animatedFill).fillMaxHeight().background(liquidColor))
             }
             Surface(color = badgeBg, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1867,105 +1517,146 @@ private fun ReservoirBentoCard(
                 resSysState == "LOW_WATER" -> "Refill soon"
                 resSysState == "REFILL_CONFIRMED" -> "Water restored"
                 else -> "Water level good"
-            }, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp, color = BotanicalStyle.Muted)
+            }, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun WeatherRainBentoCard(
-    isOutdoor: Boolean,
-    isOwner: Boolean,
+internal fun RainGuardCard(
+    snapshot: LiveDeviceSnapshot,
     isDeviceOnline: Boolean,
-    status: DeviceStatus,
-    telemetry: DeviceTelemetry,
-    weather: DeviceWeather,
-    fallbackLocationName: String,
-    rainThresholdPct: Int,
+    isPhoneOnline: Boolean,
+    isOwner: Boolean,
     isRefreshing: Boolean,
+    nowMs: Long,
     onRefreshWeather: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val validForecast = com.example.smartplantcare.iot.WeatherPolicy.isFresh(weather, IotDomainLogic.estimatedServerNowMs())
-    val forecastHigh = validForecast && weather.rainProbabilityPct >= rainThresholdPct
-    val displayLocation = if (!isDeviceOnline) {
-        "--"
-    } else {
-        fallbackLocationName
-            .ifBlank { weather.locationName }
-            .ifBlank { if (isOwner) "Tap ↻ to set location" else "Waiting for Owner" }
+    val status = snapshot.status
+    val telemetry = snapshot.telemetry
+    val config = snapshot.config
+    val weather = snapshot.weather
+    val hasLiveDevice = isDeviceOnline && isPhoneOnline
+    val isOutdoor = if (hasLiveDevice) status.isOutdoor else config.mode.equals("OUTDOOR", ignoreCase = true)
+    val integrationState = IotDomainLogic.resolvedRainIntegrationState(status, telemetry, weather, config)
+    val isSuspended = status.rainSuspensionActive
+    val wet = telemetry.rainRawWet || telemetry.rainWetConfirmed
+    val forecastFresh = WeatherPolicy.isFresh(weather, nowMs)
+    val forecastExpired = weather.rainProbabilityPct in 0..100 &&
+        weather.fetchedAt > 1_700_000_000_000L && nowMs >= weather.fetchedAt &&
+        (nowMs - weather.fetchedAt >= WeatherPolicy.MAX_AGE_MS ||
+            weather.validUntil in (weather.fetchedAt + 1)..nowMs)
+    val forecastStatus = when {
+        !isPhoneOnline -> "Phone offline"
+        isRefreshing -> "Refreshing forecast"
+        forecastFresh -> null
+        forecastExpired -> "Forecast outdated"
+        hasLiveDevice && status.weatherUnavailableFault -> "Weather service unavailable"
+        else -> "Forecast unavailable"
     }
+    val location = snapshot.meta.locationName.ifBlank { weather.locationName }
+    val (sensorStatus, sensorColor) = when {
+        !hasLiveDevice -> "Offline" to HomeColors.NavInactive
+        !telemetry.rainValid -> "Unavailable" to HomeColors.AlertRed
+        wet -> "Wet" to HomeColors.WaterBlue
+        else -> "Dry" to dashboardGreen
+    }
+    val (guardStatus, guardColor) = when {
+        !isOutdoor -> "Inactive in Indoor mode" to HomeColors.NavInactive
+        !hasLiveDevice -> "Protection status offline" to HomeColors.NavInactive
+        isSuspended -> "Irrigation suspended" to HomeColors.WaterBlue
+        else -> "Protection active" to dashboardGreen
+    }
+    val protectionDetail = when {
+        !hasLiveDevice || !isOutdoor -> null
+        isSuspended && status.rainRecoveryRemainingSec > 0 -> {
+            val remaining = status.rainRecoveryRemainingSec
+            String.format(Locale.US, "Dry recovery · %02d:%02d remaining", remaining / 60, remaining % 60)
+        }
+        isSuspended -> "Resumes after 5 continuous dry minutes."
+        !telemetry.rainValid -> null
+        !forecastFresh || integrationState == "OFFLINE_FALLBACK" ->
+            if (wet) null else "Local automatic watering remains available while the sensor is dry."
+        wet && integrationState == "SPLASH_WARNING" ->
+            "Possible splash. Irrigation remains available."
+        !wet && weather.rainProbabilityPct >= config.rainThresholdPct ->
+            "High rain chance. Waiting for the sensor to detect rain."
+        else -> null
+    }
+    val fontScale = LocalDensity.current.fontScale
 
-    val isSensorWet = telemetry.rainRawWet || telemetry.rainWetConfirmed
-    val isAccidentalWet = isDeviceOnline && isSensorWet && !status.rainSuspensionActive &&
-        (telemetry.rainAccidentalWet || !forecastHigh)
-    val sensorDotColor = when {
-        !isDeviceOnline -> HomeColors.TextMuted
-        !telemetry.rainValid -> HomeColors.AlertRed
-        status.rainSuspensionActive -> HomeColors.WaterBlue
-        isAccidentalWet -> HomeColors.WarningAmber
-        telemetry.rainWetConfirmed -> HomeColors.WaterBlue
-        telemetry.rainRawWet -> HomeColors.WarningAmber
-        else -> HomeColors.SuccessGreen
-    }
-    val sensorBgColor = when {
-        !isDeviceOnline -> HomeColors.PageBg
-        !telemetry.rainValid -> HomeColors.AlertBg
-        status.rainSuspensionActive -> HomeColors.WaterBg
-        isAccidentalWet -> HomeColors.WarningBg
-        telemetry.rainWetConfirmed -> HomeColors.WaterBg
-        telemetry.rainRawWet -> HomeColors.WarningBg
-        else -> HomeColors.SoftMint
-    }
-    val sensorLabel = when {
-        !isDeviceOnline -> "Sensor unavailable"
-        !telemetry.rainValid -> "Sensor unavailable"
-        status.rainSuspensionActive -> "Wet"
-        isAccidentalWet -> "Splash detected"
-        telemetry.rainWetConfirmed -> "Wet"
-        telemetry.rainRawWet -> "Wet"
-        else -> "Dry"
-    }
-
-
-    Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(0.7.dp, BotanicalStyle.Border),
-        shadowElevation = 1.dp, modifier = modifier) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Rain Guard", fontFamily = HomeInterFont, fontSize = 15.sp, lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold, color = BotanicalStyle.Ink, modifier = Modifier.weight(1f))
-                IconButton(onClick = onRefreshWeather, enabled = !isRefreshing, modifier = Modifier.size(48.dp)) {
-                    if (isRefreshing) CircularProgressIndicator(Modifier.size(18.dp), color = BotanicalStyle.Green, strokeWidth = 2.dp)
-                    else Icon(Icons.Filled.Refresh, "Refresh Rain Forecast", Modifier.size(22.dp), tint = BotanicalStyle.Green)
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
+        modifier = modifier
+    ) {
+        BoxWithConstraints(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            val showMetricsSideBySide = maxWidth >= 280.dp * fontScale
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Cloud, null, Modifier.size(20.dp), tint = dashboardGreen)
+                    Text("Rain Guard", fontFamily = HomeInterFont, fontSize = 16.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onRefreshWeather, enabled = isPhoneOnline && !isRefreshing) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(Modifier.size(18.dp), color = dashboardGreen, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Refresh, "Refresh rain forecast", Modifier.size(22.dp))
+                        }
+                    }
                 }
-            }
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Icon(Icons.Filled.LocationOn, null, Modifier.size(15.dp), tint = BotanicalStyle.Muted)
-                Text(displayLocation, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp,
-                    color = BotanicalStyle.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            }
-            Text("Rain chance · next 3 hours", fontFamily = HomeInterFont, fontSize = 12.sp,
-                lineHeight = 17.sp, color = BotanicalStyle.Muted)
-            Text(sensorPercentageText(weather.rainProbabilityPct.toFloat(), validForecast),
-                fontFamily = HomeInterFont, fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold,
-                color = BotanicalStyle.Ink, maxLines = 1)
-            Surface(color = sensorBgColor, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Rain sensor", fontFamily = HomeInterFont, fontSize = 11.sp, lineHeight = 15.sp, color = BotanicalStyle.Muted)
-                    Text(sensorLabel, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp,
-                        fontWeight = FontWeight.SemiBold, color = if (isDeviceOnline) sensorDotColor else BotanicalStyle.Muted)
+                val forecast: @Composable (Modifier) -> Unit = { forecastModifier ->
+                    Column(forecastModifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        val forecastLabel = if (weather.windowHours in 1..24) {
+                            val hours = weather.windowHours
+                            "Rain forecast · next $hours ${if (hours == 1) "hour" else "hours"}"
+                        } else "Rain forecast"
+                        Text(forecastLabel, fontFamily = HomeInterFont, fontSize = 13.sp,
+                            lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (isPhoneOnline && forecastFresh) {
+                            Text("${weather.rainProbabilityPct}%", fontFamily = HomeInterFont,
+                                fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        if (forecastStatus != null) {
+                            Text(forecastStatus, fontFamily = HomeInterFont, fontSize = 13.sp,
+                                lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        if (location.isNotBlank() || (!forecastFresh && hasLiveDevice && !isRefreshing)) {
+                            Text(
+                                location.ifBlank { if (isOwner) "Refresh to set a location" else "Waiting for owner to set a location" },
+                                fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
+                val sensor: @Composable (Modifier) -> Unit = { sensorModifier ->
+                    Column(sensorModifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Rain sensor", fontFamily = HomeInterFont, fontSize = 13.sp,
+                            lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        DashboardStatusLine(sensorStatus, sensorColor)
+                    }
+                }
+                if (showMetricsSideBySide) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        forecast(Modifier.weight(3f))
+                        sensor(Modifier.weight(2f))
+                    }
+                } else {
+                    forecast(Modifier.fillMaxWidth())
+                    sensor(Modifier.fillMaxWidth())
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                DashboardStatusLine(guardStatus, guardColor)
+                if (protectionDetail != null) {
+                    Text(protectionDetail, fontFamily = HomeInterFont, fontSize = 13.sp,
+                        lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(2.dp))
             }
-            if (isDeviceOnline) Text(when {
-                !isOutdoor -> "Paused in Indoor mode"
-                status.rainSuspensionActive && status.rainRecoveryRemainingSec > 0 ->
-                    String.format(Locale.US, "Dry wait %02d:%02d", status.rainRecoveryRemainingSec / 60, status.rainRecoveryRemainingSec % 60)
-                status.rainSuspensionActive -> "Rain confirmed · Paused"
-                !validForecast -> "Forecast unavailable · Local auto ready"
-                isAccidentalWet -> "Splash detected · Watering ready"
-                forecastHigh -> "High forecast · Monitoring"
-                else -> "Active in Outdoor mode"
-            }, fontFamily = HomeInterFont, fontSize = 12.sp, lineHeight = 17.sp, color = BotanicalStyle.Muted)
         }
     }
 }
@@ -2062,75 +1753,29 @@ private fun HistoryRecordsEntryCard(
 // ─── Shared Helpers ──────────────────────────────────────────────────────────
 
 @Composable
-private fun SectionTitleRow(
-    title: String,
-    trailingIcon: ImageVector,
-    trailingLabel: String,
-    trailingIconTint: Color,
-    trailingFg: Color
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Box(
-            modifier = Modifier
-                .size(width = 4.dp, height = 22.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Brush.verticalGradient(listOf(BotanicalStyle.Green, HomeColors.EmeraldAccent)))
-        )
-        Spacer(Modifier.width(9.dp))
-        Text(
-            text = title,
-            fontFamily = HomeInterFont,
-            fontSize = 18.sp, lineHeight = 24.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.4).sp,
-            color = HomeColors.TextPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 8.dp)
-        )
-        val isOffline = trailingLabel.equals("Offline", ignoreCase = true)
-        val isNoInternet = trailingLabel.equals("No Internet", ignoreCase = true)
-        val statusTint = when {
-            isOffline -> HomeColors.AlertRed
-            isNoInternet -> HomeColors.WarningAmber
-            else -> trailingIconTint
+private fun DashboardSectionHeading(title: String, status: String) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val titleText: @Composable (Modifier) -> Unit = { modifier ->
+            Text(title, modifier, fontFamily = HomeInterFont, fontSize = 18.sp,
+                lineHeight = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
         }
-        Surface(
-            color = if (isOffline || isNoInternet) statusTint.copy(alpha = 0.08f) else HomeColors.SurfaceWhite,
-            shape = RoundedCornerShape(50),
-            border = BorderStroke(
-                1.dp,
-                if (isOffline || isNoInternet) statusTint.copy(alpha = 0.24f) else HomeColors.CardBorder
-            )
-        ) {
+        val statusText: @Composable () -> Unit = {
+            Text(status, fontFamily = HomeInterFont, fontSize = 13.sp,
+                lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (maxWidth >= 290.dp * fontScale) {
             Row(
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = if (isOffline || isNoInternet) Icons.Filled.CloudOff else trailingIcon,
-                    contentDescription = null,
-                    tint = statusTint,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = trailingLabel,
-                    fontFamily = HomeInterFont,
-                    fontSize = 12.5.sp, lineHeight = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isOffline || isNoInternet) statusTint else trailingFg,
-                    maxLines = 1
-                )
-                Icon(Icons.Filled.ChevronRight, null, Modifier.size(14.dp), tint = BotanicalStyle.Muted)
+                titleText(Modifier.weight(1f))
+                statusText()
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                titleText(Modifier.fillMaxWidth())
+                statusText()
             }
         }
     }

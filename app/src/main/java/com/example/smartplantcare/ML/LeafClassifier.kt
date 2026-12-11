@@ -108,15 +108,12 @@ class LeafClassifier(context: Context) {
             ImageProcessor.qualityIssue(pixels)?.let { return invalidResult(it) }
             val input = ImageProcessor.buildModelInput(pixels, rotationDegrees, inputSpec, reusableInput)
             reusableInput = input
-            val provisional = ProvisionalMode.load(appContext)
             classifyProbabilities(runInference(input), labels, contract.confidenceThresholds,
                 contract.marginThresholds, contract.acceptanceEnabled,
-                contract.probabilitySumTolerance,
-                provisional.enabled, provisional.confidenceThreshold, provisional.marginThreshold).also { result ->
+                contract.probabilitySumTolerance).also { result ->
                 if (com.example.smartplantcare.BuildConfig.DEBUG) {
                     Log.i(TAG, "model=${contract.modelId} top1=${result.top1Index} score=${result.top1Confidence} " +
-                        "margin=${result.margin} requiredConfidence=${contract.confidenceThresholds.getOrNull(result.top1Index)} " +
-                        "requiredMargin=${contract.marginThresholds.getOrNull(result.top1Index)} " +
+                        "margin=${result.margin} " +
                         "calibration=${contract.calibrationStatus} accepted=${result.isAccepted} " +
                         "provisional=${result.isProvisional} " +
                         "reason=${(result.classification as? ClassificationResult.Rejected)?.reason}")
@@ -180,10 +177,7 @@ class LeafClassifier(context: Context) {
         internal fun classifyProbabilities(
             probabilities: FloatArray, labels: Map<Int, String>,
             confidenceThresholds: FloatArray? = null, marginThresholds: FloatArray? = null,
-            acceptanceEnabled: Boolean = true, probabilitySumTolerance: Float = 0.03f,
-            provisionalEnabled: Boolean = false,
-            provisionalConfidenceThreshold: Float = ProvisionalMode.DEFAULT_CONFIDENCE,
-            provisionalMarginThreshold: Float = ProvisionalMode.DEFAULT_MARGIN
+            acceptanceEnabled: Boolean = true, probabilitySumTolerance: Float = 0.03f
         ): Result {
             if (probabilities.size != ModelConfig.NUM_CLASSES ||
                 probabilities.any { !it.isFinite() || it !in 0f..1f } ||
@@ -215,15 +209,16 @@ class LeafClassifier(context: Context) {
             val top1Confidence = probabilities[top1Index]
             val top2Confidence = probabilities[top2Index]
             val margin = top1Confidence - top2Confidence
-            val calibratedConfidence = confidenceThresholds?.get(top1Index) ?: AIConfig.DISEASE_CONFIDENCE_THRESHOLD
-            val calibratedMargin = marginThresholds?.get(top1Index) ?: AIConfig.DISEASE_MARGIN_THRESHOLD
-            // Provisional scoring only applies while the bundle has no calibrated acceptance.
-            // A validated bundle is never downgraded to a provisional estimate.
-            val provisionalActive = provisionalEnabled && !acceptanceEnabled &&
-                provisionalConfidenceThreshold.isFinite() && provisionalConfidenceThreshold in 0f..1f &&
-                provisionalMarginThreshold.isFinite() && provisionalMarginThreshold in 0f..1f
-            val confidenceThreshold = if (provisionalActive) provisionalConfidenceThreshold else calibratedConfidence
-            val marginThreshold = if (provisionalActive) provisionalMarginThreshold else calibratedMargin
+            // A calibrated bundle can require higher scores. The deployed uncalibrated
+            // bundle uses the fixed app floors and can issue provisional estimates only.
+            val confidenceThreshold = maxOf(
+                AIConfig.DISEASE_CONFIDENCE_THRESHOLD,
+                if (acceptanceEnabled) confidenceThresholds?.get(top1Index) ?: 0f else 0f
+            )
+            val marginThreshold = maxOf(
+                AIConfig.DISEASE_MARGIN_THRESHOLD,
+                if (acceptanceEnabled) marginThresholds?.get(top1Index) ?: 0f else 0f
+            )
             val classification = evaluateClassificationScores(
                 top1Index = top1Index,
                 top1ClassName = labels[top1Index],
@@ -233,8 +228,7 @@ class LeafClassifier(context: Context) {
                 margin = margin,
                 confidenceThreshold = confidenceThreshold,
                 marginThreshold = marginThreshold,
-                acceptanceEnabled = acceptanceEnabled,
-                provisionalEnabled = provisionalActive
+                acceptanceEnabled = acceptanceEnabled
             )
             val message = when (classification) {
                 is ClassificationResult.Accepted ->
@@ -243,17 +237,16 @@ class LeafClassifier(context: Context) {
                     "Provisional estimate: %s (%.1f%% model score). Not a validated diagnosis.",
                     classification.top1ClassName, top1Confidence * 100)
                 is ClassificationResult.Rejected -> when (classification.reason) {
-                    RejectedReason.LowConfidence -> if (provisionalActive) String.format(Locale.US,
+                    RejectedReason.LowConfidence -> if (!acceptanceEnabled) String.format(Locale.US,
                         "Model score: %.1f%%. The provisional (uncalibrated) cutoff is %.0f%%. This estimate is not a validated diagnosis. Retake a clear photo of one leaf.",
                         top1Confidence * 100, confidenceThreshold * 100) else String.format(Locale.US,
                         "Model score: %.1f%%. At least %.0f%% is required to confirm this result. Retake a clear photo of one leaf.",
                         top1Confidence * 100, confidenceThreshold * 100)
-                    RejectedReason.LowMargin -> if (provisionalActive) String.format(Locale.US,
+                    RejectedReason.LowMargin -> if (!acceptanceEnabled) String.format(Locale.US,
                         "The closest provisional estimates are too similar (difference %.1f percentage points; provisional cutoff %.0f). This is not a validated diagnosis. Retake a photo showing the symptoms clearly.",
                         margin * 100, marginThreshold * 100) else String.format(Locale.US,
                         "The closest results are too similar (difference %.1f percentage points; required %.0f). Retake a photo showing the symptoms clearly.",
                         margin * 100, marginThreshold * 100)
-                    RejectedReason.UncalibratedModel -> ClassificationMessages.UNCALIBRATED_MODEL
                     RejectedReason.UnknownLeaf -> ClassificationMessages.UNKNOWN_LEAF
                 }
             }
@@ -269,8 +262,7 @@ class LeafClassifier(context: Context) {
             margin: Float,
             confidenceThreshold: Float = AIConfig.DISEASE_CONFIDENCE_THRESHOLD,
             marginThreshold: Float = AIConfig.DISEASE_MARGIN_THRESHOLD,
-            acceptanceEnabled: Boolean = true,
-            provisionalEnabled: Boolean = false
+            acceptanceEnabled: Boolean = true
         ): ClassificationResult {
             val reason = when {
                 top1ClassName.isNullOrBlank() ||
@@ -278,7 +270,6 @@ class LeafClassifier(context: Context) {
                     !top1Confidence.isFinite() || top1Confidence !in 0f..1f ||
                     !top2Confidence.isFinite() || top2Confidence !in 0f..1f ||
                     !margin.isFinite() || margin !in 0f..1f -> RejectedReason.UnknownLeaf
-                !acceptanceEnabled && !provisionalEnabled -> RejectedReason.UncalibratedModel
                 !confidenceThreshold.isFinite() || confidenceThreshold !in 0f..1.1f ||
                     !marginThreshold.isFinite() || marginThreshold !in 0f..1.1f -> RejectedReason.UnknownLeaf
                 top1Confidence < confidenceThreshold -> RejectedReason.LowConfidence

@@ -51,11 +51,13 @@ class SensorWelcomeLayoutInstrumentedTest {
 
     @Test
     fun liveMissingAndWetReadingsFitCompactAndLargeTextLayouts() {
+        val now = IotDomainLogic.estimatedServerNowMs()
         val normal = LiveDeviceSnapshot("layout-fixture",
             meta = DeviceMeta(locationName = "A long garden location with several district names"),
             status = DeviceStatus(online = true, reservoirSysState = "NORMAL"),
             telemetry = DeviceTelemetry(reservoirPct = 73f, reservoirValid = true, rainValid = true),
-            weather = DeviceWeather(valid = true, rainProbabilityPct = 85))
+            weather = DeviceWeather(valid = true, rainProbabilityPct = 85, fetchedAt = now - 60_000,
+                validUntil = now + 60_000))
         val missing = normal.copy(telemetry = normal.telemetry.copy(reservoirPct = null, reservoirValid = false, rainValid = false),
             weather = normal.weather.copy(valid = false, rainProbabilityPct = -1))
         val wet = normal.copy(status = normal.status.copy(rainSuspensionActive = true, rainRecoveryRemainingSec = 299),
@@ -69,14 +71,14 @@ class SensorWelcomeLayoutInstrumentedTest {
                             MaterialTheme {
                                 Box(Modifier.width(width.dp).fillMaxSize()) {
                                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                                        ReservoirWeatherCards(fixture, true, false, false, {})
+                                        ReservoirWeatherCards(fixture, true, false, false, {}, nowMs = now)
                                     }
                                 }
                             }
                         }
                     } }
                     compose.waitForIdle()
-                    for (text in listOf("Water Tank", "Rain Guard", "Rain sensor", "73%", "85%", "Dry", "Wet", "--", "Sensor unavailable")) {
+                    for (text in listOf("Water Tank", "Rain Guard", "Rain sensor", "73%", "85%", "Dry", "Wet", "--", "Unavailable", "Irrigation suspended")) {
                         val nodes = compose.onAllNodesWithText(text, useUnmergedTree = true)
                         repeat(nodes.fetchSemanticsNodes().size) { n ->
                             val results = mutableListOf<TextLayoutResult>()
