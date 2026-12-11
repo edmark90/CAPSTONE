@@ -2178,7 +2178,7 @@ private fun SmartPlantCareBoxSection(
     } else {
         "--"
     }
-    val isAuto = snapshot?.config?.autoIrrigationEnabled ?: true
+    val isAuto = snapshot?.status?.autoIrrigationEnabled ?: false
 
     Column {
         SectionTitle("SmartPlantCare Controller")

@@ -1,6 +1,7 @@
 // Compile the production controller and SSE parser with deterministic hardware/clock adapters.
 #include "IrrigationController.h"
 #include "CommandStream.h"
+#include "AutoIrrigationSettings.h"
 #include <cassert>
 #include <iostream>
 #include <vector>
@@ -72,6 +73,71 @@ struct Rig {
 
 int main() {
   int passed = 0;
+  // Actual persisted mode survives a cold boot. Legacy/corrupt state is Manual.
+  {
+    testNvs.clear(); testNvsWritable = true;
+    RuntimeConfig cfg;
+    assert(!cfg.autoIrrigationEnabled && !AutoIrrigationSettings::load(cfg));
+    cfg.autoIrrigationEnabled = true;
+    snprintf(cfg.autoIrrigationRequestId, sizeof(cfg.autoIrrigationRequestId), "auto-request");
+    assert(AutoIrrigationSettings::save(cfg));
+    RuntimeConfig reboot;
+    assert(AutoIrrigationSettings::load(reboot) && reboot.autoIrrigationEnabled);
+    assert(std::string(reboot.autoIrrigationRequestId) == "auto-request");
+    cfg.autoIrrigationEnabled = false;
+    snprintf(cfg.autoIrrigationRequestId, sizeof(cfg.autoIrrigationRequestId), "manual-request");
+    assert(AutoIrrigationSettings::save(cfg));
+    assert(AutoIrrigationSettings::load(reboot) && !reboot.autoIrrigationEnabled);
+    assert(std::string(reboot.autoIrrigationRequestId) == "manual-request");
+    testNvsWritable = false;
+    cfg.autoIrrigationEnabled = true;
+    assert(!AutoIrrigationSettings::save(cfg));
+    assert(AutoIrrigationSettings::load(reboot) && !reboot.autoIrrigationEnabled);
+    testNvsWritable = true; testNvs["mode"] = "broken";
+    assert(!AutoIrrigationSettings::load(reboot) && !reboot.autoIrrigationEnabled);
+    ++passed;
+  }
+  // Both saved modes work offline, without a cloud round trip.
+  for (bool enabled : {false, true}) {
+    Rig rig;
+    rig.cfg.autoIrrigationEnabled = enabled;
+    assert(AutoIrrigationSettings::save(rig.cfg));
+    rig.cfg = RuntimeConfig{};
+    assert(AutoIrrigationSettings::load(rig.cfg));
+    rig.irrigation.setNetworkOnline(false);
+    testSoil[0].needsWater = true;
+    rig.advance(6000);
+    assert(pumpDurations.size() == (enabled ? 1U : 0U));
+    ++passed;
+  }
+  // Stop during Auto must not restart any dry zone, even after reboot.
+  {
+    Rig rig; rig.cfg.autoIrrigationEnabled = true;
+    for (auto& zone : testSoil) zone.needsWater = true;
+    rig.advance(2000); assert(rig.relays.isPumpOn());
+    auto stop = rig.command("auto-stop"); stop.type = CommandType::STOP_WATERING;
+    rig.send(stop);
+    assert(!rig.relays.isPumpOn() && rig.irrigation.isEmergencyStopped());
+    rig.advance(200); assert(rig.relays.activeValveZone() != CropZoneId::NONE);
+    rig.advance(400); assert(rig.relays.activeValveZone() == CropZoneId::NONE);
+    rig.advance(200000); assert(pumpDurations.size() == 1);
+    Rig reboot(false); reboot.cfg.autoIrrigationEnabled = true;
+    for (auto& zone : testSoil) zone.needsWater = true;
+    reboot.advance(200000);
+    assert(reboot.irrigation.isEmergencyStopped() && pumpDurations.empty());
+    assert(reboot.irrigation.clearEmergencyStop());
+    reboot.advance(6000); assert(pumpDurations.size() == 1);
+    ++passed;
+  }
+  // Receiving Auto OFF while opening/watering cancels only the automatic run.
+  for (uint32_t disableAt : {500U, 2000U}) {
+    Rig rig; rig.cfg.autoIrrigationEnabled = true; testSoil[0].needsWater = true;
+    rig.advance(disableAt); rig.cfg.autoIrrigationEnabled = false; rig.advance(8000);
+    assert(!rig.relays.isPumpOn());
+    assert(pumpDurations.size() == (disableAt == 500 ? 0U : 1U));
+    if (!pumpDurations.empty()) assert(pumpDurations[0] < 4000);
+    ++passed;
+  }
   for (auto duration : {4000U, 8000U, 12000U}) {
     Rig rig;
     const auto cmd = rig.command("normal", duration);

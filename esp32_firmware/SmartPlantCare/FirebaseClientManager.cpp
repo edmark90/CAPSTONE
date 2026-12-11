@@ -440,7 +440,15 @@ void FirebaseClientManager::workerLoop() {
       continue;
     }
 
-    // Publish pump/valve transitions before event, settings and history writes.
+    // Give settings a turn even when uploads are slow or the pump is active.
+    // Core 1 continues to own actuator timing and applies restrictions locally.
+    if (lastConfigPollAtMs_ == 0 ||
+        uint32_t(millis() - lastConfigPollAtMs_) >= Config::INTERVAL_CONFIG_POLL_MS) {
+      syncConfigNodeCore0(snap);
+      lastConfigPollAtMs_ = millis();
+    }
+
+    // Publish pump/valve transitions before event and history writes.
     const uint32_t telIntervalMs =
         (lastSuccessfulSyncMs_ == 0) ? 2500UL
         : (snap.actuatorBusy ? 2500UL : Config::INTERVAL_TELEMETRY_MS);
@@ -453,6 +461,7 @@ void FirebaseClientManager::workerLoop() {
       const uint32_t pubNow = millis();
       lastTelemetryAtMs_ = pubNow;
       const bool published = publishStatusAndTelemetryCore0(pubNow, snap);
+      lastTelemetryAtMs_ = millis(); // Space uploads from completion, including slow successes.
       const uint32_t elapsed = millis() - pubNow;
       if (elapsed >= 1000) {
         Serial.printf("[SYNC] Live upload ok=%d snapshotAge=%lu ms rtt=%lu ms RSSI=%d dBm\n",
@@ -520,10 +529,6 @@ void FirebaseClientManager::workerLoop() {
                  uint32_t(bgNow - lastHistoryServiceAtMs_) >= Config::INTERVAL_HISTORY_SERVICE_MS) {
         lastHistoryServiceAtMs_ = bgNow;
         serviceHistorySyncAndRetentionCore0(bgNow, snap);
-      } else if (lastConfigPollAtMs_ == 0 ||
-                 uint32_t(bgNow - lastConfigPollAtMs_) >= Config::INTERVAL_CONFIG_POLL_MS) {
-        lastConfigPollAtMs_ = bgNow;
-        syncConfigNodeCore0(snap);
       } else if (weatherRefreshRequested_ ||
                  lastWeatherPollAtMs_ == 0 ||
                  uint32_t(bgNow - lastWeatherPollAtMs_) >= Config::INTERVAL_WEATHER_POLL_MS) {
@@ -1032,6 +1037,7 @@ bool FirebaseClientManager::publishStatusAndTelemetryCore0(
   st["wifiRssi"]                 = static_cast<int>(wifiRssiShared_);
   st["mode"]                     = (snap.cfg.mode == DeviceMode::OUTDOOR) ? "OUTDOOR" : "INDOOR";
   st["autoIrrigationEnabled"]    = snap.cfg.autoIrrigationEnabled;
+  st["autoIrrigationRequestId"]  = snap.cfg.autoIrrigationRequestId;
   st["rainSuspensionActive"]     = snap.rain.rainSuspensionLatched;
   st["rainIntegrationState"]     = rainIntegrationStateString(snap.rain.integrationState);
   st["rainRecoveryRemainingSec"] = snap.rain.recoveryRemainingSec;
@@ -1436,6 +1442,9 @@ void FirebaseClientManager::syncConfigNodeCore0(const Core1ToCore0Snapshot& snap
   const char* modeStr = doc["mode"] | "OUTDOOR";
   nextCfg.mode = (strcmp(modeStr, "INDOOR") == 0) ? DeviceMode::INDOOR : DeviceMode::OUTDOOR;
   nextCfg.autoIrrigationEnabled = doc["autoIrrigationEnabled"] | nextCfg.autoIrrigationEnabled;
+  const char* autoRequestId = doc["autoIrrigationRequestId"] | "";
+  if (strlen(autoRequestId) > 36) return;
+  snprintf(nextCfg.autoIrrigationRequestId, sizeof(nextCfg.autoIrrigationRequestId), "%s", autoRequestId);
   nextCfg.rainThresholdPct      = constrain(doc["rainThresholdPct"] | nextCfg.rainThresholdPct, 10, 100);
   nextCfg.rainWetIsLow          = doc["rainWetIsLow"] | nextCfg.rainWetIsLow;
   nextCfg.wetConfirmMs          = constrain(doc["wetConfirmMs"] | nextCfg.wetConfirmMs, 5000UL, 300000UL);

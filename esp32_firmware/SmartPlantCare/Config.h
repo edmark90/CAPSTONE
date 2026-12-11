@@ -59,7 +59,7 @@ constexpr uint32_t INTERVAL_LCD_PAGE_MS     = 3500;   // 3.5 s calm LCD normal m
 // ─── Background Cloud Worker Cadences (Core 0 — Isolated from Irrigation) ────
 constexpr uint32_t INTERVAL_TELEMETRY_MS            = 3000;   // 3.0 s Firebase telemetry snapshot
 constexpr uint32_t INTERVAL_COMMAND_POLL_MS         = 2000;   // 2.0 s responsive manual/emergency poll
-constexpr uint32_t INTERVAL_CONFIG_POLL_MS          = 15000;  // 15.0 s staggered Firebase /config sync
+constexpr uint32_t INTERVAL_CONFIG_POLL_MS          = 5000;   // Settings are checked even while watering
 constexpr uint32_t INTERVAL_META_POLL_MS            = 12000;  // 12.0 s Firebase /meta sync
 constexpr uint32_t INTERVAL_WEATHER_POLL_MS         = 60000;  // 60.0 s Firebase /weather sync
 constexpr uint32_t INTERVAL_DIAGNOSTICS_MS          = 60000;  // 60.0 s heap/uptime diagnostics log

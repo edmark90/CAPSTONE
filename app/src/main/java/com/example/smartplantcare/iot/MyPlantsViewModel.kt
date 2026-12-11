@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -2082,22 +2083,34 @@ class MyPlantsViewModel(
         }
     }
 
+    private var irrigationModeJob: Job? = null
+
     fun switchAutoIrrigation(enabled: Boolean) {
+        if (irrigationModeJob?.isActive == true) return
         val st = _uiState.value
         val deviceId = st.activeDeviceId ?: return
         if (!st.activeRole.canControl) {
             showSnackbar("Viewer accounts have read-only access.")
             return
         }
-        viewModelScope.launch {
-            repository.setAutoIrrigationEnabled(deviceId, enabled)
-                .onSuccess {
-                    showSnackbar(
-                        if (enabled) "Automatic Irrigation enabled."
-                        else "Switched to Manual Irrigation mode."
-                    )
+        irrigationModeJob = viewModelScope.launch {
+            val requestId = repository.setAutoIrrigationEnabled(deviceId, enabled).getOrElse {
+                showSnackbar("Failed to update irrigation mode: ${it.localizedMessage}")
+                return@launch
+            }
+            showSnackbar("Mode requested. Waiting for plant box confirmation...")
+            val confirmed = withTimeoutOrNull(45_000L) {
+                _uiState.first { current ->
+                    current.activeDeviceId != deviceId || current.liveSnapshot?.let { snapshot ->
+                        snapshot.deviceId == deviceId && IrrigationModeSync.isConfirmed(snapshot, requestId, enabled)
+                    } == true
                 }
-                .onFailure { showSnackbar("Failed to update irrigation mode: ${it.localizedMessage}") }
+            }
+            if (_uiState.value.activeDeviceId != deviceId) return@launch
+            showSnackbar(if (confirmed != null) {
+                if (enabled) "Plant box confirmed Automatic Irrigation."
+                else "Plant box confirmed Manual Irrigation."
+            } else "Mode saved online, but plant box has not confirmed it. Check its connection before relying on this setting.")
         }
     }
 

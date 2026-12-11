@@ -71,7 +71,7 @@ void IrrigationController::begin(RelayController* relays,
     soil_->recordZoneWatered(bootInterruptedZone_, millis());
   }
   loadProcessedCommandsFromNvs();
-  state_            = faultLockoutLatched_ ? IrrigationState::FAULT_LOCKOUT : IrrigationState::SELF_TEST;
+  state_            = (faultLockoutLatched_ || emergencyStopLatched_) ? IrrigationState::FAULT_LOCKOUT : IrrigationState::SELF_TEST;
   stateEnteredAtMs_ = millis();
 }
 
@@ -201,7 +201,9 @@ void IrrigationController::serviceSafetyInterlocks(uint32_t nowMs,
   }
 
   // 3. Emergency stop or fault lockout: immediate hard OFF
-  if (emergencyStopLatched_ || faultLockoutLatched_) {
+  const bool completingUserStop = emergencyStopLatched_ && stoppingDueToAbort_ &&
+      (state_ == IrrigationState::PUMP_STOPPING || state_ == IrrigationState::CLOSING_VALVE);
+  if (faultLockoutLatched_ || (emergencyStopLatched_ && !completingUserStop)) {
     relays_->emergencyAllOff("serviceSafetyInterlocks:estopOrFault");
     updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
     state_ = IrrigationState::FAULT_LOCKOUT;
@@ -225,6 +227,11 @@ void IrrigationController::serviceSafetyInterlocks(uint32_t nowMs,
        state_ == IrrigationState::PUMP_WATERING);
 
   if (!isStartingOrWatering) return;
+
+  if (!activeRunIsManual_ && !cfg.autoIrrigationEnabled) {
+    beginSafeAbortStopSequence(nowMs, "IRRIGATION_ABORTED", "Automatic irrigation disabled");
+    return;
+  }
 
   if (activeRunIsManual_ && !pumpRanThisCycle_ &&
       (!networkOnline_ || currentWallClockEpochMs(nowMs, latestKnownEpochMs_) >= activeCommandExpiresAtMs_)) {
@@ -290,7 +297,9 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
     }
   }
 
-  if (emergencyStopLatched_ || faultLockoutLatched_) {
+  const bool completingUserStop = emergencyStopLatched_ && stoppingDueToAbort_ &&
+      (state_ == IrrigationState::PUMP_STOPPING || state_ == IrrigationState::CLOSING_VALVE);
+  if (faultLockoutLatched_ || (emergencyStopLatched_ && !completingUserStop)) {
     relays_->emergencyAllOff();
     updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
     state_ = IrrigationState::FAULT_LOCKOUT;
@@ -601,6 +610,10 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
                       lastAbortReason_);
 
         if (pumpRanThisCycle_ && activeZone_ != CropZoneId::NONE) {
+          soil_->recordZoneWatered(activeZone_, nowMs);
+          const uint8_t stoppedZone = static_cast<uint8_t>(activeZone_);
+          zoneSoaking_[stoppedZone] = true;
+          zoneSoakStartMs_[stoppedZone] = nowMs;
           enqueueIrrigationHistory(nowMs, activeZone_, activeRunIsManual_, false,
                                    lastAbortReason_, actualDurationMs);
           pumpRanThisCycle_ = false;
@@ -760,7 +773,13 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
     } else if (relays_) {
       relays_->emergencyAllOff();
     }
-    queueCommandReport(cmd.commandId, "COMPLETED", "Watering stopped immediately");
+    // A user stop must remain stopped, including when Auto is enabled or the
+    // board reboots. CLEAR_EMERGENCY is the explicit release action.
+    emergencyStopLatched_ = true;
+    const bool saved = persistStopLatch(true);
+    snprintf(lastAbortReason_, sizeof(lastAbortReason_), "%s", "Stopped by user command");
+    queueCommandReport(cmd.commandId, saved ? "COMPLETED" : "FAILED",
+                       saved ? "Watering stopped; clear lock to resume" : "Watering stopped, but stop lock could not be saved");
     return;
   }
 
@@ -929,12 +948,15 @@ void IrrigationController::triggerEmergencyStop(const char* reason) {
 }
 
 bool IrrigationController::clearEmergencyStop() {
+  // Finish the pressure-relief/close sequence before admitting another run.
+  if (isIrrigationCycleActive()) return false;
   if (relays_) {
     relays_->emergencyAllOff();
     if (!relays_->verifyHardwareConsistency()) {
       return false;
     }
   }
+  if (!persistStopLatch(false)) return false;
   updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
   gRtcIrrBreadcrumb.consecutiveResetCount = 0;
   emergencyStopLatched_ = false;
@@ -1002,6 +1024,10 @@ void IrrigationController::loadProcessedCommandsFromNvs() {
   if (!prefs.begin(CMD_DEDUPE_NVS_NS, true)) {
     return;
   }
+  emergencyStopLatched_ = prefs.getBool("userStop", false);
+  if (emergencyStopLatched_) {
+    snprintf(lastAbortReason_, sizeof(lastAbortReason_), "%s", "Stopped by user command");
+  }
   processedCmdHead_ = prefs.getUChar("head", 0) % Config::PROCESSED_CMD_RING_SIZE;
   char key[8];
   for (size_t i = 0; i < Config::PROCESSED_CMD_RING_SIZE; ++i) {
@@ -1014,6 +1040,15 @@ void IrrigationController::loadProcessedCommandsFromNvs() {
     }
   }
   prefs.end();
+}
+
+bool IrrigationController::persistStopLatch(bool stopped) {
+  Preferences prefs;
+  if (!prefs.begin(CMD_DEDUPE_NVS_NS, false)) return false;
+  const bool saved = prefs.getBool("userStop", !stopped) == stopped ||
+                     prefs.putBool("userStop", stopped) == 1;
+  prefs.end();
+  return saved;
 }
 
 bool IrrigationController::persistProcessedCommandSlot(size_t slotIdx,

@@ -119,6 +119,7 @@ class IrrigationController {
 
  private:
   void loadProcessedCommandsFromNvs();
+  bool persistStopLatch(bool stopped);
   bool persistProcessedCommandSlot(size_t slotIdx, const char* commandId, size_t nextHead);
   void updateRtcActiveBreadcrumb(bool active, CropZoneId zone, bool isManual);
   void checkRtcInterruptedBreadcrumb();

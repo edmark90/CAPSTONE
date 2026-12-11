@@ -32,6 +32,7 @@
 #include <string.h>
 #include "BuzzerManager.h"
 #include "Config.h"
+#include "AutoIrrigationSettings.h"
 #include "DiagnosticsManager.h"
 #include "EnvironmentalSensors.h"
 #include "EventNotificationManager.h"
@@ -98,7 +99,13 @@ void applyCloudConfigUpdate(const CloudConfigUpdate& cfgUpd) {
       (cfgUpd.cfg.zones[2].dryRaw != gRuntimeConfig.zones[2].dryRaw) ||
       (cfgUpd.cfg.zones[2].wetRaw != gRuntimeConfig.zones[2].wetRaw);
 
-  gRuntimeConfig = cfgUpd.cfg;
+  RuntimeConfig next = cfgUpd.cfg;
+  if (!AutoIrrigationSettings::save(next)) {
+    next.autoIrrigationEnabled = false;
+    next.autoIrrigationRequestId[0] = '\0';
+    Serial.println(F("[CONFIG] Cannot persist irrigation mode; Auto disabled, acknowledgment withheld."));
+  }
+  gRuntimeConfig = next;
   gRainWeather.setWetIsLow(gRuntimeConfig.rainWetIsLow);
   gBuzzer.setMuted(gRuntimeConfig.buzzerMuted);
   if (cfgUpd.hasPhysicalLoadsField) {
@@ -250,6 +257,13 @@ void serviceCore0InboundMailboxes(uint32_t nowMs) {
   CloudConfigUpdate cfgUpd;
   if (gFirebase.popCloudConfigUpdate(cfgUpd)) {
     if (gIrrigation.isIrrigationCycleActive()) {
+      // Auto OFF is a safety restriction, not a deferred tuning change.
+      if (!cfgUpd.cfg.autoIrrigationEnabled) {
+        gRuntimeConfig.autoIrrigationEnabled = false;
+        const bool saved = AutoIrrigationSettings::save(cfgUpd.cfg);
+        snprintf(gRuntimeConfig.autoIrrigationRequestId, sizeof(gRuntimeConfig.autoIrrigationRequestId),
+                 "%s", saved ? cfgUpd.cfg.autoIrrigationRequestId : "");
+      }
       if (cfgUpd.hasPhysicalLoadsField && !cfgUpd.physicalLoadsEnabled) {
         gRuntimeConfig.physicalLoadsEnabled = false;  // Immediate safe-stop via 25ms interlocks
       }

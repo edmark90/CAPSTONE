@@ -7,6 +7,7 @@
  */
 
 #include "ProvisioningPairingManager.h"
+#include "AutoIrrigationSettings.h"
 #include <ArduinoJson.h>
 #include <esp_system.h>
 #include <stdio.h>
@@ -191,6 +192,7 @@ void ProvisioningPairingManager::begin(RuntimeConfig& ioConfig) {
   pendingResetTargetEpoch_ = prefs_.getULong("rstEpoch", ownershipEpoch_);
 
   loadHardwareCalibration(ioConfig);
+  AutoIrrigationSettings::load(ioConfig);
 
   if (resetAckPendingToCloud_ && hasWifiCredentials()) {
     // Preserve RESET_PENDING across power loss/reboot so Core 0 completes reset ACK
@@ -1537,6 +1539,7 @@ void ProvisioningPairingManager::finalizeLocalUnclaimAndEnterSetup(
 
   bool loadsEnabled = ioConfig.physicalLoadsEnabled;
   ioConfig = RuntimeConfig();
+  AutoIrrigationSettings::save(ioConfig);
   ioConfig.physicalLoadsEnabled = loadsEnabled;
 
   if (nvsMutex_) xSemaphoreTake(nvsMutex_, portMAX_DELAY);

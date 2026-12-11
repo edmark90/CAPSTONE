@@ -1023,20 +1023,23 @@ class IotFirebaseRepository {
         }
     }
 
-    suspend fun setAutoIrrigationEnabled(deviceId: String, enabled: Boolean): Result<Unit> = runCatching {
+    suspend fun setAutoIrrigationEnabled(deviceId: String, enabled: Boolean): Result<String> = runCatching {
+        val requestId = java.util.UUID.randomUUID().toString()
+        val update = mapOf("autoIrrigationEnabled" to enabled, "autoIrrigationRequestId" to requestId)
         val restOk = runCatching {
             executeAuthenticatedRest(
-                "PUT",
-                "/devices/$deviceId/config/autoIrrigationEnabled.json",
-                enabled.toString(),
+                "PATCH",
+                "/devices/$deviceId/config.json",
+                JSONObject(update).toString(),
                 requireAuth = true
             ).code in 200..299
         }.getOrDefault(false)
         if (!restOk) {
-            rootRef.child("devices").child(deviceId).child("config").child("autoIrrigationEnabled")
-                .setValue(enabled)
+            rootRef.child("devices").child(deviceId).child("config")
+                .updateChildren(update)
                 .await()
         }
+        requestId
     }
 
     suspend fun setPhysicalLoadsEnabled(deviceId: String, enabled: Boolean): Result<Unit> = runCatching {
@@ -1232,7 +1235,7 @@ class IotFirebaseRepository {
 
         val map = mapOf(
             "mode" to if (config.mode.equals("INDOOR", true)) "INDOOR" else "OUTDOOR",
-            "autoIrrigationEnabled" to config.autoIrrigationEnabled,
+            // Auto/Manual is changed only by its dedicated, acknowledged action.
             "rainThresholdPct" to config.rainThresholdPct.coerceIn(10, 100),
             "wetConfirmMs" to config.wetConfirmMs.coerceIn(5000L, 120000L),
             "dryRecoverMs" to config.dryRecoverMs.coerceIn(30000L, 3600000L),
@@ -2274,6 +2277,7 @@ class IotFirebaseRepository {
                 put("wifiRssi", snapshot.status.wifiRssi)
                 put("mode", snapshot.status.mode)
                 put("autoIrrigationEnabled", snapshot.status.autoIrrigationEnabled)
+                put("autoIrrigationRequestId", snapshot.status.autoIrrigationRequestId)
                 put("rainSuspensionActive", snapshot.status.rainSuspensionActive)
                 put("rainIntegrationState", snapshot.status.rainIntegrationState)
                 put("rainRecoveryRemainingSec", snapshot.status.rainRecoveryRemainingSec)
@@ -2344,6 +2348,7 @@ class IotFirebaseRepository {
             put("config", JSONObject(defaultConfigMap()).apply {
                 put("mode", snapshot.config.mode)
                 put("autoIrrigationEnabled", snapshot.config.autoIrrigationEnabled)
+                put("autoIrrigationRequestId", snapshot.config.autoIrrigationRequestId)
                 put("rainThresholdPct", snapshot.config.rainThresholdPct)
                 put("wetConfirmMs", snapshot.config.wetConfirmMs)
                 put("dryRecoverMs", snapshot.config.dryRecoverMs)
@@ -2461,7 +2466,8 @@ class IotFirebaseRepository {
             ipAddress = s.child("ipAddress").asStr(""),
             wifiRssi = s.child("wifiRssi").asInt(-127),
             mode = s.child("mode").asStr("OUTDOOR"),
-            autoIrrigationEnabled = s.child("autoIrrigationEnabled").asBool(true),
+            autoIrrigationEnabled = s.child("autoIrrigationEnabled").asBool(false),
+            autoIrrigationRequestId = s.child("autoIrrigationRequestId").asStr(""),
             rainSuspensionActive = s.child("rainSuspensionActive").asBool(false),
             rainIntegrationState = s.child("rainIntegrationState").asStr(""),
             rainRecoveryRemainingSec = s.child("rainRecoveryRemainingSec").asInt(0),
@@ -2535,6 +2541,7 @@ class IotFirebaseRepository {
         val config = DeviceConfig(
             mode = c.child("mode").asStr(status.mode),
             autoIrrigationEnabled = c.child("autoIrrigationEnabled").asBool(true),
+            autoIrrigationRequestId = c.child("autoIrrigationRequestId").asStr(""),
             rainThresholdPct = c.child("rainThresholdPct").asInt(60),
             wetConfirmMs = c.child("wetConfirmMs").asLong(30000L),
             dryRecoverMs = c.child("dryRecoverMs").asLong(300000L),
@@ -2760,7 +2767,8 @@ class IotFirebaseRepository {
             ipAddress = s.str("ipAddress", ""),
             wifiRssi = s.intVal("wifiRssi", -127),
             mode = s.str("mode", "OUTDOOR"),
-            autoIrrigationEnabled = s.bool("autoIrrigationEnabled", true),
+            autoIrrigationEnabled = s.bool("autoIrrigationEnabled", false),
+            autoIrrigationRequestId = s.str("autoIrrigationRequestId", ""),
             rainSuspensionActive = s.bool("rainSuspensionActive", false),
             rainIntegrationState = s.str("rainIntegrationState", ""),
             rainRecoveryRemainingSec = s.intVal("rainRecoveryRemainingSec", 0),
@@ -2834,6 +2842,7 @@ class IotFirebaseRepository {
         val config = DeviceConfig(
             mode = c.str("mode", status.mode),
             autoIrrigationEnabled = c.bool("autoIrrigationEnabled", true),
+            autoIrrigationRequestId = c.str("autoIrrigationRequestId", ""),
             rainThresholdPct = c.intVal("rainThresholdPct", 60),
             wetConfirmMs = c.lng("wetConfirmMs", 30000L),
             dryRecoverMs = c.lng("dryRecoverMs", 300000L),

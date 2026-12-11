@@ -259,7 +259,8 @@ struct RainGateStatus {
 
 struct RuntimeConfig {
   DeviceMode     mode                      = DeviceMode::OUTDOOR;
-  bool           autoIrrigationEnabled     = true;   // true = Automatic, false = Manual Only
+  bool           autoIrrigationEnabled     = false;  // Safe until a saved/cloud mode is adopted
+  char           autoIrrigationRequestId[37] = {0}; // Echo only after durable adoption
   int            rainThresholdPct          = Config::DEFAULT_RAIN_PROB_THRESHOLD_PCT;
   bool           rainWetIsLow              = Config::RAIN_WET_IS_LOW;
   uint32_t       wetConfirmMs              = Config::DEFAULT_RAIN_WET_CONFIRM_MS;

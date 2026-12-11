@@ -114,7 +114,8 @@ data class DeviceStatus(
     val ipAddress: String = "",
     val wifiRssi: Int = -127,
     val mode: String = "OUTDOOR",
-    val autoIrrigationEnabled: Boolean = true,
+    val autoIrrigationEnabled: Boolean = false,
+    val autoIrrigationRequestId: String = "",
     val rainSuspensionActive: Boolean = false,
     val rainIntegrationState: String = "",
     val rainRecoveryRemainingSec: Int = 0,
@@ -226,6 +227,7 @@ data class CropZoneConfig(
 data class DeviceConfig(
     val mode: String = "OUTDOOR",
     val autoIrrigationEnabled: Boolean = true,
+    val autoIrrigationRequestId: String = "",
     val rainThresholdPct: Int = 60,
     val wetConfirmMs: Long = 30000L,
     val dryRecoverMs: Long = 300000L,

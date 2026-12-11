@@ -111,6 +111,7 @@ import com.example.smartplantcare.iot.DeviceStatus
 import com.example.smartplantcare.iot.DeviceTelemetry
 import com.example.smartplantcare.iot.DeviceWeather
 import com.example.smartplantcare.iot.IotDomainLogic
+import com.example.smartplantcare.iot.IrrigationModeSync
 import com.example.smartplantcare.iot.LiveDeviceSnapshot
 import com.example.smartplantcare.iot.MyPlantsSubPage
 import com.example.smartplantcare.iot.MyPlantsUiState
@@ -176,7 +177,8 @@ internal fun MyPlantsDashboardScreen(
     val weather = snapshot.weather
     val config = snapshot.config
     val isOutdoor = config.mode.equals("OUTDOOR", ignoreCase = true)
-    val isAutoIrrigation = config.autoIrrigationEnabled
+    val isAutoIrrigation = status.autoIrrigationEnabled
+    val irrigationModePending = IrrigationModeSync.isPending(snapshot)
     val hasCriticalAlert = snapshot.events.take(5).any { it.severity.equals("critical", true) }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -541,6 +543,7 @@ internal fun MyPlantsDashboardScreen(
 
             // 5. Side-by-Side 2-Column Horizontal Smart Control Tiles (matching reference image)
             item(key = "smart_controls_bento") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmartControlTilesRow(
                     isAutoIrrigation = isAutoIrrigation,
                     isOutdoor = isOutdoor,
@@ -548,6 +551,16 @@ internal fun MyPlantsDashboardScreen(
                     onToggleAutoIrrigation = { onSwitchAutoIrrigation(!isAutoIrrigation) },
                     onToggleOutdoor = { onSwitchMode(if (isOutdoor) "INDOOR" else "OUTDOOR") }
                 )
+                if (irrigationModePending) {
+                    Text(
+                        text = "${if (config.autoIrrigationEnabled) "Automatic" else "Manual"} mode requested. Waiting for plant box confirmation.",
+                        fontFamily = HomeInterFont,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = HomeColors.TextSecondary
+                    )
+                }
+                }
             }
 
             // 6. Crop Zones Section (Header + Sleek Horizontal Zone Cards matching image)
@@ -1001,7 +1014,7 @@ private fun EmergencyLockoutCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Clear Fault",
+                            text = "Clear Lock",
                             fontFamily = HomeInterFont,
                             fontSize = 13.sp, lineHeight = 18.sp,
                             fontWeight = FontWeight.Bold,
