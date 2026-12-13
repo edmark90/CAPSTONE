@@ -59,6 +59,7 @@ struct Core1ToCore0Snapshot {
   CropZoneId         reportedZone              = CropZoneId::NONE;
   bool               pumpOn                    = false;
   IrrigationState    irrState                  = IrrigationState::BOOT_SAFE;
+  uint32_t           soakRemainingMs[3]        = {0, 0, 0};
   uint32_t           activePumpElapsedSec      = 0;
   uint32_t           activePumpRemainingSec    = 0;
   uint32_t           activeTargetDurationSec   = 0;

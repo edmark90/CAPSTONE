@@ -90,6 +90,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.smartplantcare.iot.CropZoneConfig
@@ -499,8 +502,9 @@ internal fun MyPlantsDashboardScreen(
                                 else -> baseLockReason
                             }
                             val isZoneWatering = isDeviceOnline && IotDomainLogic.isHardwareWateringZone(snapshot, zone.slug)
-                            val isZoneSoaking = isDeviceOnline && status.isInSoakSettle && status.activeValve == zone.slug
-                            val isZoneStarting = isDeviceOnline && !isZoneWatering && uiState.pendingWaterCrop == zone.slug &&
+                            val isZoneSoaking = isDeviceOnline && isPhoneOnline &&
+                                status.isCropSoaking(zone.slug, IotDomainLogic.estimatedServerNowMs(nowMs))
+                            val isZoneStarting = isDeviceOnline && !isZoneWatering && !isZoneSoaking && uiState.pendingWaterCrop == zone.slug &&
                                 uiState.pendingCommandPhase != PendingCommandPhase.EXECUTING
                             val zoneCommandPhase = if (uiState.pendingWaterCrop == zone.slug) {
                                 uiState.pendingCommandPhase
@@ -528,6 +532,7 @@ internal fun MyPlantsDashboardScreen(
                                 isAutoIrrigation = isAutoIrrigation,
                                 isWateringThisZone = isZoneWatering,
                                 isSoakingThisZone = isZoneSoaking,
+                                soakEndsAtMs = status.cropSoakEndsAtMs(zone.slug),
                                 isStartingThisZone = isZoneStarting,
                                 pendingCommandPhase = zoneCommandPhase,
                                 selectedPulseSec = uiState.selectedPulseSecByCrop[zone.slug] ?: 4,
@@ -1028,7 +1033,8 @@ internal fun ProCropZoneCard(
     isBusy: Boolean,
     onSelectPulseSec: (Int) -> Unit,
     onWaterClick: () -> Unit,
-    onStopClick: () -> Unit
+    onStopClick: () -> Unit,
+    soakEndsAtMs: Long? = null
 ) {
     val moisture = zone.pct?.takeIf { isDeviceOnline && zone.valid && it in 0f..100f }
     val progress by animateFloatAsState(
@@ -1045,7 +1051,6 @@ internal fun ProCropZoneCard(
     val (zoneStatus, statusColor) = when {
         !isDeviceOnline -> null to HomeColors.NavInactive
         commandInProgress -> commandLabel to HomeColors.WaterBlue
-        isSoakingThisZone -> "Soaking" to dashboardGreen
         !cropConfig.enabled -> "Disabled" to HomeColors.NavInactive
         moisture == null -> null to HomeColors.NavInactive
         zone.needsWater -> "Needs water" to HomeColors.WarningAmber
@@ -1095,7 +1100,11 @@ internal fun ProCropZoneCard(
                             fontWeight = FontWeight.Bold,
                             color = colors.onSurface
                         )
-                        if (zoneStatus != null) DashboardStatusLine(zoneStatus, statusColor)
+                        if (isDeviceOnline && isSoakingThisZone && !commandInProgress) {
+                            CropSoakingStatus(soakEndsAtMs)
+                        } else if (zoneStatus != null) {
+                            DashboardStatusLine(zoneStatus, statusColor)
+                        }
                     }
                 }
             }
@@ -1232,6 +1241,42 @@ internal fun ProCropZoneCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CropSoakingStatus(endsAtMs: Long?) {
+    if (endsAtMs == null) {
+        DashboardStatusLine("Soaking", dashboardGreen)
+        return
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var seconds by remember(endsAtMs) {
+        mutableLongStateOf(((endsAtMs - IotDomainLogic.estimatedServerNowMs()).coerceAtLeast(0L) + 999) / 1000)
+    }
+    LaunchedEffect(endsAtMs, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val remainingMs = endsAtMs - IotDomainLogic.estimatedServerNowMs()
+                seconds = (remainingMs.coerceAtLeast(0L) + 999) / 1000
+                if (remainingMs <= 0L) break
+                delay((remainingMs - 1) % 1000 + 1)
+            }
+        }
+    }
+    DashboardStatusLine("Soaking", dashboardGreen)
+    if (seconds > 0L) {
+        Text(
+            String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60),
+            fontFamily = HomeInterFont,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 13.dp)
+        )
     }
 }
 

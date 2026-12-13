@@ -9,7 +9,7 @@
 
 namespace {
 constexpr const char* CMD_DEDUPE_NVS_NS = "spc_cmds";
-constexpr uint32_t    IRR_RTC_MAGIC     = 0x49525233UL;
+constexpr uint32_t    IRR_RTC_MAGIC     = 0x49525234UL;
 
 struct RtcActiveWateringBreadcrumb {
   uint32_t magic;
@@ -17,6 +17,9 @@ struct RtcActiveWateringBreadcrumb {
   bool     wasManual;
   uint8_t  zoneIdx;
   uint8_t  consecutiveResetCount;
+  bool     unknownSoaksAtBoot;
+  // Zero means idle. One retains a known soak whose epoch clock was unavailable.
+  uint64_t soakUntilEpochMs[3];
 };
 
 RTC_NOINIT_ATTR RtcActiveWateringBreadcrumb gRtcIrrBreadcrumb;
@@ -53,7 +56,8 @@ void IrrigationController::begin(RelayController* relays,
                                  ReservoirManager* reservoir,
                                  RainWeatherManager* rainWeather,
                                  BuzzerManager* buzzer,
-                                 EventNotificationManager* events) {
+                                 EventNotificationManager* events,
+                                 OwnershipState bootOwnership) {
   relays_      = relays;
   soil_        = soil;
   reservoir_   = reservoir;
@@ -64,12 +68,36 @@ void IrrigationController::begin(RelayController* relays,
   if (relays_) {
     relays_->emergencyAllOff();
   }
+  const uint32_t nowMs = millis();
+  const bool retained = esp_reset_reason() != ESP_RST_POWERON &&
+                        gRtcIrrBreadcrumb.magic == IRR_RTC_MAGIC;
   checkRtcInterruptedBreadcrumb();
-  updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
-  if (bootInterruptedWatering_ && bootInterruptedZone_ != CropZoneId::NONE && soil_) {
-    // Prevent rapid brownout-reset relay cycling (3.5s after reboot) by applying zone cooldown
-    soil_->recordZoneWatered(bootInterruptedZone_, millis());
+  unknownSoaksAtBoot_ = bootOwnership == OwnershipState::OWNED &&
+                        (!retained || gRtcIrrBreadcrumb.unknownSoaksAtBoot);
+  gRtcIrrBreadcrumb.unknownSoaksAtBoot = unknownSoaksAtBoot_;
+  if (!retained) {
+    memset(gRtcIrrBreadcrumb.soakUntilEpochMs, 0, sizeof(gRtcIrrBreadcrumb.soakUntilEpochMs));
+  } else {
+    const uint64_t epochNow = currentWallClockEpochMs(nowMs, 0);
+    for (uint8_t i = 0; i < 3; ++i) {
+      const uint64_t deadline = gRtcIrrBreadcrumb.soakUntilEpochMs[i];
+      if (deadline == 0) continue;
+      if (deadline == 1 || epochNow == 0) {
+        startZoneSoak(static_cast<CropZoneId>(i), nowMs);
+      } else if (deadline > epochNow) {
+        zoneSoakStartMs_[i] = nowMs;
+        const uint64_t remaining = deadline - epochNow;
+        zoneSoakDurationMs_[i] = remaining < Config::ZONE_SOAK_MS
+            ? static_cast<uint32_t>(remaining) : Config::ZONE_SOAK_MS;
+      } else {
+        gRtcIrrBreadcrumb.soakUntilEpochMs[i] = 0;
+      }
+    }
   }
+  if (bootInterruptedWatering_) {
+    startZoneSoak(bootInterruptedZone_, nowMs);
+  }
+  updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
   loadProcessedCommandsFromNvs();
   state_            = (faultLockoutLatched_ || emergencyStopLatched_) ? IrrigationState::FAULT_LOCKOUT : IrrigationState::SELF_TEST;
   stateEnteredAtMs_ = millis();
@@ -290,11 +318,17 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
                                                OwnershipState ownershipState) {
   if (!relays_ || !soil_ || !reservoir_ || !rainWeather_) return;
 
-  // Expire completed per-zone soaking timers independently
   for (uint8_t i = 0; i < 3; ++i) {
-    if (zoneSoaking_[i] && uint32_t(nowMs - zoneSoakStartMs_[i]) >= cfg.zones[i].soakSettleMs) {
-      zoneSoaking_[i] = false;
+    if (zoneSoakDurationMs_[i] &&
+        zoneSoakRemainingMs(static_cast<CropZoneId>(i), nowMs) == 0) {
+      zoneSoakDurationMs_[i] = 0;
+      gRtcIrrBreadcrumb.soakUntilEpochMs[i] = 0;
     }
+  }
+  // After power loss, the box cannot know which crops were still soaking.
+  if (unknownSoaksAtBoot_ && nowMs >= Config::ZONE_SOAK_MS) {
+    unknownSoaksAtBoot_ = false;
+    gRtcIrrBreadcrumb.unknownSoaksAtBoot = false;
   }
 
   const bool completingUserStop = emergencyStopLatched_ && stoppingDueToAbort_ &&
@@ -375,7 +409,8 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
         break;
       }
 
-      if (!cfg.autoIrrigationEnabled) {
+      if (!cfg.autoIrrigationEnabled || unknownSoaksAtBoot_ ||
+          uint32_t(nowMs - lastActuatorOffAtMs_) < CommandProtocol::MIN_RELAY_REST_MS) {
         break;
       }
 
@@ -584,7 +619,6 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
       if (uint32_t(curMs - stateEnteredAtMs_) >= Config::PUMP_STOP_SETTLE_MS) {
         relays_->closeAllValves("advanceStateMachine:PUMP_STOPPING");
         lastActuatorOffAtMs_ = curMs;
-        updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
         state_            = IrrigationState::CLOSING_VALVE;
         stateEnteredAtMs_ = curMs;
       }
@@ -599,6 +633,8 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
       const uint32_t actualDurationMs =
           (pumpRanThisCycle_ && signedDur > 0) ? static_cast<uint32_t>(signedDur) : 0UL;
       pumpStopRecorded_ = false;
+      if (pumpRanThisCycle_) startZoneSoak(activeZone_, nowMs);
+      updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
       gRtcIrrBreadcrumb.consecutiveResetCount = 0;
 
       if (stoppingDueToAbort_) {
@@ -610,10 +646,6 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
                       lastAbortReason_);
 
         if (pumpRanThisCycle_ && activeZone_ != CropZoneId::NONE) {
-          soil_->recordZoneWatered(activeZone_, nowMs);
-          const uint8_t stoppedZone = static_cast<uint8_t>(activeZone_);
-          zoneSoaking_[stoppedZone] = true;
-          zoneSoakStartMs_[stoppedZone] = nowMs;
           enqueueIrrigationHistory(nowMs, activeZone_, activeRunIsManual_, false,
                                    lastAbortReason_, actualDurationMs);
           pumpRanThisCycle_ = false;
@@ -645,10 +677,7 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
         break;
       }
 
-      // Normal completion path
-      soil_->recordZoneWatered(activeZone_, nowMs);
-
-      Serial.printf("[IRRIG] COMPLETED %s: plant=%s cmdId=%s elapsed=%lu ms reason='%s' -> SOAK_SETTLE\n",
+      Serial.printf("[IRRIG] COMPLETED %s: plant=%s cmdId=%s elapsed=%lu ms reason='%s' -> crop soak\n",
                     activeRunIsManual_ ? "MANUAL" : "AUTO",
                     cropZoneDisplayName(activeZone_),
                     activeRunIsManual_ ? activeCommandId_ : "AUTO",
@@ -688,31 +717,11 @@ void IrrigationController::advanceStateMachine(uint32_t nowMs,
                               cropZoneSlug(activeZone_));
       }
 
-      const uint8_t zIdx = static_cast<uint8_t>(activeZone_);
-      if (zIdx < 3) {
-        zoneSoaking_[zIdx]     = true;
-        zoneSoakStartMs_[zIdx] = nowMs;
-      }
-
-      state_            = IrrigationState::SOAK_SETTLE;
+      activeZone_        = CropZoneId::NONE;
+      activeRunIsManual_ = false;
+      activeCommandId_[0] = '\0';
+      state_            = determineIdleOrRestrictedState(nowMs, cfg, ownershipState);
       stateEnteredAtMs_ = nowMs;
-      break;
-    }
-
-    case IrrigationState::SOAK_SETTLE: {
-      const uint8_t  zIdx   = static_cast<uint8_t>(activeZone_);
-      const uint32_t soakMs = (zIdx < 3) ? cfg.zones[zIdx].soakSettleMs
-                                         : Config::DEFAULT_SOAK_SETTLE_MS;
-      if (uint32_t(nowMs - stateEnteredAtMs_) >= soakMs) {
-        if (zIdx < 3) {
-          zoneSoaking_[zIdx] = false;
-        }
-        activeZone_         = CropZoneId::NONE;
-        activeRunIsManual_  = false;
-        activeCommandId_[0] = '\0';
-        state_              = determineIdleOrRestrictedState(nowMs, cfg, ownershipState);
-        stateEnteredAtMs_   = nowMs;
-      }
       break;
     }
 
@@ -883,9 +892,7 @@ void IrrigationController::handleCommand(const CommandRequest& cmd,
     return;
   }
 
-  // Per-plant soaking guard (other dry plants remain eligible during SOAK_SETTLE)
-  if ((state_ == IrrigationState::SOAK_SETTLE && activeZone_ == cmd.crop) ||
-      isZoneSoaking(cmd.crop, nowMs, cfg)) {
+  if (zoneSoakRemainingMs(cmd.crop, nowMs) > 0) {
     Serial.printf("[IRRIG] REJECTED cmd=%s: %s soil is soaking\n",
                   cmd.commandId, cropZoneDisplayName(cmd.crop));
     queueCommandReport(cmd.commandId, "FAILED", "Soaking in progress: soil absorbing water");
@@ -991,13 +998,22 @@ uint32_t IrrigationController::activePumpRemainingSec(uint32_t nowMs) const {
   return (currentTargetDurationMs_ - elapsedMs + 999UL) / 1000UL;
 }
 
-bool IrrigationController::isZoneSoaking(CropZoneId zone,
-                                         uint32_t nowMs,
-                                         const RuntimeConfig& cfg) const {
-  const uint8_t zIdx = static_cast<uint8_t>(zone);
-  if (zIdx >= 3) return false;
-  if (!zoneSoaking_[zIdx]) return false;
-  return uint32_t(nowMs - zoneSoakStartMs_[zIdx]) < cfg.zones[zIdx].soakSettleMs;
+void IrrigationController::startZoneSoak(CropZoneId zone, uint32_t nowMs) {
+  const uint8_t idx = static_cast<uint8_t>(zone);
+  if (idx >= 3) return;
+  zoneSoakStartMs_[idx] = nowMs;
+  zoneSoakDurationMs_[idx] = Config::ZONE_SOAK_MS;
+  const uint64_t epochNow = currentWallClockEpochMs(nowMs, 0);
+  gRtcIrrBreadcrumb.soakUntilEpochMs[idx] = epochNow ? epochNow + Config::ZONE_SOAK_MS : 1;
+}
+
+uint32_t IrrigationController::zoneSoakRemainingMs(CropZoneId zone, uint32_t nowMs) const {
+  const uint8_t idx = static_cast<uint8_t>(zone);
+  if (idx >= 3 || zoneSoakDurationMs_[idx] == 0) return 0;
+  const int32_t elapsed = static_cast<int32_t>(nowMs - zoneSoakStartMs_[idx]);
+  if (elapsed <= 0) return zoneSoakDurationMs_[idx];
+  return static_cast<uint32_t>(elapsed) < zoneSoakDurationMs_[idx]
+      ? zoneSoakDurationMs_[idx] - static_cast<uint32_t>(elapsed) : 0;
 }
 
 bool IrrigationController::peekPendingCommandReport(CommandExecutionReport& outReport) const {
@@ -1065,6 +1081,10 @@ bool IrrigationController::persistProcessedCommandSlot(size_t slotIdx,
 }
 
 void IrrigationController::clearProcessedCommandsForReset() {
+  memset(zoneSoakDurationMs_, 0, sizeof(zoneSoakDurationMs_));
+  memset(gRtcIrrBreadcrumb.soakUntilEpochMs, 0, sizeof(gRtcIrrBreadcrumb.soakUntilEpochMs));
+  unknownSoaksAtBoot_ = false;
+  gRtcIrrBreadcrumb.unknownSoaksAtBoot = false;
   for (size_t i = 0; i < Config::PROCESSED_CMD_RING_SIZE; ++i) {
     processedCmdIds_[i][0] = '\0';
   }
@@ -1161,6 +1181,7 @@ void IrrigationController::abortActiveCycleHard(uint32_t nowMs,
   if (relays_) {
     relays_->emergencyAllOff("abortActiveCycleHard");
   }
+  if (pumpRanThisCycle_) startZoneSoak(activeZone_, nowMs);
   updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
   lastActuatorOffAtMs_ = nowMs;
 
@@ -1222,7 +1243,8 @@ void IrrigationController::beginSafeAbortStopSequence(uint32_t nowMs,
   // If pump hasn't energized yet, close valve immediately without needing pressure rundown
   if (!relays_ || !relays_->isPumpOn()) {
     if (relays_) relays_->closeAllValves("beginSafeAbortStopSequence:prePump");
-    updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
+    if (!pumpRanThisCycle_) updateRtcActiveBreadcrumb(false, CropZoneId::NONE, false);
+    lastActuatorOffAtMs_ = nowMs;
     stoppingDueToAbort_ = true;
     state_              = IrrigationState::CLOSING_VALVE;
     stateEnteredAtMs_   = nowMs;
@@ -1321,13 +1343,7 @@ bool IrrigationController::isZoneEligibleForAuto(CropZoneId zone,
   if (!zcfg.enabled) return false;
   if (!zst.valid || !isfinite(zst.moisturePct)) return false;
   if (!zst.needsWater || zst.moisturePct >= zcfg.stopThresholdPct) return false;
-  if (isZoneSoaking(zone, nowMs, cfg)) return false;
-
-  if (zst.lastWateredAtMs != 0 &&
-      uint32_t(nowMs - zst.lastWateredAtMs) < zcfg.cooldownMs) {
-    return false;
-  }
-  return true;
+  return zoneSoakRemainingMs(zone, nowMs) == 0;
 }
 
 CropZoneId IrrigationController::selectNextEligibleZoneRoundRobin(

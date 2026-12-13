@@ -556,9 +556,7 @@ private fun HomeCropZonesSection(
                 val isWatering = isDeviceOnline &&
                     snapshot.status.isActivelyIrrigating &&
                     snapshot.status.activeValve.equals(zone.slug, ignoreCase = true)
-                val isSoaking = isDeviceOnline &&
-                    snapshot.status.isInSoakSettle &&
-                    snapshot.status.activeValve.equals(zone.slug, ignoreCase = true)
+                val isSoaking = isDeviceOnline && snapshot.status.isCropSoaking(zone.slug)
 
                 CropZoneHorizontalCard(
                     zone = zone,

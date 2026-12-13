@@ -21,7 +21,6 @@ class SoilMoistureManager {
   const SoilZoneStatus& zoneStatus(CropZoneId zone) const;
   const SoilZoneStatus* allStatuses() const { return zones_; }
 
-  void recordZoneWatered(CropZoneId zone, uint32_t nowMs);
 
  private:
   void sampleSingleZone(uint8_t idx,

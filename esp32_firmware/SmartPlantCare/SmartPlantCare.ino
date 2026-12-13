@@ -165,6 +165,9 @@ void buildCore1Snapshot(uint32_t nowMs, Core1ToCore0Snapshot& outSnap) {
                              : gIrrigation.activeZone();
   outSnap.pumpOn                  = gRelays.isPumpOn();
   outSnap.irrState                = curIrrState;
+  for (uint8_t i = 0; i < 3; ++i) {
+    outSnap.soakRemainingMs[i] = gIrrigation.zoneSoakRemainingMs(static_cast<CropZoneId>(i), nowMs);
+  }
   outSnap.activePumpElapsedSec    = gIrrigation.activePumpElapsedSec(nowMs);
   outSnap.activePumpRemainingSec  = gIrrigation.activePumpRemainingSec(nowMs);
   outSnap.activeTargetDurationSec = gIrrigation.activeTargetDurationSec();
@@ -354,7 +357,8 @@ void setup() {
   gReservoir.begin();
 
   // 6. Initialize Irrigation Controller & Diagnostics
-  gIrrigation.begin(&gRelays, &gSoil, &gReservoir, &gRainWeather, &gBuzzer, &gEvents);
+  gIrrigation.begin(&gRelays, &gSoil, &gReservoir, &gRainWeather, &gBuzzer, &gEvents,
+                    gProvisioning.ownershipState());
   gIrrigation.setBootId(gProvisioning.bootId());
   gDiagnostics.begin();
 

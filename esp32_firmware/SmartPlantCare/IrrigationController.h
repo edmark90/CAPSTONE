@@ -40,7 +40,8 @@ class IrrigationController {
              ReservoirManager* reservoir,
              RainWeatherManager* rainWeather,
              BuzzerManager* buzzer,
-             EventNotificationManager* events);
+             EventNotificationManager* events,
+             OwnershipState bootOwnership);
 
   // Fast 25ms safety check — preempts everything on emergency/fault/reservoir/rain/runtime
   void serviceSafetyInterlocks(uint32_t nowMs,
@@ -83,7 +84,7 @@ class IrrigationController {
     muteBuzzerRequested_ = false;
     return v;
   }
-  bool            isZoneSoaking(CropZoneId zone, uint32_t nowMs, const RuntimeConfig& cfg) const;
+  uint32_t        zoneSoakRemainingMs(CropZoneId zone, uint32_t nowMs) const;
   const char*     lastAbortReason() const { return lastAbortReason_; }
   uint32_t        activePumpElapsedSec(uint32_t nowMs) const;
   uint32_t        activePumpRemainingSec(uint32_t nowMs) const;
@@ -123,6 +124,7 @@ class IrrigationController {
   bool persistProcessedCommandSlot(size_t slotIdx, const char* commandId, size_t nextHead);
   void updateRtcActiveBreadcrumb(bool active, CropZoneId zone, bool isManual);
   void checkRtcInterruptedBreadcrumb();
+  void startZoneSoak(CropZoneId zone, uint32_t nowMs);
   void enqueueIrrigationHistory(uint32_t nowMs,
                                 CropZoneId zone,
                                 bool isManual,
@@ -175,8 +177,9 @@ class IrrigationController {
   bool                      pumpStopRecorded_         = false;
   bool                      muteBuzzerRequested_      = false;
   uint32_t                  currentTargetDurationMs_  = Config::DEFAULT_WATER_PULSE_MS;
-  bool                      zoneSoaking_[3]           = {false, false, false};
+  uint32_t                  zoneSoakDurationMs_[3]    = {0, 0, 0};
   uint32_t                  zoneSoakStartMs_[3]       = {0, 0, 0};
+  bool                      unknownSoaksAtBoot_       = false;
 
   bool                      emergencyStopLatched_     = false;
   bool                      faultLockoutLatched_      = false;

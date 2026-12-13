@@ -131,7 +131,6 @@ enum class IrrigationState : uint8_t {
   PUMP_WATERING          = 5,
   PUMP_STOPPING          = 6,
   CLOSING_VALVE          = 7,
-  SOAK_SETTLE            = 8,
   SUSPENDED_RAIN         = 9,
   FAULT_LOCKOUT          = 10,
   WAITING_FOR_REFILL     = 11
@@ -147,7 +146,6 @@ inline const char* irrigationStateString(IrrigationState st) {
     case IrrigationState::PUMP_WATERING:          return "WATERING";
     case IrrigationState::PUMP_STOPPING:          return "STOP_PUMP";
     case IrrigationState::CLOSING_VALVE:          return "CLOSE_VALVE";
-    case IrrigationState::SOAK_SETTLE:            return "SOAK_WAIT";
     case IrrigationState::SUSPENDED_RAIN:         return "RAIN_PAUSED";
     case IrrigationState::FAULT_LOCKOUT:          return "FAULT_LOCK";
     case IrrigationState::WAITING_FOR_REFILL:     return "WAIT_REFILL";
@@ -196,8 +194,6 @@ struct SoilZoneConfig {
   float    stopThresholdPct  = 55.0f;
   uint32_t pulseDurationMs   = Config::DEFAULT_WATER_PULSE_MS;
   uint32_t maxPumpOnMs       = Config::DEFAULT_MAX_ZONE_PUMP_ON_MS;
-  uint32_t soakSettleMs      = Config::DEFAULT_SOAK_SETTLE_MS;
-  uint32_t cooldownMs        = Config::DEFAULT_ZONE_COOLDOWN_MS;
 };
 
 struct SoilZoneStatus {
@@ -206,7 +202,6 @@ struct SoilZoneStatus {
   bool     valid             = false;
   bool     needsWater        = false;
   uint32_t sampledAtMs       = 0;
-  uint32_t lastWateredAtMs   = 0;
   uint8_t  faultStreak       = 0;
   uint8_t  aboveStopStreak   = 0;
 };

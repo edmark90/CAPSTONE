@@ -1,12 +1,51 @@
 package com.example.smartplantcare.iot
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class IotDomainLogicTest {
+
+    @Test
+    fun cropSoakingUsesPerZoneHardwareTimingAndExpiresIndependently() {
+        val reportedAt = 1_800_000_000_000L
+        val status = DeviceStatus(
+            lastSeenAt = reportedAt,
+            activeValve = "eggplant",
+            irrigationState = "WATERING",
+            soakEndsAtMs = mapOf(
+                "tomato" to reportedAt + 180_000L,
+                "chili" to reportedAt + 120_000L,
+                "eggplant" to 0L
+            )
+        )
+
+        assertEquals(reportedAt + 180_000L, status.cropSoakEndsAtMs("tomato"))
+        assertTrue(status.isCropSoaking("tomato", reportedAt + 179_999L))
+        assertFalse(status.isCropSoaking("tomato", reportedAt + 180_000L))
+        assertFalse(status.isCropSoaking("chili", reportedAt + 120_000L))
+        assertFalse(status.isCropSoaking("eggplant", reportedAt))
+        assertNull(status.cropSoakEndsAtMs("eggplant"))
+    }
+
+    @Test
+    fun clockBootstrapReportsSoakingWithoutADeadline() {
+        val booting = DeviceStatus(soakEndsAtMs = mapOf("tomato" to 1L, "chili" to 0L))
+        assertTrue(booting.isCropSoaking("tomato"))
+        assertNull(booting.cropSoakEndsAtMs("tomato"))
+        assertFalse(booting.isCropSoaking("chili"))
+    }
+
+    @Test
+    fun legacyFirmwareReportsSoakingWithoutACountdown() {
+        val legacy = DeviceStatus(irrigationState = "SOAK_WAIT", activeValve = "tomato")
+        assertTrue(legacy.isCropSoaking("tomato"))
+        assertNull(legacy.cropSoakEndsAtMs("tomato"))
+        assertFalse(legacy.isCropSoaking("chili"))
+    }
 
     @Test
     fun parseNearbyEspDevices_filtersOnlySpcSetupPrefix_andSortsByRssi() {

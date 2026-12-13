@@ -2484,6 +2484,9 @@ class IotFirebaseRepository {
             activePumpElapsedSec = s.child("activePumpElapsedSec").asInt(0),
             activePumpRemainingSec = s.child("activePumpRemainingSec").asInt(0),
             activeTargetDurationSec = s.child("activeTargetDurationSec").asInt(4),
+            soakEndsAtMs = s.child("soakEndsAtMs").children.mapNotNull { crop ->
+                crop.key?.let { it to crop.asLong(0L) }
+            }.toMap(),
             activeRunIsManual = s.child("activeRunIsManual").asBool(false),
             activeCommandId = s.child("activeCommandId").asStr(""),
             lastAbortReason = s.child("lastAbortReason").asStr("NONE"),
@@ -2785,6 +2788,9 @@ class IotFirebaseRepository {
             activePumpElapsedSec = s.intVal("activePumpElapsedSec", 0),
             activePumpRemainingSec = s.intVal("activePumpRemainingSec", 0),
             activeTargetDurationSec = s.intVal("activeTargetDurationSec", 4),
+            soakEndsAtMs = s?.optJSONObject("soakEndsAtMs")?.let { soak ->
+                soak.keys().asSequence().associateWith { soak.optLong(it) }
+            }.orEmpty(),
             activeRunIsManual = s.bool("activeRunIsManual", false),
             activeCommandId = s.str("activeCommandId", ""),
             lastAbortReason = s.str("lastAbortReason", "NONE"),

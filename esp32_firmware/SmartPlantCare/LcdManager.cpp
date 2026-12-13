@@ -19,8 +19,11 @@ void formatSoilPctShort(char out[5], const SoilZoneStatus& zone) {
 const char* systemReadyLabel(const RuntimeConfig& cfg,
                              const ReservoirReading& reservoir,
                              const RainGateStatus& rain,
-                             const IrrigationController& irrigation) {
-  if (irrigation.state() == IrrigationState::SOAK_SETTLE) return "Soaking";
+                             const IrrigationController& irrigation,
+                             uint32_t nowMs) {
+  for (uint8_t i = 0; i < 3; ++i) {
+    if (irrigation.zoneSoakRemainingMs(static_cast<CropZoneId>(i), nowMs) > 0) return "Soaking";
+  }
   if (rain.integrationState == RainIntegrationState::RAIN_MONITORING) return "Rain Watch";
   if (rain.integrationState == RainIntegrationState::SPLASH_WARNING) return "Check Rain";
   if (reservoir.state == ReservoirLevelState::LOW_WATER) return "Low Water";
@@ -264,7 +267,7 @@ void LcdManager::update(uint32_t nowMs,
   }
 
   if (currentPage_ == 0) {
-    buildClimateOverviewScreen(nextLines, cfg, env, reservoir, rain, irrigation);
+    buildClimateOverviewScreen(nextLines, cfg, env, reservoir, rain, irrigation, nowMs);
   } else if (currentPage_ == 1) {
     buildSoilTankScreen(nextLines, soil, reservoir);
   } else {
@@ -502,8 +505,9 @@ void LcdManager::buildClimateOverviewScreen(char lines[Config::LCD_ROWS][Config:
                                             const EnvironmentReading& env,
                                             const ReservoirReading& reservoir,
                                             const RainGateStatus& rain,
-                                            const IrrigationController& irrigation) const {
-  const char* sysLabel = systemReadyLabel(cfg, reservoir, rain, irrigation);
+                                            const IrrigationController& irrigation,
+                                            uint32_t nowMs) const {
+  const char* sysLabel = systemReadyLabel(cfg, reservoir, rain, irrigation, nowMs);
 
   if constexpr (Config::LCD_ROWS >= 4 && Config::LCD_COLS >= 20) {
     char l1[Config::LCD_COLS + 1];

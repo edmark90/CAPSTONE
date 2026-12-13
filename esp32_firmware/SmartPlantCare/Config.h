@@ -126,8 +126,7 @@ constexpr uint32_t MIN_VALID_PULSE_MS                = 1000;   // Minimum valid 
 constexpr uint32_t DEFAULT_WATER_PULSE_MS            = 4000;   // Default supervised pulse (4.0 s = 4000 ms)
 constexpr uint32_t DEFAULT_MAX_ZONE_PUMP_ON_MS       = 15000;  // Max configurable pulse/session runtime (15.0 s)
 constexpr uint32_t GLOBAL_HARD_MAX_PUMP_ON_MS        = 30000;  // Absolute hardware safety ceiling (30.0 s)
-constexpr uint32_t DEFAULT_SOAK_SETTLE_MS            = 25000;  // 25 s soak settle before re-evaluating soil
-constexpr uint32_t DEFAULT_ZONE_COOLDOWN_MS          = 180000; // 3 min minimum between auto cycles on same zone
+constexpr uint32_t ZONE_SOAK_MS                     = 180000; // Per-crop protection after water delivery
 
 // ─── Environmental (DHT22 & LDR) Defaults ────────────────────────────────────
 constexpr float    DEFAULT_TEMP_HIGH_C               = 35.0f;

@@ -132,6 +132,7 @@ data class DeviceStatus(
     val activePumpElapsedSec: Int = 0,
     val activePumpRemainingSec: Int = 0,
     val activeTargetDurationSec: Int = 4,
+    val soakEndsAtMs: Map<String, Long> = emptyMap(),
     val activeRunIsManual: Boolean = false,
     val activeCommandId: String = "",
     val lastAbortReason: String = "NONE",
@@ -147,8 +148,20 @@ data class DeviceStatus(
     val isActivelyIrrigating: Boolean
         get() = irrigationState in setOf("QUEUED", "OPEN_VALVE", "WATERING", "STOP_PUMP", "CLOSE_VALVE")
 
-    val isInSoakSettle: Boolean
-        get() = irrigationState == "SOAK_WAIT"
+    fun cropSoakEndsAtMs(cropSlug: String): Long? =
+        soakEndsAtMs[cropSlug]?.takeIf { deadline ->
+            deadline >= 1_700_000_000_000L && lastSeenAt >= 1_700_000_000_000L &&
+                deadline - lastSeenAt <= 185_000L
+        }
+
+    fun isCropSoaking(cropSlug: String, serverNowMs: Long = IotDomainLogic.estimatedServerNowMs()): Boolean {
+        val reportedDeadline = soakEndsAtMs[cropSlug]
+        if (reportedDeadline == null) {
+            return irrigationState == "SOAK_WAIT" && activeValve.equals(cropSlug, ignoreCase = true)
+        }
+        if (reportedDeadline == 1L) return true // The box is still synchronizing its clock.
+        return (cropSoakEndsAtMs(cropSlug) ?: return false) > serverNowMs
+    }
 
     val isWaitingForRefill: Boolean
         get() = waitingForRefill ||
@@ -785,6 +798,7 @@ object IotDomainLogic {
             candidate.status.waitingForRefill != current.status.waitingForRefill ||
             candidate.status.activeCommandId != current.status.activeCommandId ||
             candidate.status.activePumpRemainingSec != current.status.activePumpRemainingSec ||
+            candidate.status.soakEndsAtMs != current.status.soakEndsAtMs ||
             candidate.status.emergencyStop != current.status.emergencyStop ||
             candidate.status.faultLockout != current.status.faultLockout ||
             candidate.telemetry.rainRawWet != current.telemetry.rainRawWet ||
@@ -977,7 +991,7 @@ object IotDomainLogic {
         if (status.isActivelyIrrigating && status.activeValve.equals(cropSlug, ignoreCase = true)) {
             return "Already watering this plant"
         }
-        if (status.isInSoakSettle && status.activeValve.equals(cropSlug, ignoreCase = true)) {
+        if (status.isCropSoaking(cropSlug)) {
             return "Soaking • Soil absorbing water"
         }
         if (!isDeviceOnlineFresh(snapshot, staleThresholdMs = COMMAND_TTL_MS) || snapshot.isFromLocalCache) {

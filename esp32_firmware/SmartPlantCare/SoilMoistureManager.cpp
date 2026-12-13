@@ -28,13 +28,6 @@ const SoilZoneStatus& SoilMoistureManager::zoneStatus(CropZoneId zone) const {
   return zones_[idx < 3 ? idx : 0];
 }
 
-void SoilMoistureManager::recordZoneWatered(CropZoneId zone, uint32_t nowMs) {
-  const uint8_t idx = static_cast<uint8_t>(zone);
-  if (idx < 3) {
-    zones_[idx].lastWateredAtMs = nowMs;
-  }
-}
-
 void SoilMoistureManager::sampleSingleZone(uint8_t idx,
                                            int pin,
                                            uint32_t nowMs,

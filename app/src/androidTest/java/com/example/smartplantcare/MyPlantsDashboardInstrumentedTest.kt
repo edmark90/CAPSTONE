@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -33,13 +35,13 @@ import com.example.smartplantcare.iot.DeviceStatus
 import com.example.smartplantcare.iot.DeviceTelemetry
 import com.example.smartplantcare.iot.DeviceWeather
 import com.example.smartplantcare.iot.LiveDeviceSnapshot
+import com.example.smartplantcare.iot.IotDomainLogic
 import com.example.smartplantcare.ui.theme.AppTheme
 import com.example.smartplantcare.ui.theme.SmartPlantCareAppTheme
 import com.example.smartplantcare.ui.theme.SmartPlantCareTheme
 import com.example.smartplantcare.ui.theme.screens.homescreen.ProCropZoneCard
 import com.example.smartplantcare.ui.theme.screens.homescreen.RainGuardCard
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -57,6 +59,7 @@ class MyPlantsDashboardInstrumentedTest {
         val panelWidth = mutableStateOf(360.dp)
         val selectedSeconds = mutableStateOf(4)
         val watering = mutableStateOf(false)
+        val soakEndsAt = mutableStateOf<Long?>(null)
         var stopCount = 0
         val crops = DeviceTelemetry().zones
         val config = DeviceConfig()
@@ -67,7 +70,7 @@ class MyPlantsDashboardInstrumentedTest {
                     Column(Modifier.width(panelWidth.value).verticalScroll(rememberScrollState())) {
                         crops.forEachIndexed { index, crop ->
                             ProCropZoneCard(
-                                zone = crop.copy(valid = index != 1, pct = 0f.takeIf { index == 0 }),
+                                zone = crop.copy(valid = index != 1, pct = 0f.takeIf { index == 0 }, needsWater = index == 0),
                                 cropConfig = config.cropConfig(crop.slug),
                                 cropPhoto = null,
                                 canManagePhoto = false,
@@ -76,7 +79,8 @@ class MyPlantsDashboardInstrumentedTest {
                                 isDeviceOnline = index != 2,
                                 isAutoIrrigation = false,
                                 isWateringThisZone = index == 0 && watering.value,
-                                isSoakingThisZone = false,
+                                isSoakingThisZone = index == 0 && soakEndsAt.value != null,
+                                soakEndsAtMs = soakEndsAt.value.takeIf { index == 0 },
                                 isStartingThisZone = false,
                                 selectedPulseSec = if (index == 0) selectedSeconds.value else 4,
                                 lockReason = if (index == 2) "Device offline" else null,
@@ -108,6 +112,17 @@ class MyPlantsDashboardInstrumentedTest {
             fontScale.value = 1.5f
             panelWidth.value = 300.dp
         }
+        compose.runOnIdle { soakEndsAt.value = IotDomainLogic.estimatedServerNowMs() + 125_000L }
+        assertTextFits("Soaking")
+        assertTextFits("0%")
+        val countdown = SemanticsMatcher("soaking countdown in minutes and seconds") { node ->
+            node.config.getOrElse(SemanticsProperties.Text) { emptyList() }
+                .any { it.text.matches(Regex("[0-3]:[0-5][0-9]")) }
+        }
+        compose.onNode(countdown, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Water Tomato").performScrollTo().assertIsNotEnabled()
+        compose.runOnIdle { soakEndsAt.value = null }
+
         assertTextFits("Tomato")
         val stackedPlant = compose.onNodeWithText("Tomato").fetchSemanticsNode().boundsInRoot
         val stackedReading = compose.onNodeWithText("0%").fetchSemanticsNode().boundsInRoot
@@ -188,12 +203,18 @@ class MyPlantsDashboardInstrumentedTest {
     private fun assertTextFits(text: String) {
         val node = compose.onNodeWithText(text, useUnmergedTree = true)
         node.performScrollTo().assertIsDisplayed()
-        node.assertNoOverflow()
+        node.assertNoOverflow(text)
     }
 
-    private fun SemanticsNodeInteraction.assertNoOverflow() {
+    private fun SemanticsNodeInteraction.assertNoOverflow(text: String) {
         val results = mutableListOf<TextLayoutResult>()
         performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
-        assertFalse(results.single().hasVisualOverflow)
+        val layout = results.single()
+        // The paragraph can keep its full constraint while the Text node shrinks to painted width.
+        val clipped = layout.didOverflowHeight || (0 until layout.lineCount).any { line ->
+            layout.isLineEllipsized(line) || layout.getLineRight(line) > layout.size.width + 1f ||
+                layout.getLineLeft(line) < -1f
+        }
+        assertTrue("$text is clipped in ${layout.size}", !clipped)
     }
 }

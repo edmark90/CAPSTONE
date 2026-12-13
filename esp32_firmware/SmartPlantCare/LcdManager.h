@@ -101,7 +101,8 @@ class LcdManager {
                                   const EnvironmentReading& env,
                                   const ReservoirReading& reservoir,
                                   const RainGateStatus& rain,
-                                  const IrrigationController& irrigation) const;
+                                  const IrrigationController& irrigation,
+                                   uint32_t nowMs) const;
   void buildSoilTankScreen(char lines[Config::LCD_ROWS][Config::LCD_COLS + 1],
                            const SoilZoneStatus soil[3],
                            const ReservoirReading& reservoir) const;

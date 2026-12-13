@@ -2,11 +2,13 @@
 #include "IrrigationController.h"
 #include "CommandStream.h"
 #include "AutoIrrigationSettings.h"
+#include <esp_system.h>
 #include <cassert>
 #include <iostream>
 #include <vector>
 
 uint32_t testMillis = 100;
+esp_reset_reason_t testResetReason = ESP_RST_POWERON;
 bool reservoirAllowed = true;
 bool rainSuspended = false;
 SoilZoneStatus testSoil[3];
@@ -21,7 +23,6 @@ const char* ReservoirManager::blockReason(uint32_t) const { return "Reservoir em
 bool RainWeatherManager::isIrrigationSuspendedByRain(const RuntimeConfig& cfg) const { return cfg.mode == DeviceMode::OUTDOOR && rainSuspended; }
 bool RainWeatherManager::isAutoWateringAllowedByWeather(const RuntimeConfig& cfg) const { return !isIrrigationSuspendedByRain(cfg); }
 const SoilZoneStatus& SoilMoistureManager::zoneStatus(CropZoneId zone) const { return testSoil[static_cast<int>(zone)]; }
-void SoilMoistureManager::recordZoneWatered(CropZoneId zone, uint32_t now) { testSoil[static_cast<int>(zone)].lastWateredAtMs = now; }
 
 struct Rig {
   RelayController relays;
@@ -32,7 +33,9 @@ struct Rig {
   EventNotificationManager events;
   IrrigationController irrigation;
   RuntimeConfig cfg;
-  Rig(bool clearNvs = true) {
+  Rig(bool clearNvs = true, esp_reset_reason_t resetReason = ESP_RST_POWERON,
+      OwnershipState bootOwner = OwnershipState::UNCLAIMED) {
+    testResetReason = resetReason;
     if (clearNvs) testNvs.clear();
     testNvsWritable = true; reservoirAllowed = true; rainSuspended = false; pumpDurations.clear();
     for (auto& zone : testSoil) { zone = SoilZoneStatus{}; zone.valid = true; zone.moisturePct = 20; }
@@ -40,7 +43,7 @@ struct Rig {
     for (auto& pin : testGpio) pin = HIGH;
     events.begin("test", "boot-a", 1);
     relays.begin(); reservoir.begin();
-    irrigation.begin(&relays, &soil, &reservoir, &rain, &buzzer, &events);
+    irrigation.begin(&relays, &soil, &reservoir, &rain, &buzzer, &events, bootOwner);
     irrigation.setBootId("boot-a"); irrigation.setNetworkOnline(true);
     advance(3600);
   }
@@ -108,6 +111,84 @@ int main() {
     testSoil[0].needsWater = true;
     rig.advance(6000);
     assert(pumpDurations.size() == (enabled ? 1U : 0U));
+    ++passed;
+  }
+  // The three crops can soak simultaneously, while each automatic pulse stays 4 s.
+  {
+    Rig rig;
+    rig.cfg.autoIrrigationEnabled = true;
+    for (auto& zone : testSoil) zone.needsWater = true;
+    rig.advance(23'000);
+    assert(pumpDurations == std::vector<uint32_t>(3, 4000));
+    const auto remaining = [&](CropZoneId crop) { return rig.irrigation.zoneSoakRemainingMs(crop, millis()); };
+    const auto tomato = remaining(CropZoneId::TOMATO);
+    const auto chili = remaining(CropZoneId::CHILI);
+    const auto eggplant = remaining(CropZoneId::EGGPLANT);
+    assert(tomato > 0 && tomato < chili && chili < eggplant);
+    rig.advance(tomato - 25);
+    assert(pumpDurations.size() == 3 && !rig.relays.isPumpOn());
+    assert(remaining(CropZoneId::TOMATO) == 25);
+    rig.advance(25);
+    assert(remaining(CropZoneId::TOMATO) == 0);
+    assert(rig.irrigation.state() == IrrigationState::QUEUED);
+    assert(rig.irrigation.activeZone() == CropZoneId::TOMATO);
+    rig.advance(5600);
+    assert(pumpDurations.size() == 4 && pumpDurations.back() == 4000);
+    ++passed;
+  }
+  // Read the sensor again at expiry, and continue to honor rain protection.
+  {
+    Rig rig;
+    rig.cfg.autoIrrigationEnabled = true;
+    rig.cfg.mode = DeviceMode::OUTDOOR;
+    testSoil[0].needsWater = true;
+    rig.advance(5400);
+    auto remaining = rig.irrigation.zoneSoakRemainingMs(CropZoneId::TOMATO, millis());
+    assert(remaining > 179'000 && remaining <= 180'000);
+    testSoil[0].moisturePct = rig.cfg.zones[0].stopThresholdPct;
+    rig.advance(remaining + 100);
+    assert(pumpDurations.size() == 1 && !rig.relays.isPumpOn());
+    testSoil[0].moisturePct = 20;
+    rainSuspended = true;
+    rig.advance(2000);
+    assert(!rig.relays.isPumpOn());
+    rainSuspended = false;
+    rig.advance(6000);
+    assert(pumpDurations.size() == 2);
+    ++passed;
+  }
+  // A warm restart restores the crop's remaining soak, and a different crop may water.
+  {
+    uint32_t beforeRestart = 0;
+    {
+      Rig rig;
+      rig.cfg.autoIrrigationEnabled = true;
+      testSoil[0].needsWater = true;
+      rig.advance(10'000);
+      beforeRestart = rig.irrigation.zoneSoakRemainingMs(CropZoneId::TOMATO, millis());
+      assert(beforeRestart > 0);
+    }
+    Rig reboot(false, 2, OwnershipState::OWNED);
+    reboot.cfg.autoIrrigationEnabled = true;
+    testSoil[0].needsWater = true;
+    testSoil[1].needsWater = true;
+    assert(reboot.irrigation.zoneSoakRemainingMs(CropZoneId::TOMATO, millis()) == beforeRestart - 3600);
+    reboot.advance(6000);
+    assert(pumpDurations.size() == 1);
+    assert(reboot.irrigation.zoneSoakRemainingMs(CropZoneId::CHILI, millis()) > 0);
+    ++passed;
+  }
+  // With no retained state, an owned box waits a full window before auto watering.
+  {
+    testMillis = 0;
+    Rig reboot(false, ESP_RST_POWERON, OwnershipState::OWNED);
+    reboot.cfg.autoIrrigationEnabled = true;
+    testSoil[0].needsWater = true;
+    assert(reboot.irrigation.zoneSoakRemainingMs(CropZoneId::TOMATO, millis()) == 0);
+    reboot.advance(180'000 - millis() - 25);
+    assert(reboot.irrigation.state() == IrrigationState::IDLE_MONITORING);
+    reboot.advance(25);
+    assert(reboot.irrigation.state() == IrrigationState::QUEUED);
     ++passed;
   }
   // Stop during Auto must not restart any dry zone, even after reboot.

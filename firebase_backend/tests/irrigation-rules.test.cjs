@@ -63,6 +63,14 @@ async function test(name, action) {
     method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner' }, body: rules,
   });
   assert.equal(installed.status, 200, await installed.text());
+  await test('per-crop soak deadlines are hardware-owned status data', async () => {
+    const soakEndsAtMs = { tomato: Date.now() + 180000, chili: Date.now() + 120000, eggplant: 0 };
+    ok(await request('PATCH', `${path}/status`, { soakEndsAtMs, lastSeenAt: timestamp }, hardware));
+    const readback = await request('GET', `${path}/status/soakEndsAtMs`, undefined, viewer);
+    ok(readback);
+    assert.deepEqual(JSON.parse(readback.body), soakEndsAtMs);
+    denied(await request('PATCH', `${path}/status`, { soakEndsAtMs: { tomato: 0 } }, operator));
+  });
   for (const durationMs of [4000, 8000, 12000]) {
     await test(`normal ordered ${durationMs}ms lifecycle and atomic cleanup`, async () => {
       const id = randomUUID();

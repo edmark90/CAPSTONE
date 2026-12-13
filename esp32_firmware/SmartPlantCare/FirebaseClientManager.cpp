@@ -1051,6 +1051,15 @@ bool FirebaseClientManager::publishStatusAndTelemetryCore0(
   st["activeValve"]              = cropZoneSlug(snap.reportedZone);
   st["pumpState"]                = snap.pumpOn ? "ON" : "OFF";
   st["irrigationState"]          = irrigationStateString(snap.irrState);
+  JsonObject soak = st["soakEndsAtMs"].to<JsonObject>();
+  const uint32_t ageMs = nowMs - snap.capturedAtMs;
+  const uint64_t epochNow = currentEpochMs();
+  for (uint8_t i = 0; i < 3; ++i) {
+    const uint32_t remainingMs = snap.soakRemainingMs[i] > ageMs ? snap.soakRemainingMs[i] - ageMs : 0;
+    // 1 means soaking with an unknown deadline, until the wall clock synchronizes.
+    soak[cropZoneSlug(static_cast<CropZoneId>(i))] =
+        remainingMs == 0 ? 0ULL : (epochNow >= 1700000000000ULL ? epochNow + remainingMs : 1ULL);
+  }
   st["activePumpElapsedSec"]     = snap.activePumpElapsedSec;
   st["activePumpRemainingSec"]   = snap.activePumpRemainingSec;
   st["activeTargetDurationSec"]  = snap.activeTargetDurationSec;
@@ -1485,8 +1494,6 @@ void FirebaseClientManager::syncConfigNodeCore0(const Core1ToCore0Snapshot& snap
         nextCfg.zones[i].maxPumpOnMs       = constrain(c["maxRuntimeMs"] | nextCfg.zones[i].maxPumpOnMs,
                                                        Config::DEFAULT_WATER_PULSE_MS,
                                                        Config::DEFAULT_MAX_ZONE_PUMP_ON_MS);
-        nextCfg.zones[i].cooldownMs        = constrain(c["cooldownMs"] | nextCfg.zones[i].cooldownMs,
-                                                       10000UL, 3600000UL);
 
         // STRICT MILLISECOND VALIDATION: NEVER interpret 1..60 as seconds!
         if (!c["pulseMs"].isNull()) {
